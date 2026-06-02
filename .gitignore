@@ -1,0 +1,12 @@
+/target
+.haul/
+*.duckdb
+*.duckdb.wal
+/haul.yaml
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# prebuilt DuckDB, fetched by scripts/fetch-libduckdb.sh
+vendor/libduckdb/

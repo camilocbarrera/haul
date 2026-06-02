@@ -1,0 +1,25 @@
+# Link the prebuilt DuckDB in vendor/libduckdb (scripts/fetch-libduckdb.sh)
+# instead of compiling it. Paths are relative to this repository.
+[env]
+DUCKDB_LIB_DIR = { value = "vendor/libduckdb", relative = true }
+DUCKDB_INCLUDE_DIR = { value = "vendor/libduckdb", relative = true }
+
+# rpaths so target/debug/haul and target/debug/deps/<test> both find the
+# library at run time. Ignored on platforms without @executable_path.
+[target.aarch64-apple-darwin]
+rustflags = [
+  "-C", "link-arg=-Wl,-rpath,@executable_path/../../vendor/libduckdb",
+  "-C", "link-arg=-Wl,-rpath,@executable_path/../../../vendor/libduckdb",
+]
+
+[target.x86_64-apple-darwin]
+rustflags = [
+  "-C", "link-arg=-Wl,-rpath,@executable_path/../../vendor/libduckdb",
+  "-C", "link-arg=-Wl,-rpath,@executable_path/../../../vendor/libduckdb",
+]
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
+  "-C", "link-arg=-Wl,-rpath,$ORIGIN/../../vendor/libduckdb",
+  "-C", "link-arg=-Wl,-rpath,$ORIGIN/../../../vendor/libduckdb",
+]
