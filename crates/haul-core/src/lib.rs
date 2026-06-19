@@ -1,0 +1,26 @@
+//! Primitives shared by every haul crate.
+//!
+//! Nothing in this crate knows about a specific database, API or customer. It
+//! defines the vocabulary the rest of the workspace speaks: canonical types,
+//! discovered schemas, naming policies, system column presets, sync and write
+//! modes, per-stream state, the pipeline config file, JSON inference, column
+//! mapping, structured errors, and the `Source` and `Destination` traits.
+
+pub mod batch;
+pub mod config;
+pub mod destination;
+pub mod duration;
+pub mod env;
+pub mod error;
+pub mod json;
+pub mod mapping;
+pub mod naming;
+pub mod schema;
+pub mod source;
+pub mod state;
+pub mod sync;
+pub mod system_columns;
+pub mod tls;
+pub mod types;
+
+pub use error::{ErrorCode, HaulError, Result};
