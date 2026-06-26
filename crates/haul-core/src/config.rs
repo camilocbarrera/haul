@@ -1,0 +1,453 @@
+//! The `haul.yaml` file: sources, destinations and pipelines.
+//!
+//! Secrets are referenced as `${env:NAME}` or `${secret:NAME}` and resolved
+//! only when the source or destination that uses them is built, so a pipeline
+//! never needs the credentials of sources it does not touch.
+
+use std::path::{Path, PathBuf};
+
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{HaulError, Result};
+use crate::naming::NamingStyle;
+use crate::sync::{Overrides, SyncMode, WriteMode};
+use crate::system_columns::Preset;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HaulConfig {
+    pub version: u32,
+    #[serde(default)]
+    pub sources: IndexMap<String, SourceConfig>,
+    #[serde(default)]
+    pub destinations: IndexMap<String, DestinationConfig>,
+    #[serde(default)]
+    pub pipelines: IndexMap<String, PipelineConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<ModelsConfig>,
+    /// Directory relative paths in the file resolve against.
+    #[serde(skip)]
+    pub base_dir: PathBuf,
+}
+
+/// SQL models: `.sql` files materialized in the warehouse after syncs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelsConfig {
+    /// Destination the models run in.
+    pub destination: String,
+    /// Directory of `.sql` files, relative to haul.yaml.
+    #[serde(default = "ModelsConfig::default_path")]
+    pub path: String,
+    /// Schema the models land in.
+    #[serde(default = "ModelsConfig::default_schema")]
+    pub schema: String,
+    /// Pipelines after which every model runs, when the pipeline succeeds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+}
+
+impl ModelsConfig {
+    fn default_path() -> String {
+        "models".into()
+    }
+    fn default_schema() -> String {
+        "analytics".into()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SourceConfig {
+    Postgres {
+        url: String,
+    },
+    /// A declarative REST connector.
+    Rest {
+        /// Path to the manifest YAML, relative to haul.yaml.
+        manifest: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DestinationConfig {
+    Duckdb { path: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PipelineConfig {
+    pub source: String,
+    pub destination: String,
+    /// Defaults to the source's own style: database for databases,
+    /// application for APIs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub naming: Option<NamingStyle>,
+    #[serde(default)]
+    pub system_columns: Preset,
+    /// Overrides the connection name used to build destination namespaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_prefix: Option<String>,
+    #[serde(default)]
+    pub read: ReadOptions,
+    /// Ordered: the first pattern that matches a table wins. An empty map
+    /// selects every table with `mode: auto`.
+    #[serde(default)]
+    pub streams: IndexMap<String, StreamConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadOptions {
+    /// Connections used to read one table during a full refresh.
+    #[serde(default = "ReadOptions::default_partitions")]
+    pub partitions: usize,
+    /// Rows per Arrow batch.
+    #[serde(default = "ReadOptions::default_batch_rows")]
+    pub batch_rows: usize,
+}
+
+impl ReadOptions {
+    const fn default_partitions() -> usize {
+        4
+    }
+    const fn default_batch_rows() -> usize {
+        10_000
+    }
+}
+
+impl Default for ReadOptions {
+    fn default() -> Self {
+        Self {
+            partitions: Self::default_partitions(),
+            batch_rows: Self::default_batch_rows(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamConfig {
+    #[serde(flatten, default)]
+    pub mode: SyncMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write: Option<WriteMode>,
+    #[serde(default = "StreamConfig::default_enabled")]
+    pub enabled: bool,
+    /// Overrides the discovered primary key, for tables without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_key: Option<Vec<String>>,
+    /// Re-read the whole table this often, for example `24h`, so rows deleted
+    /// at the source are soft-deleted. Only meaningful for cursor streams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_refresh_every: Option<String>,
+}
+
+impl StreamConfig {
+    const fn default_enabled() -> bool {
+        true
+    }
+
+    /// The overrides this stream applies on top of its resolved mode.
+    pub fn overrides(&self) -> Result<Overrides> {
+        let full_refresh_every_seconds = self
+            .full_refresh_every
+            .as_deref()
+            .map(crate::duration::parse)
+            .transpose()?
+            .map(|d| d.as_secs());
+        Ok(Overrides {
+            write: self.write,
+            full_refresh_every_seconds,
+        })
+    }
+}
+
+/// A stream is enabled unless it says otherwise, in code as in YAML.
+impl Default for StreamConfig {
+    fn default() -> Self {
+        Self {
+            mode: SyncMode::Auto,
+            write: None,
+            enabled: Self::default_enabled(),
+            primary_key: None,
+            full_refresh_every: None,
+        }
+    }
+}
+
+impl HaulConfig {
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = std::fs::read_to_string(path).map_err(|e| {
+            HaulError::config(format!("cannot read {}: {e}", path.display()))
+                .with_fix("Run `haul init` to create one, or pass `--config <path>`.")
+        })?;
+        let mut config = Self::parse(&raw)?;
+        config.base_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        Ok(config)
+    }
+
+    /// Parses and validates YAML. Placeholders stay unresolved.
+    pub fn parse(raw: &str) -> Result<Self> {
+        let config: HaulConfig = serde_yaml::from_str(raw)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Resolves a path from the config file against the config's directory.
+    pub fn resolve_path(&self, path: &str) -> PathBuf {
+        let p = Path::new(path);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.base_dir.join(p)
+        }
+    }
+
+    pub fn pipeline(&self, name: &str) -> Result<&PipelineConfig> {
+        self.pipelines.get(name).ok_or_else(|| {
+            let known: Vec<&str> = self.pipelines.keys().map(String::as_str).collect();
+            HaulError::config(format!("pipeline {name:?} is not defined"))
+                .with_fix(format!("Known pipelines: {}.", known.join(", ")))
+        })
+    }
+
+    pub fn source(&self, name: &str) -> Result<&SourceConfig> {
+        self.sources.get(name).ok_or_else(|| {
+            let known: Vec<&str> = self.sources.keys().map(String::as_str).collect();
+            HaulError::config(format!("source {name:?} is not defined"))
+                .with_fix(format!("Known sources: {}.", known.join(", ")))
+        })
+    }
+
+    pub fn destination(&self, name: &str) -> Result<&DestinationConfig> {
+        self.destinations.get(name).ok_or_else(|| {
+            let known: Vec<&str> = self.destinations.keys().map(String::as_str).collect();
+            HaulError::config(format!("destination {name:?} is not defined"))
+                .with_fix(format!("Known destinations: {}.", known.join(", ")))
+        })
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.version != 1 {
+            return Err(
+                HaulError::config(format!("unsupported config version {}", self.version)).with_fix("Set `version: 1`."),
+            );
+        }
+        for (name, pipeline) in &self.pipelines {
+            let in_pipeline = |e: HaulError| {
+                HaulError::config(format!("pipeline {name}: {}", e.message)).with_fix(e.fix.unwrap_or_default())
+            };
+            self.source(&pipeline.source).map_err(in_pipeline)?;
+            self.destination(&pipeline.destination).map_err(in_pipeline)?;
+            if pipeline.read.partitions == 0 || pipeline.read.batch_rows == 0 {
+                return Err(HaulError::config(format!(
+                    "pipeline {name}: read.partitions and read.batch_rows must be at least 1"
+                )));
+            }
+            for (pattern, stream) in &pipeline.streams {
+                stream.overrides().map_err(|e| {
+                    HaulError::config(format!("pipeline {name}, stream {pattern}: {}", e.message))
+                        .with_fix(e.fix.unwrap_or_default())
+                })?;
+            }
+        }
+        if let Some(models) = &self.models {
+            self.destination(&models.destination)
+                .map_err(|e| HaulError::config(format!("models: {}", e.message)).with_fix(e.fix.unwrap_or_default()))?;
+            for pipeline in &models.after {
+                let p = self.pipeline(pipeline).map_err(|e| {
+                    HaulError::config(format!("models.after: {}", e.message)).with_fix(e.fix.unwrap_or_default())
+                })?;
+                if p.destination != models.destination {
+                    return Err(HaulError::config(format!(
+                        "models.after lists {pipeline}, which writes to {} while models run in {}",
+                        p.destination, models.destination
+                    ))
+                    .with_fix("Models can only read what landed in their own destination; remove the pipeline from `after` or change `models.destination`."));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Replaces `${env:NAME}` and `${secret:NAME}` with the variable's value, from
+/// the process environment or the loaded `.env` file. The reference form is
+/// what keeps secrets out of config files and manifests.
+pub fn resolve_placeholders(text: &str) -> Result<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let end = after.find('}').ok_or_else(|| {
+            HaulError::config("unterminated placeholder, expected `${env:NAME}`")
+                .with_fix("Close the placeholder with `}`.")
+        })?;
+        let inner = &after[..end];
+        let (kind, name) = inner.split_once(':').ok_or_else(|| {
+            HaulError::config(format!("placeholder `${{{inner}}}` needs a kind"))
+                .with_fix("Use `${env:NAME}` or `${secret:NAME}`.")
+        })?;
+        match kind {
+            "env" | "secret" => {
+                let (value, _) = crate::env::lookup(name).ok_or_else(|| {
+                    let file = crate::env::installed()
+                        .and_then(|e| e.path.as_ref())
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "a .env file next to haul.yaml".into());
+                    HaulError::config(format!("variable {name} is not set"))
+                        .with_fix(format!("Add `{name}=...` to {file}, or export it in the shell."))
+                })?;
+                out.push_str(&value);
+            }
+            other => {
+                return Err(
+                    HaulError::config(format!("unknown placeholder kind {other:?}")).with_fix("Use `env` or `secret`.")
+                )
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// Names of every placeholder in the string values of a YAML document,
+/// ignoring comments, in document order.
+pub fn yaml_placeholder_names(text: &str) -> Result<Vec<String>> {
+    fn walk(value: &serde_yaml::Value, names: &mut Vec<String>) {
+        match value {
+            serde_yaml::Value::String(s) => {
+                for name in placeholder_names(s) {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+            serde_yaml::Value::Sequence(items) => items.iter().for_each(|v| walk(v, names)),
+            serde_yaml::Value::Mapping(map) => map.values().for_each(|v| walk(v, names)),
+            serde_yaml::Value::Tagged(tagged) => walk(&tagged.value, names),
+            _ => {}
+        }
+    }
+    let document: serde_yaml::Value = serde_yaml::from_str(text)?;
+    let mut names = Vec::new();
+    walk(&document, &mut names);
+    Ok(names)
+}
+
+/// Names of every `${env:NAME}` or `${secret:NAME}` referenced in `text`.
+pub fn placeholder_names(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else { break };
+        if let Some((_, name)) = after[..end].split_once(':') {
+            if !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"
+version: 1
+sources:
+  platform:
+    type: postgres
+    url: ${env:HAUL_TEST_URL}
+  clerk:
+    type: rest
+    manifest: connectors/clerk.yaml
+destinations:
+  local:
+    type: duckdb
+    path: ./haul.duckdb
+pipelines:
+  platform_to_local:
+    source: platform
+    destination: local
+    system_columns: fivetran
+    streams:
+      public.requests:
+        mode: incremental
+        cursor: created_at
+        full_refresh_every: 24h
+      "public.*":
+        mode: auto
+"#;
+
+    #[test]
+    fn parses_without_resolving_placeholders() {
+        std::env::remove_var("HAUL_TEST_URL");
+        let cfg = HaulConfig::parse(SAMPLE).unwrap();
+        assert_eq!(
+            cfg.sources["platform"],
+            SourceConfig::Postgres {
+                url: "${env:HAUL_TEST_URL}".into()
+            }
+        );
+        assert_eq!(
+            cfg.sources["clerk"],
+            SourceConfig::Rest {
+                manifest: "connectors/clerk.yaml".into()
+            }
+        );
+        let p = cfg.pipeline("platform_to_local").unwrap();
+        assert_eq!(p.system_columns, Preset::Fivetran);
+        assert_eq!(p.naming, None);
+        let requests = &p.streams["public.requests"];
+        assert_eq!(
+            requests.mode,
+            SyncMode::Incremental {
+                cursor: "created_at".into(),
+                lookback_seconds: 0
+            }
+        );
+        assert_eq!(requests.overrides().unwrap().full_refresh_every_seconds, Some(86_400));
+        assert_eq!(p.streams["public.*"].mode, SyncMode::Auto);
+        assert!(p.streams["public.*"].enabled);
+    }
+
+    #[test]
+    fn placeholders_resolve_on_demand() {
+        std::env::set_var("HAUL_TEST_RESOLVE", "postgres://x");
+        assert_eq!(
+            resolve_placeholders("${env:HAUL_TEST_RESOLVE}/db").unwrap(),
+            "postgres://x/db"
+        );
+        std::env::remove_var("HAUL_DEFINITELY_MISSING");
+        let err = resolve_placeholders("url: ${env:HAUL_DEFINITELY_MISSING}").unwrap_err();
+        assert_eq!(err.code, crate::ErrorCode::Config);
+        assert!(err.fix.unwrap().contains("HAUL_DEFINITELY_MISSING"));
+        assert_eq!(
+            placeholder_names("Bearer ${secret:A} and ${env:B} and ${secret:A}"),
+            vec!["A".to_string(), "B".to_string()]
+        );
+    }
+
+    #[test]
+    fn yaml_placeholders_skip_comments() {
+        let yaml = "# use ${env:NAME} in values\nurl: ${env:DB_URL} # not ${env:COMMENTED}\nauth: { token: \"${secret:KEY}\" }\nlist: [\"${env:DB_URL}\"]\n";
+        assert_eq!(yaml_placeholder_names(yaml).unwrap(), vec!["DB_URL", "KEY"]);
+    }
+
+    #[test]
+    fn unknown_references_and_bad_durations_are_rejected() {
+        let bad = SAMPLE.replace("destination: local", "destination: nope");
+        let err = HaulConfig::parse(&bad).unwrap_err();
+        assert!(err.message.contains("nope"));
+
+        let bad = SAMPLE.replace("full_refresh_every: 24h", "full_refresh_every: soon");
+        assert_eq!(HaulConfig::parse(&bad).unwrap_err().code, crate::ErrorCode::Config);
+    }
+}
