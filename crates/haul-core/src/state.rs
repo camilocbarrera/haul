@@ -1,0 +1,209 @@
+//! Per-pipeline state: one cursor per stream, saved as JSON under `.haul/state`.
+//! The same file format is what the cloud scheduler will share later.
+
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{HaulError, Result};
+
+/// The last value of a stream's cursor. Variants are compared only within the
+/// same kind; mixing kinds is a bug upstream, not a runtime condition.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum CursorValue {
+    Integer(i64),
+    Date(NaiveDate),
+    Timestamp(NaiveDateTime),
+    Instant(DateTime<Utc>),
+    Text(String),
+}
+
+impl CursorValue {
+    /// The greater of two cursors of the same kind. A kind mismatch keeps `self`.
+    pub fn max(self, other: CursorValue) -> CursorValue {
+        match self.compare(&other) {
+            Some(Ordering::Less) => other,
+            _ => self,
+        }
+    }
+
+    /// Ordering between cursors of the same kind; `None` across kinds.
+    pub fn compare(&self, other: &CursorValue) -> Option<Ordering> {
+        match (self, other) {
+            (CursorValue::Integer(a), CursorValue::Integer(b)) => Some(a.cmp(b)),
+            (CursorValue::Date(a), CursorValue::Date(b)) => Some(a.cmp(b)),
+            (CursorValue::Timestamp(a), CursorValue::Timestamp(b)) => Some(a.cmp(b)),
+            (CursorValue::Instant(a), CursorValue::Instant(b)) => Some(a.cmp(b)),
+            (CursorValue::Text(a), CursorValue::Text(b)) => Some(a.cmp(b)),
+            _ => None,
+        }
+    }
+
+    /// Human-readable value for plans and reports.
+    pub fn display(&self) -> String {
+        match self {
+            CursorValue::Integer(v) => v.to_string(),
+            CursorValue::Date(v) => v.to_string(),
+            CursorValue::Timestamp(v) => v.format("%Y-%m-%dT%H:%M:%S%.6f").to_string(),
+            CursorValue::Instant(v) => v.to_rfc3339(),
+            CursorValue::Text(v) => v.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StreamState {
+    pub cursor: Option<CursorValue>,
+    pub last_run_at: Option<DateTime<Utc>>,
+    /// When the stream last read its whole table, initial load included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_full_refresh_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub rows_moved_total: u64,
+    #[serde(default)]
+    pub runs: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineState {
+    #[serde(default = "PipelineState::current_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub streams: BTreeMap<String, StreamState>,
+}
+
+impl PipelineState {
+    const fn current_version() -> u32 {
+        1
+    }
+
+    pub fn stream(&self, name: &str) -> StreamState {
+        self.streams.get(name).cloned().unwrap_or_default()
+    }
+
+    pub fn set_stream(&mut self, name: &str, state: StreamState) {
+        self.streams.insert(name.to_string(), state);
+    }
+}
+
+/// Reads and writes pipeline state files atomically.
+#[derive(Debug, Clone)]
+pub struct StateStore {
+    root: PathBuf,
+}
+
+impl StateStore {
+    /// `root` is the directory that holds one `<pipeline>.json` per pipeline.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn path(&self, pipeline: &str) -> PathBuf {
+        self.root.join(format!("{pipeline}.json"))
+    }
+
+    pub fn load(&self, pipeline: &str) -> Result<PipelineState> {
+        let path = self.path(pipeline);
+        if !path.exists() {
+            return Ok(PipelineState {
+                version: PipelineState::current_version(),
+                streams: BTreeMap::new(),
+            });
+        }
+        let raw = fs::read_to_string(&path).map_err(|e| {
+            HaulError::state(format!("cannot read state file {}: {e}", path.display()))
+                .with_fix("Check permissions, or reset the stream with `haul state reset <pipeline> --confirm`.")
+        })?;
+        serde_json::from_str(&raw).map_err(|e| {
+            HaulError::state(format!("state file {} is not valid: {e}", path.display()))
+                .with_fix("Reset the stream with `haul state reset <pipeline> --confirm` to start over.")
+        })
+    }
+
+    /// Writes to a temp file next to the target and renames it into place, so a
+    /// crash never leaves a half-written state file.
+    pub fn save(&self, pipeline: &str, state: &PipelineState) -> Result<()> {
+        fs::create_dir_all(&self.root)?;
+        let path = self.path(pipeline);
+        let tmp = path.with_extension("json.tmp");
+        let body = serde_json::to_vec_pretty(state)?;
+        fs::write(&tmp, body)?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    /// Removes one stream's state, or the whole pipeline's when `stream` is None.
+    pub fn reset(&self, pipeline: &str, stream: Option<&str>) -> Result<()> {
+        match stream {
+            None => {
+                let path = self.path(pipeline);
+                if path.exists() {
+                    fs::remove_file(path)?;
+                }
+                Ok(())
+            }
+            Some(name) => {
+                let mut state = self.load(pipeline)?;
+                state.streams.remove(name);
+                self.save(pipeline, &state)
+            }
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn max_keeps_the_greater_cursor_of_the_same_kind() {
+        let a = CursorValue::Integer(3);
+        let b = CursorValue::Integer(7);
+        assert_eq!(a.clone().max(b.clone()), b);
+        assert_eq!(b.clone().max(a.clone()), b);
+        assert_eq!(a.clone().max(CursorValue::Text("z".into())), a);
+    }
+
+    #[test]
+    fn store_round_trips_and_resets() {
+        let dir = std::env::temp_dir().join(format!("haul-state-test-{}", std::process::id()));
+        let store = StateStore::new(&dir);
+        let mut state = store.load("p").unwrap();
+        assert!(state.streams.is_empty());
+
+        state.set_stream(
+            "public.requests",
+            StreamState {
+                cursor: Some(CursorValue::Integer(42)),
+                last_run_at: Some(Utc::now()),
+                last_full_refresh_at: None,
+                rows_moved_total: 10,
+                runs: 1,
+            },
+        );
+        store.save("p", &state).unwrap();
+        let loaded = store.load("p").unwrap();
+        assert_eq!(loaded.stream("public.requests").cursor, Some(CursorValue::Integer(42)));
+
+        store.reset("p", Some("public.requests")).unwrap();
+        assert!(store.load("p").unwrap().streams.is_empty());
+        store.reset("p", None).unwrap();
+        assert!(!store.path("p").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cursor_serializes_with_kind_and_value() {
+        let json = serde_json::to_string(&CursorValue::Integer(5)).unwrap();
+        assert_eq!(json, r#"{"kind":"integer","value":5}"#);
+    }
+}
