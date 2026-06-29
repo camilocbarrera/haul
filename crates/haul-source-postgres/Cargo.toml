@@ -1,0 +1,21 @@
+[package]
+name = "haul-source-postgres"
+description = "Postgres source for haul: catalog discovery, type mapping, block-range partitioned full loads and cursor incremental reads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+haul-core = { workspace = true }
+arrow = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+tokio = { workspace = true }
+tokio-postgres = { workspace = true }
+tokio-postgres-rustls = { workspace = true }
+tokio-stream = "0.1"
+tracing = { workspace = true }

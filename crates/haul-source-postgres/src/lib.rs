@@ -1,0 +1,117 @@
+//! Postgres source.
+//!
+//! Discovery reads `pg_catalog` so any database works without configuration:
+//! tables, columns, primary keys, leading index columns and size estimates.
+//! Full refreshes are split into `ctid` block ranges read over several
+//! connections. Incremental reads bind the saved cursor as a typed parameter.
+//! Works against any Postgres on the wire protocol, including PlanetScale,
+//! Neon, RDS and a local server; log-based CDC is a later addition.
+
+mod connect;
+mod discover;
+mod extract;
+pub mod partition;
+pub mod types;
+
+use async_trait::async_trait;
+use haul_core::error::{HaulError, Result};
+use haul_core::naming::NamingStyle;
+use haul_core::schema::Catalog;
+use haul_core::source::{BatchStream, CheckReport, ReadRequest, Source};
+
+/// A configured Postgres connection. Cheap to clone; every read opens its own
+/// connections.
+#[derive(Clone)]
+pub struct PostgresSource {
+    config: tokio_postgres::Config,
+    tls: rustls::ClientConfig,
+    redacted_url: String,
+}
+
+impl PostgresSource {
+    pub fn new(url: &str) -> Result<Self> {
+        let config: tokio_postgres::Config = url.parse().map_err(|e: tokio_postgres::Error| {
+            HaulError::config(format!("invalid postgres url: {e}"))
+                .with_fix("Use the form postgres://user:password@host:5432/dbname?sslmode=require.")
+        })?;
+        Ok(Self {
+            config,
+            tls: haul_core::tls::client_config()?,
+            redacted_url: connect::redact(url),
+        })
+    }
+
+    /// The URL with the password replaced, safe to print.
+    pub fn redacted_url(&self) -> &str {
+        &self.redacted_url
+    }
+
+    pub(crate) async fn client(&self) -> Result<tokio_postgres::Client> {
+        connect::connect(&self.config, self.tls.clone()).await
+    }
+}
+
+#[async_trait]
+impl Source for PostgresSource {
+    fn kind(&self) -> &'static str {
+        "postgres"
+    }
+
+    fn default_naming(&self) -> NamingStyle {
+        NamingStyle::Database
+    }
+
+    async fn check(&self) -> Result<CheckReport> {
+        let client = self.client().await?;
+        let row = client
+            .query_one(
+                "SELECT version(), current_database(), current_user::text, \
+                 current_setting('wal_level'), current_setting('server_version_num')::int, \
+                 pg_is_in_recovery()",
+                &[],
+            )
+            .await
+            .map_err(|e| HaulError::connection(format!("check query failed: {e}")).with_source(e))?;
+        let version: String = row.get(0);
+        let database: String = row.get(1);
+        let user: String = row.get(2);
+        let wal_level: String = row.get(3);
+        let version_num: i32 = row.get(4);
+        let in_recovery: bool = row.get(5);
+
+        let mut warnings = vec![];
+        if wal_level != "logical" {
+            warnings.push(format!(
+                "wal_level is {wal_level}; log-based CDC needs wal_level=logical (full refresh and cursor incremental work as is)"
+            ));
+        }
+        if in_recovery {
+            warnings.push("connected to a replica; logical replication is not available from replicas".into());
+        }
+        if version_num < 120000 {
+            warnings.push(format!(
+                "server version {version_num} is older than 12; some catalog queries may fail"
+            ));
+        }
+
+        Ok(CheckReport {
+            ok: true,
+            details: vec![
+                format!("connected to {} as {user}", self.redacted_url),
+                format!("database {database}"),
+                version.split(" on ").next().unwrap_or(&version).to_string(),
+                format!("wal_level {wal_level}"),
+            ],
+            warnings,
+        })
+    }
+
+    async fn discover(&self) -> Result<Catalog> {
+        let client = self.client().await?;
+        discover::discover(&client).await
+    }
+
+    async fn read(&self, request: ReadRequest) -> Result<BatchStream> {
+        extract::read(self.clone(), request).await
+    }
+}
