@@ -1,0 +1,44 @@
+-- Seeds the haul_test database used by integration tests and local runs.
+-- Usage: createdb haul_test && psql -d haul_test -f scripts/seed-test-db.sql
+-- Shapes mirror the Croma platform database plus edge cases: an enum, an
+-- array, jsonb, a constrained numeric, and a table without a primary key.
+CREATE TYPE request_kind AS ENUM ('live', 'dataset');
+CREATE TABLE requests (
+  _id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_clerk_id text NOT NULL,
+  api_key_clerk_id text NOT NULL,
+  endpoint text NOT NULL,
+  status integer NOT NULL,
+  cache_hit boolean NOT NULL DEFAULT false,
+  duration_ms integer NOT NULL,
+  error_code text,
+  request_id text NOT NULL,
+  kind request_kind NOT NULL DEFAULT 'live',
+  tags text[] DEFAULT '{}',
+  meta jsonb,
+  amount numeric(12,4),
+  created_at timestamp NOT NULL DEFAULT now()
+);
+CREATE INDEX requests_org_created_idx ON requests (organization_clerk_id, created_at);
+CREATE INDEX requests_created_idx ON requests (created_at);
+CREATE TABLE terms_acceptances (
+  _id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_clerk_id text NOT NULL,
+  accepted_by_clerk_id text NOT NULL,
+  terms_version text NOT NULL,
+  created_at timestamp NOT NULL DEFAULT now()
+);
+CREATE TABLE no_key_log (
+  message text,
+  seen_at timestamptz DEFAULT now(),
+  n bigint
+);
+INSERT INTO requests (organization_clerk_id, api_key_clerk_id, endpoint, status, cache_hit, duration_ms, error_code, request_id, kind, tags, meta, amount, created_at)
+SELECT 'org_' || (g % 7), 'ak_' || (g % 3), '/v1/endpoint_' || (g % 5), CASE WHEN g % 11 = 0 THEN 500 ELSE 200 END,
+       g % 4 = 0, (g * 37) % 900, CASE WHEN g % 11 = 0 THEN 'upstream' END, 'req_' || g,
+       CASE WHEN g % 2 = 0 THEN 'live' ELSE 'dataset' END::request_kind, ARRAY['a', 'b' || (g % 3)],
+       jsonb_build_object('g', g, 'nested', jsonb_build_object('ok', true)), (g::numeric / 7), now() - (g || ' seconds')::interval
+FROM generate_series(1, 250000) g;
+INSERT INTO terms_acceptances (organization_clerk_id, accepted_by_clerk_id, terms_version) SELECT 'org_' || g, 'user_' || g, 'v1' FROM generate_series(1, 20) g;
+INSERT INTO no_key_log (message, n) SELECT 'm' || g, g FROM generate_series(1, 100) g;
+ANALYZE;

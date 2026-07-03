@@ -1,0 +1,210 @@
+//! Integration tests against a real Postgres. They read `HAUL_TEST_PG_URL`
+//! and skip when it is unset. The `haul_test` database is expected to hold the
+//! tables created by `scripts/seed-test-db.sql`.
+
+use futures::StreamExt;
+use haul_core::config::ReadOptions;
+use haul_core::schema::TableKind;
+use haul_core::source::{ReadRequest, Source};
+use haul_core::state::{CursorValue, StreamState};
+use haul_core::sync::ResolvedSyncMode;
+use haul_core::types::{CanonicalType, CursorKind};
+use haul_source_postgres::PostgresSource;
+
+fn source() -> Option<PostgresSource> {
+    let url = std::env::var("HAUL_TEST_PG_URL").ok()?;
+    Some(PostgresSource::new(&url).expect("valid url"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_reports_server_facts() {
+    let Some(source) = source() else { return };
+    let report = source.check().await.unwrap();
+    assert!(report.ok);
+    assert!(report.details.iter().any(|d| d.contains("PostgreSQL")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discover_finds_tables_keys_and_cursors() {
+    let Some(source) = source() else { return };
+    let catalog = source.discover().await.unwrap();
+
+    let requests = catalog.find("public", "requests").expect("requests table");
+    assert_eq!(requests.kind, TableKind::Table);
+    assert_eq!(requests.primary_key, vec!["_id"]);
+    assert!(requests.estimated_rows.unwrap_or(0) > 100_000);
+
+    let created = requests.cursor_candidate("created_at").expect("created_at candidate");
+    assert_eq!(created.kind, CursorKind::Timestamp);
+    assert!(created.indexed, "created_at leads an index");
+
+    let by_name = |n: &str| requests.column(n).unwrap().canonical.clone();
+    assert_eq!(by_name("_id"), CanonicalType::String);
+    assert_eq!(by_name("status"), CanonicalType::Int);
+    assert_eq!(by_name("cache_hit"), CanonicalType::Boolean);
+    assert_eq!(by_name("kind"), CanonicalType::String, "enum maps to string");
+    assert_eq!(by_name("tags"), CanonicalType::Json, "array maps to json");
+    assert_eq!(by_name("meta"), CanonicalType::Json);
+    assert_eq!(
+        by_name("amount"),
+        CanonicalType::BigDecimal {
+            precision: Some(12),
+            scale: Some(4)
+        }
+    );
+    assert_eq!(by_name("created_at"), CanonicalType::LocalDateTime);
+
+    let no_key = catalog.find("public", "no_key_log").expect("no_key_log");
+    assert!(no_key.primary_key.is_empty());
+    assert_eq!(no_key.column("seen_at").unwrap().canonical, CanonicalType::Instant);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_refresh_reads_every_row_across_partitions() {
+    let Some(source) = source() else { return };
+    let catalog = source.discover().await.unwrap();
+    let table = catalog.find("public", "requests").unwrap().clone();
+    let expected = count("SELECT count(*) FROM requests", &[]).await;
+
+    let mut stream = source
+        .read(ReadRequest {
+            table: table.clone(),
+            mode: ResolvedSyncMode::FullRefresh,
+            state: StreamState::default(),
+            options: ReadOptions {
+                partitions: 4,
+                batch_rows: 20_000,
+            },
+            row_limit: None,
+            children: vec![],
+            now: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+
+    let mut rows = 0i64;
+    let mut batches = 0usize;
+    while let Some(batch) = stream.next().await {
+        let batch = batch.unwrap();
+        assert_eq!(batch.batch.num_columns(), table.columns.len());
+        assert_eq!(batch.table, "public.requests");
+        rows += batch.batch.num_rows() as i64;
+        batches += 1;
+    }
+    assert_eq!(rows, expected);
+    assert!(
+        batches >= (expected / 20_000) as usize,
+        "expected batches of at most 20k rows, got {batches}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cursor_read_returns_only_newer_rows() {
+    let Some(source) = source() else { return };
+    let catalog = source.discover().await.unwrap();
+    let table = catalog.find("public", "requests").unwrap().clone();
+
+    let newest = read_max_created_at(&source, &table).await;
+    let since = newest - chrono::Duration::seconds(1000);
+    let expected = count("SELECT count(*) FROM requests WHERE created_at > $1", &[&since]).await;
+    assert!(
+        expected > 0,
+        "seed data should have rows in the last 1000 seconds before the newest"
+    );
+
+    let mut stream = source
+        .read(ReadRequest {
+            table: table.clone(),
+            mode: ResolvedSyncMode::Cursor {
+                column: "created_at".into(),
+                kind: CursorKind::Timestamp,
+                lookback_seconds: 0,
+            },
+            state: StreamState {
+                cursor: Some(CursorValue::Timestamp(since)),
+                ..Default::default()
+            },
+            options: ReadOptions::default(),
+            row_limit: None,
+            children: vec![],
+            now: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+
+    let mut rows = 0i64;
+    while let Some(batch) = stream.next().await {
+        rows += batch.unwrap().batch.num_rows() as i64;
+    }
+    assert_eq!(rows, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn row_limit_caps_the_read() {
+    let Some(source) = source() else { return };
+    let catalog = source.discover().await.unwrap();
+    let table = catalog.find("public", "requests").unwrap().clone();
+    let mut stream = source
+        .read(ReadRequest {
+            table,
+            mode: ResolvedSyncMode::FullRefresh,
+            state: StreamState::default(),
+            options: ReadOptions {
+                partitions: 4,
+                batch_rows: 1_000,
+            },
+            row_limit: Some(2_000),
+            children: vec![],
+            now: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    let mut rows = 0usize;
+    while let Some(batch) = stream.next().await {
+        rows += batch.unwrap().batch.num_rows();
+    }
+    assert!(rows <= 2_000 && rows > 0, "got {rows} rows");
+}
+
+/// Raw count through tokio-postgres, so expectations follow the data instead
+/// of a fixed seed.
+async fn count(sql: &str, params: &[&(dyn tokio_postgres::types::ToSql + Sync)]) -> i64 {
+    let url = std::env::var("HAUL_TEST_PG_URL").unwrap();
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    client.query_one(sql, params).await.unwrap().get::<_, i64>(0)
+}
+
+async fn read_max_created_at(source: &PostgresSource, table: &haul_core::schema::TableSchema) -> chrono::NaiveDateTime {
+    let mut stream = source
+        .read(ReadRequest {
+            table: table.clone(),
+            mode: ResolvedSyncMode::FullRefresh,
+            state: StreamState::default(),
+            options: ReadOptions {
+                partitions: 1,
+                batch_rows: 50_000,
+            },
+            row_limit: None,
+            children: vec![],
+            now: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    let mut max: Option<CursorValue> = None;
+    while let Some(batch) = stream.next().await {
+        let batch = batch.unwrap();
+        if let Some(v) = haul_core::batch::max_cursor(&batch.batch, "created_at").unwrap() {
+            max = Some(match max.take() {
+                Some(m) => m.max(v),
+                None => v,
+            });
+        }
+    }
+    match max {
+        Some(CursorValue::Timestamp(t)) => t,
+        other => panic!("unexpected max {other:?}"),
+    }
+}
