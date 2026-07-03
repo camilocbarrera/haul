@@ -1,0 +1,24 @@
+[package]
+name = "haul-dest-duckdb"
+description = "DuckDB destination for haul: Arrow appender staging, then merge, replace or append into the target table"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Compile DuckDB from source with the json and parquet extensions built in.
+bundled = ["duckdb/bundled", "duckdb/json", "duckdb/parquet"]
+
+[dependencies]
+haul-core = { workspace = true }
+arrow = { workspace = true }
+async-trait = { workspace = true }
+duckdb = { workspace = true }
+indexmap = { workspace = true }
+serde = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+chrono = { workspace = true }
