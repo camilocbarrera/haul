@@ -1,0 +1,489 @@
+//! Reading rows into Arrow batches: SELECT construction from the mapped
+//! columns, typed cursor parameters, block-range parallelism, and a row to
+//! Arrow builder for every canonical type.
+
+use std::sync::Arc;
+
+use arrow::array::{
+    ArrayRef, BinaryBuilder, BooleanBuilder, Date32Builder, Float32Builder, Float64Builder, Int16Builder, Int32Builder,
+    Int64Builder, StringBuilder, Time64MicrosecondBuilder, TimestampMicrosecondBuilder,
+};
+use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
+use arrow::record_batch::RecordBatch;
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
+use futures::{pin_mut, TryStreamExt};
+use haul_core::error::{HaulError, Result};
+use haul_core::schema::{Column, TableKind, TableSchema};
+use haul_core::source::{BatchStream, ReadRequest, SourceBatch};
+use haul_core::state::CursorValue;
+use haul_core::sync::ResolvedSyncMode;
+use tokio::sync::mpsc;
+use tokio_postgres::types::ToSql;
+use tokio_postgres::{Client, Row};
+use tokio_stream::wrappers::ReceiverStream;
+
+use crate::partition::{blocks_for_bytes, ranges};
+use crate::types::{map_type, Decode};
+use crate::PostgresSource;
+
+/// Entry point used by `Source::read`.
+pub(crate) async fn read(source: PostgresSource, request: ReadRequest) -> Result<BatchStream> {
+    let table = request.table.clone();
+    let table_name = table.qualified_name();
+    let schema = table.arrow_schema();
+    let select = select_list(&table);
+    let from = qualified(&table.namespace, &table.name);
+    let batch_rows = request.options.batch_rows;
+
+    // A cursor stream with no saved cursor is an initial load: read it like a
+    // full refresh, partitioned, and let the engine record the cursor.
+    let whole_table = match &request.mode {
+        ResolvedSyncMode::FullRefresh => true,
+        ResolvedSyncMode::Cursor { .. } => request.state.cursor.is_none(),
+    };
+
+    let jobs: Vec<Job> = if whole_table {
+        let blocks = blocks_for_bytes(table.estimated_bytes.unwrap_or(0));
+        let partitions = if table.kind == TableKind::Table {
+            ranges(blocks, request.options.partitions)
+        } else {
+            ranges(0, 1)
+        };
+        let per_partition_limit = request.row_limit.map(|n| n.div_ceil(partitions.len()));
+        partitions
+            .into_iter()
+            .map(|range| {
+                let predicate = if partitions_are_trivial(&range) {
+                    None
+                } else {
+                    Some(range.predicate())
+                };
+                Job {
+                    sql: build_sql(&select, &from, predicate.as_deref(), per_partition_limit),
+                    param: None,
+                }
+            })
+            .collect()
+    } else {
+        let ResolvedSyncMode::Cursor {
+            column,
+            lookback_seconds,
+            ..
+        } = &request.mode
+        else {
+            unreachable!("whole_table is false only for cursor reads with state");
+        };
+        let column_def = table.column(column).ok_or_else(|| {
+            HaulError::internal(format!(
+                "cursor column {column} vanished from {}",
+                table.qualified_name()
+            ))
+        })?;
+        let param = request
+            .state
+            .cursor
+            .clone()
+            .map(|c| cursor_param(c, column_def, *lookback_seconds))
+            .transpose()?;
+        let predicate = param.as_ref().map(|_| format!("{} > $1", quote(column)));
+        vec![Job {
+            sql: build_sql(&select, &from, predicate.as_deref(), request.row_limit),
+            param,
+        }]
+    };
+
+    let (tx, rx) = mpsc::channel::<Result<SourceBatch>>(jobs.len().max(1) * 2);
+    for job in jobs {
+        let tx = tx.clone();
+        let source = source.clone();
+        let schema = schema.clone();
+        let columns = table.columns.clone();
+        let table_name = table_name.clone();
+        tokio::spawn(async move {
+            let outcome = async {
+                let client = source.client().await?;
+                stream_rows(&client, &job, &table_name, &columns, schema, batch_rows, &tx).await
+            }
+            .await;
+            if let Err(e) = outcome {
+                let _ = tx.send(Err(e)).await;
+            }
+        });
+    }
+    drop(tx);
+    Ok(Box::pin(ReceiverStream::new(rx)))
+}
+
+fn partitions_are_trivial(range: &crate::partition::CtidRange) -> bool {
+    range.start == 0 && range.end.is_none()
+}
+
+struct Job {
+    sql: String,
+    param: Option<Param>,
+}
+
+/// A typed cursor parameter. The variant follows the source column type so the
+/// server-side type inference of `col > $1` always binds.
+#[derive(Debug, Clone)]
+enum Param {
+    I16(i16),
+    I32(i32),
+    I64(i64),
+    Date(NaiveDate),
+    Timestamp(NaiveDateTime),
+    Instant(DateTime<Utc>),
+    Text(String),
+}
+
+impl Param {
+    fn to_sql(&self) -> Box<dyn ToSql + Sync + Send> {
+        match self {
+            Param::I16(v) => Box::new(*v),
+            Param::I32(v) => Box::new(*v),
+            Param::I64(v) => Box::new(*v),
+            Param::Date(v) => Box::new(*v),
+            Param::Timestamp(v) => Box::new(*v),
+            Param::Instant(v) => Box::new(*v),
+            Param::Text(v) => Box::new(v.clone()),
+        }
+    }
+}
+
+fn cursor_param(cursor: CursorValue, column: &Column, lookback_seconds: u64) -> Result<Param> {
+    let lookback = Duration::seconds(lookback_seconds as i64);
+    let source_type = column.source_type.to_lowercase();
+    Ok(match cursor {
+        CursorValue::Integer(v) => {
+            if source_type.starts_with("smallint") {
+                Param::I16(i16::try_from(v).map_err(|_| cursor_overflow(column))?)
+            } else if source_type.starts_with("integer") || source_type.starts_with("int4") {
+                Param::I32(i32::try_from(v).map_err(|_| cursor_overflow(column))?)
+            } else {
+                Param::I64(v)
+            }
+        }
+        CursorValue::Date(v) => Param::Date(v - Duration::days(lookback.num_days())),
+        CursorValue::Timestamp(v) => Param::Timestamp(v - lookback),
+        CursorValue::Instant(v) => Param::Instant(v - lookback),
+        CursorValue::Text(v) => Param::Text(v),
+    })
+}
+
+fn cursor_overflow(column: &Column) -> HaulError {
+    HaulError::state(format!(
+        "saved cursor does not fit column {} ({})",
+        column.name, column.source_type
+    ))
+    .with_fix("Reset the stream state and run again.")
+}
+
+/// Column expressions in table order, aliased back to the source names.
+fn select_list(table: &TableSchema) -> String {
+    table
+        .columns
+        .iter()
+        .map(|c| {
+            // Discovery already mapped the type; re-map here only to get the
+            // decode strategy, which is a pure function of the type name.
+            let mapped = map_type(&c.source_type, "b", "S", None);
+            let decode = if mapped.canonical == c.canonical {
+                mapped.decode
+            } else {
+                // Enums, domains and user types were mapped with catalog
+                // context we no longer have; text is always safe for strings,
+                // jsonb for json.
+                match c.canonical {
+                    haul_core::types::CanonicalType::Json => Decode::ToJsonText,
+                    _ => Decode::CastText,
+                }
+            };
+            let q = quote(&c.name);
+            let expr = match decode {
+                Decode::Native => q.clone(),
+                Decode::CastText => format!("{q}::text"),
+                Decode::ToJsonText => format!("to_jsonb({q})::text"),
+                Decode::IntervalSeconds => format!("extract(epoch from {q})::float8"),
+                Decode::MoneyText => format!("{q}::numeric::text"),
+            };
+            format!("{expr} AS {q}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn build_sql(select: &str, from: &str, predicate: Option<&str>, limit: Option<usize>) -> String {
+    let mut sql = format!("SELECT {select} FROM {from}");
+    if let Some(p) = predicate {
+        sql.push_str(" WHERE ");
+        sql.push_str(p);
+    }
+    if let Some(n) = limit {
+        sql.push_str(&format!(" LIMIT {n}"));
+    }
+    sql
+}
+
+pub(crate) fn quote(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+pub(crate) fn qualified(namespace: &str, name: &str) -> String {
+    format!("{}.{}", quote(namespace), quote(name))
+}
+
+async fn stream_rows(
+    client: &Client,
+    job: &Job,
+    table_name: &str,
+    columns: &[Column],
+    schema: SchemaRef,
+    batch_rows: usize,
+    tx: &mpsc::Sender<Result<SourceBatch>>,
+) -> Result<()> {
+    let boxed: Vec<Box<dyn ToSql + Sync + Send>> = job.param.iter().map(Param::to_sql).collect();
+    let params: Vec<&(dyn ToSql + Sync)> = boxed.iter().map(|b| &**b as &(dyn ToSql + Sync)).collect();
+
+    let rows = client.query_raw(&job.sql, params).await.map_err(|e| {
+        HaulError::extract(format!("query failed: {e}"))
+            .with_fix("Check the role has SELECT on the table and that the cursor column type matches the saved state.")
+            .with_source(e)
+    })?;
+    pin_mut!(rows);
+
+    let mut builder = BatchBuilder::new(schema.clone(), columns, batch_rows);
+    while let Some(row) = rows
+        .try_next()
+        .await
+        .map_err(|e| HaulError::extract(format!("row fetch failed: {e}")).with_source(e))?
+    {
+        builder.append(&row)?;
+        if builder.len() >= batch_rows {
+            let batch = builder.finish()?;
+            let item = SourceBatch {
+                table: table_name.to_string(),
+                batch,
+            };
+            if tx.send(Ok(item)).await.is_err() {
+                return Ok(());
+            }
+        }
+    }
+    if builder.len() > 0 {
+        let batch = builder.finish()?;
+        let _ = tx
+            .send(Ok(SourceBatch {
+                table: table_name.to_string(),
+                batch,
+            }))
+            .await;
+    }
+    Ok(())
+}
+
+/// Accumulates rows into Arrow arrays, one builder per column.
+struct BatchBuilder {
+    schema: SchemaRef,
+    builders: Vec<ColumnBuilder>,
+    names: Vec<String>,
+    rows: usize,
+    capacity: usize,
+}
+
+impl BatchBuilder {
+    fn new(schema: SchemaRef, columns: &[Column], capacity: usize) -> Self {
+        let builders = schema
+            .fields()
+            .iter()
+            .map(|f| ColumnBuilder::for_type(f.data_type(), capacity))
+            .collect();
+        Self {
+            schema,
+            builders,
+            names: columns.iter().map(|c| c.name.clone()).collect(),
+            rows: 0,
+            capacity,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.rows
+    }
+
+    fn append(&mut self, row: &Row) -> Result<()> {
+        for (i, builder) in self.builders.iter_mut().enumerate() {
+            builder.append(row, i).map_err(|e| {
+                HaulError::extract(format!("column {} could not be decoded: {e}", self.names[i]))
+                    .with_fix("Report the column type; the decoder needs a mapping for it.")
+            })?;
+        }
+        self.rows += 1;
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<RecordBatch> {
+        let arrays: Vec<ArrayRef> = self.builders.iter_mut().map(ColumnBuilder::finish).collect();
+        self.rows = 0;
+        self.builders = self
+            .schema
+            .fields()
+            .iter()
+            .map(|f| ColumnBuilder::for_type(f.data_type(), self.capacity))
+            .collect();
+        Ok(RecordBatch::try_new(self.schema.clone(), arrays)?)
+    }
+}
+
+enum ColumnBuilder {
+    Bool(BooleanBuilder),
+    I16(Int16Builder),
+    I32(Int32Builder),
+    I64(Int64Builder),
+    F32(Float32Builder),
+    F64(Float64Builder),
+    Utf8(StringBuilder),
+    Date(Date32Builder),
+    Time(Time64MicrosecondBuilder),
+    Timestamp(TimestampMicrosecondBuilder),
+    Instant(TimestampMicrosecondBuilder),
+    Binary(BinaryBuilder),
+}
+
+impl ColumnBuilder {
+    fn for_type(data_type: &DataType, capacity: usize) -> Self {
+        match data_type {
+            DataType::Boolean => ColumnBuilder::Bool(BooleanBuilder::with_capacity(capacity)),
+            DataType::Int16 => ColumnBuilder::I16(Int16Builder::with_capacity(capacity)),
+            DataType::Int32 => ColumnBuilder::I32(Int32Builder::with_capacity(capacity)),
+            DataType::Int64 => ColumnBuilder::I64(Int64Builder::with_capacity(capacity)),
+            DataType::Float32 => ColumnBuilder::F32(Float32Builder::with_capacity(capacity)),
+            DataType::Float64 => ColumnBuilder::F64(Float64Builder::with_capacity(capacity)),
+            DataType::Date32 => ColumnBuilder::Date(Date32Builder::with_capacity(capacity)),
+            DataType::Time64(TimeUnit::Microsecond) => {
+                ColumnBuilder::Time(Time64MicrosecondBuilder::with_capacity(capacity))
+            }
+            DataType::Timestamp(TimeUnit::Microsecond, None) => {
+                ColumnBuilder::Timestamp(TimestampMicrosecondBuilder::with_capacity(capacity))
+            }
+            DataType::Timestamp(TimeUnit::Microsecond, Some(_)) => ColumnBuilder::Instant(
+                TimestampMicrosecondBuilder::with_capacity(capacity).with_timezone(haul_core::types::UTC),
+            ),
+            DataType::Binary => ColumnBuilder::Binary(BinaryBuilder::with_capacity(capacity, capacity * 16)),
+            _ => ColumnBuilder::Utf8(StringBuilder::with_capacity(capacity, capacity * 32)),
+        }
+    }
+
+    fn append(&mut self, row: &Row, i: usize) -> std::result::Result<(), tokio_postgres::Error> {
+        match self {
+            ColumnBuilder::Bool(b) => b.append_option(row.try_get::<_, Option<bool>>(i)?),
+            ColumnBuilder::I16(b) => b.append_option(row.try_get::<_, Option<i16>>(i)?),
+            ColumnBuilder::I32(b) => b.append_option(row.try_get::<_, Option<i32>>(i)?),
+            ColumnBuilder::I64(b) => b.append_option(row.try_get::<_, Option<i64>>(i)?),
+            ColumnBuilder::F32(b) => b.append_option(row.try_get::<_, Option<f32>>(i)?),
+            ColumnBuilder::F64(b) => b.append_option(row.try_get::<_, Option<f64>>(i)?),
+            ColumnBuilder::Utf8(b) => b.append_option(row.try_get::<_, Option<String>>(i)?),
+            ColumnBuilder::Date(b) => {
+                b.append_option(row.try_get::<_, Option<NaiveDate>>(i)?.map(days_since_epoch));
+            }
+            ColumnBuilder::Time(b) => {
+                b.append_option(row.try_get::<_, Option<NaiveTime>>(i)?.map(micros_since_midnight));
+            }
+            ColumnBuilder::Timestamp(b) => {
+                b.append_option(
+                    row.try_get::<_, Option<NaiveDateTime>>(i)?
+                        .map(|v| v.and_utc().timestamp_micros()),
+                );
+            }
+            ColumnBuilder::Instant(b) => {
+                b.append_option(
+                    row.try_get::<_, Option<DateTime<Utc>>>(i)?
+                        .map(|v| v.timestamp_micros()),
+                );
+            }
+            ColumnBuilder::Binary(b) => b.append_option(row.try_get::<_, Option<Vec<u8>>>(i)?),
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> ArrayRef {
+        match self {
+            ColumnBuilder::Bool(b) => Arc::new(b.finish()),
+            ColumnBuilder::I16(b) => Arc::new(b.finish()),
+            ColumnBuilder::I32(b) => Arc::new(b.finish()),
+            ColumnBuilder::I64(b) => Arc::new(b.finish()),
+            ColumnBuilder::F32(b) => Arc::new(b.finish()),
+            ColumnBuilder::F64(b) => Arc::new(b.finish()),
+            ColumnBuilder::Utf8(b) => Arc::new(b.finish()),
+            ColumnBuilder::Date(b) => Arc::new(b.finish()),
+            ColumnBuilder::Time(b) => Arc::new(b.finish()),
+            ColumnBuilder::Timestamp(b) => Arc::new(b.finish()),
+            ColumnBuilder::Instant(b) => Arc::new(b.finish()),
+            ColumnBuilder::Binary(b) => Arc::new(b.finish()),
+        }
+    }
+}
+
+fn days_since_epoch(date: NaiveDate) -> i32 {
+    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch");
+    (date - epoch).num_days() as i32
+}
+
+fn micros_since_midnight(time: NaiveTime) -> i64 {
+    time.num_seconds_from_midnight() as i64 * 1_000_000 + (time.nanosecond() / 1_000) as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use haul_core::types::CanonicalType;
+
+    #[test]
+    fn select_list_casts_by_decode_strategy() {
+        let mut table = TableSchema::new("public", "t");
+        table.primary_key = vec!["_id".into()];
+        table.columns = vec![
+            Column {
+                name: "_id".into(),
+                source_type: "uuid".into(),
+                canonical: CanonicalType::String,
+                nullable: false,
+                position: 1,
+            },
+            Column {
+                name: "n".into(),
+                source_type: "integer".into(),
+                canonical: CanonicalType::Int,
+                nullable: true,
+                position: 2,
+            },
+            Column {
+                name: "tags".into(),
+                source_type: "text[]".into(),
+                canonical: CanonicalType::Json,
+                nullable: true,
+                position: 3,
+            },
+        ];
+        let select = select_list(&table);
+        assert_eq!(
+            select,
+            r#""_id"::text AS "_id", "n" AS "n", to_jsonb("tags")::text AS "tags""#
+        );
+        let sql = build_sql(&select, &qualified("public", "t"), Some("\"n\" > $1"), Some(10));
+        assert!(sql.ends_with(r#"FROM "public"."t" WHERE "n" > $1 LIMIT 10"#));
+    }
+
+    #[test]
+    fn quoting_escapes_embedded_quotes() {
+        assert_eq!(quote(r#"we"ird"#), r#""we""ird""#);
+    }
+
+    #[test]
+    fn epoch_helpers() {
+        assert_eq!(days_since_epoch(NaiveDate::from_ymd_opt(1970, 1, 2).unwrap()), 1);
+        assert_eq!(
+            micros_since_midnight(NaiveTime::from_hms_micro_opt(0, 0, 1, 5).unwrap()),
+            1_000_005
+        );
+    }
+}
