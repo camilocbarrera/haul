@@ -1,0 +1,476 @@
+//! Planning: match catalog tables to configured streams, resolve sync modes,
+//! compute destination names and schemas for each root table and its child
+//! tables. Pure given a catalog and state, so `haul plan` and `haul run` agree
+//! by construction.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use arrow::datatypes::Schema;
+use haul_core::config::{PipelineConfig, StreamConfig};
+use haul_core::destination::DestinationTable;
+use haul_core::error::{HaulError, Result};
+use haul_core::mapping::ColumnMapper;
+use haul_core::naming::{destination_namespace, normalize, NamingStyle};
+use haul_core::schema::{Catalog, Column, TableKind, TableSchema};
+use haul_core::state::{CursorValue, PipelineState};
+use haul_core::sync::{self, Resolution, ResolvedSyncMode, WriteMode};
+use haul_core::system_columns::SystemColumns;
+use haul_core::types;
+use indexmap::IndexMap;
+use serde::Serialize;
+
+/// One table the run writes: a root table or one of its children.
+#[derive(Debug, Clone, Serialize)]
+pub struct TablePlan {
+    pub source: String,
+    pub destination: String,
+    pub columns: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub primary_key: Vec<String>,
+    #[serde(skip)]
+    pub table: TableSchema,
+    #[serde(skip)]
+    pub destination_table: DestinationTable,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StreamPlan {
+    /// Qualified source name of the root table; also the state key.
+    pub stream: String,
+    /// Config pattern that selected this table, or `*` when the pipeline lists
+    /// no streams.
+    pub matched_by: String,
+    pub destination: String,
+    pub sync: ResolvedSyncMode,
+    pub write: WriteMode,
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_refresh_every_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_from: Option<CursorValue>,
+    pub partitions: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_rows: Option<i64>,
+    pub columns: usize,
+    /// Child tables filled from the same read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<TablePlan>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(skip)]
+    pub resolution: Resolution,
+    #[serde(skip)]
+    pub root: TablePlan,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Plan {
+    pub pipeline: String,
+    pub source: String,
+    pub destination: String,
+    pub naming: NamingStyle,
+    pub system_columns: SystemColumns,
+    pub streams: Vec<StreamPlan>,
+    /// Root tables in the catalog that no pattern selected.
+    pub unmatched: Vec<String>,
+    /// Discovery warnings, carried so they show up where decisions are made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// `default_naming` is the source's own style, used when the pipeline does not
+/// set `naming`.
+pub fn plan(
+    pipeline_name: &str,
+    pipeline: &PipelineConfig,
+    catalog: &Catalog,
+    state: &PipelineState,
+    default_naming: NamingStyle,
+) -> Result<Plan> {
+    let naming = pipeline.naming.unwrap_or(default_naming);
+    let system = SystemColumns::preset(&pipeline.system_columns);
+    let connection = pipeline.schema_prefix.as_deref().unwrap_or(&pipeline.source);
+    let ctx = PlanContext {
+        pipeline,
+        naming,
+        system: &system,
+        connection,
+    };
+
+    let select_all: IndexMap<String, StreamConfig> = [("*".to_string(), StreamConfig::default())].into_iter().collect();
+    let patterns = if pipeline.streams.is_empty() {
+        &select_all
+    } else {
+        &pipeline.streams
+    };
+
+    let mut streams = Vec::new();
+    let mut claimed: HashSet<String> = HashSet::new();
+    for (pattern, stream_config) in patterns {
+        for table in catalog.matching(pattern)? {
+            let key = table.qualified_name();
+            if !claimed.insert(key) || !stream_config.enabled {
+                continue;
+            }
+            streams.push(plan_stream(
+                &ctx,
+                pattern,
+                stream_config,
+                table,
+                catalog,
+                patterns,
+                state,
+            )?);
+        }
+    }
+
+    let unmatched = catalog
+        .roots()
+        .map(TableSchema::qualified_name)
+        .filter(|name| !claimed.contains(name))
+        .collect();
+
+    Ok(Plan {
+        pipeline: pipeline_name.to_string(),
+        source: pipeline.source.clone(),
+        destination: pipeline.destination.clone(),
+        naming,
+        system_columns: system,
+        streams,
+        unmatched,
+        warnings: catalog.warnings.clone(),
+    })
+}
+
+struct PlanContext<'a> {
+    pipeline: &'a PipelineConfig,
+    naming: NamingStyle,
+    system: &'a SystemColumns,
+    connection: &'a str,
+}
+
+fn plan_stream(
+    ctx: &PlanContext<'_>,
+    pattern: &str,
+    stream_config: &StreamConfig,
+    table: &TableSchema,
+    catalog: &Catalog,
+    patterns: &IndexMap<String, StreamConfig>,
+    state: &PipelineState,
+) -> Result<StreamPlan> {
+    let mut table = table.clone();
+    if let Some(key) = &stream_config.primary_key {
+        for column in key {
+            if table.column(column).is_none() {
+                let columns: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+                return Err(HaulError::validation(format!(
+                    "primary_key column {column:?} does not exist on {}",
+                    table.qualified_name()
+                ))
+                .with_fix(format!("Columns: {}.", columns.join(", "))));
+            }
+        }
+        table.primary_key = key.clone();
+    }
+
+    let resolution = sync::resolve(&stream_config.mode, &stream_config.overrides()?, &table)?;
+    let stream_state = state.stream(&table.qualified_name());
+
+    let mut children = Vec::new();
+    for child in catalog.children_of(&table.qualified_name()) {
+        if child_enabled(child, patterns)? {
+            children.push(table_plan(ctx, child)?);
+        }
+    }
+
+    // Full reads of heap tables are split into block ranges; the count only
+    // depends on size, so sources without size estimates read in one piece.
+    let scans_whole_table = matches!(resolution.sync, ResolvedSyncMode::FullRefresh) || stream_state.cursor.is_none();
+    let partitions = match table.estimated_bytes {
+        Some(bytes) if scans_whole_table && table.kind == TableKind::Table => {
+            let blocks = haul_source_postgres::partition::blocks_for_bytes(bytes);
+            haul_source_postgres::partition::ranges(blocks, ctx.pipeline.read.partitions).len()
+        }
+        _ => 1,
+    };
+
+    let mut warnings = resolution.warnings.clone();
+    if table.kind == TableKind::View {
+        warnings.push("views are read with a single scan and have no primary key".into());
+    }
+
+    let root = table_plan(ctx, &table)?;
+    Ok(StreamPlan {
+        stream: table.qualified_name(),
+        matched_by: pattern.to_string(),
+        destination: root.destination.clone(),
+        sync: resolution.sync.clone(),
+        write: resolution.write,
+        reason: resolution.reason.clone(),
+        full_refresh_every_seconds: resolution.full_refresh_every_seconds,
+        cursor_from: stream_state.cursor,
+        partitions,
+        estimated_rows: table.estimated_rows,
+        columns: table.columns.len(),
+        children,
+        warnings,
+        resolution,
+        root,
+    })
+}
+
+/// A child follows its root unless the first pattern that names it turns it
+/// off.
+fn child_enabled(child: &TableSchema, patterns: &IndexMap<String, StreamConfig>) -> Result<bool> {
+    let name = child.qualified_name();
+    for (pattern, config) in patterns {
+        if Catalog::pattern_matches(pattern, &name)? {
+            return Ok(config.enabled);
+        }
+    }
+    Ok(true)
+}
+
+fn table_plan(ctx: &PlanContext<'_>, table: &TableSchema) -> Result<TablePlan> {
+    let destination_table = destination_table(table, ctx)?;
+    Ok(TablePlan {
+        source: table.qualified_name(),
+        destination: destination_table.qualified_name(),
+        columns: table.columns.len(),
+        primary_key: destination_table.primary_key.clone(),
+        table: table.clone(),
+        destination_table,
+    })
+}
+
+/// A column mapper that already knows a table's discovered columns, in order,
+/// so run-time mapping reproduces plan-time names exactly.
+pub fn mapper_for(table: &TableSchema, destination: &DestinationTable, naming: NamingStyle) -> Result<ColumnMapper> {
+    let mut mapper = ColumnMapper::new(&destination.qualified_name(), naming, destination.system.clone());
+    for column in &table.columns {
+        mapper.destination_name(&column.name)?;
+    }
+    Ok(mapper)
+}
+
+/// Applies the naming policy and system columns to one table.
+fn destination_table(table: &TableSchema, ctx: &PlanContext<'_>) -> Result<DestinationTable> {
+    let source_namespace = (!table.namespace.is_empty()).then_some(table.namespace.as_str());
+    let namespace = destination_namespace(ctx.connection, source_namespace, ctx.naming);
+    let name = normalize(&table.name, ctx.naming);
+    let qualified = format!("{namespace}.{name}");
+
+    let mut mapper = ColumnMapper::new(&qualified, ctx.naming, ctx.system.clone());
+    let columns: Vec<Column> = table
+        .columns
+        .iter()
+        .map(|c| {
+            Ok(Column {
+                name: mapper.destination_name(&c.name)?,
+                ..c.clone()
+            })
+        })
+        .collect::<Result<_>>()?;
+    let primary_key: Vec<String> = table
+        .primary_key
+        .iter()
+        .map(|k| mapper.destination_name(k))
+        .collect::<Result<_>>()?;
+    let has_surrogate = primary_key.is_empty();
+
+    let mut fields: Vec<_> = columns
+        .iter()
+        .map(|c| types::field(&c.name, &c.canonical, c.nullable))
+        .collect();
+    fields.extend(ctx.system.arrow_fields(has_surrogate));
+
+    Ok(DestinationTable {
+        namespace,
+        name,
+        columns,
+        primary_key,
+        system: ctx.system.clone(),
+        has_surrogate,
+        arrow_schema: Arc::new(Schema::new(fields)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use haul_core::config::ReadOptions;
+    use haul_core::schema::{ChildOf, CursorCandidate};
+    use haul_core::sync::SyncMode;
+    use haul_core::system_columns::Preset;
+    use haul_core::types::{CanonicalType, CursorKind};
+
+    fn table(ns: &str, name: &str, pk: &[&str]) -> TableSchema {
+        let mut t = TableSchema::new(ns, name);
+        t.columns = vec![
+            Column::inferred("_id", CanonicalType::String, 1),
+            Column::inferred("createdAt", CanonicalType::LocalDateTime, 2),
+        ];
+        t.primary_key = pk.iter().map(|s| s.to_string()).collect();
+        t.estimated_rows = Some(10);
+        t.estimated_bytes = Some(8192);
+        t.cursor_candidates = vec![CursorCandidate {
+            column: "createdAt".into(),
+            kind: CursorKind::Timestamp,
+            indexed: true,
+        }];
+        t
+    }
+
+    fn pipeline(streams: Vec<(&str, StreamConfig)>) -> PipelineConfig {
+        PipelineConfig {
+            source: "platform".into(),
+            destination: "local".into(),
+            naming: None,
+            system_columns: Preset::Haul,
+            schema_prefix: None,
+            read: ReadOptions::default(),
+            streams: streams.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        }
+    }
+
+    fn catalog(tables: Vec<TableSchema>) -> Catalog {
+        Catalog {
+            tables,
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn first_matching_pattern_wins_and_unmatched_are_reported() {
+        let c = catalog(vec![
+            table("public", "requests", &["_id"]),
+            table("public", "terms", &["_id"]),
+            table("public", "skip_me", &[]),
+        ]);
+        let p = pipeline(vec![
+            (
+                "public.requests",
+                StreamConfig {
+                    mode: SyncMode::FullRefresh,
+                    ..Default::default()
+                },
+            ),
+            ("public.t*", StreamConfig::default()),
+        ]);
+        let plan = plan("p", &p, &c, &PipelineState::default(), NamingStyle::Database).unwrap();
+        assert_eq!(plan.streams.len(), 2);
+        assert_eq!(plan.streams[0].sync, ResolvedSyncMode::FullRefresh);
+        assert_eq!(plan.streams[1].sync.cursor_column(), Some("createdAt"));
+        assert_eq!(plan.unmatched, vec!["public.skip_me"]);
+        assert_eq!(plan.streams[0].destination, "platform_public.requests");
+    }
+
+    #[test]
+    fn an_empty_stream_map_selects_everything() {
+        let c = catalog(vec![table("public", "a", &["_id"]), table("public", "b", &[])]);
+        let plan = plan(
+            "p",
+            &pipeline(vec![]),
+            &c,
+            &PipelineState::default(),
+            NamingStyle::Database,
+        )
+        .unwrap();
+        assert_eq!(plan.streams.len(), 2);
+        assert!(plan.unmatched.is_empty());
+    }
+
+    #[test]
+    fn destination_columns_follow_naming_and_system_columns() {
+        let p = pipeline(vec![]);
+        let system = SystemColumns::default();
+        let ctx = PlanContext {
+            pipeline: &p,
+            naming: NamingStyle::Database,
+            system: &system,
+            connection: "platform",
+        };
+        let dt = destination_table(&table("public", "requests", &["_id"]), &ctx).unwrap();
+        let names: Vec<&str> = dt.arrow_schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, vec!["_id", "createdat", "_haul_synced", "_haul_deleted"]);
+        assert_eq!(dt.primary_key, vec!["_id"]);
+        assert!(!dt.has_surrogate);
+    }
+
+    #[test]
+    fn tables_without_key_get_a_surrogate() {
+        let p = pipeline(vec![]);
+        let system = SystemColumns::default();
+        let ctx = PlanContext {
+            pipeline: &p,
+            naming: NamingStyle::Database,
+            system: &system,
+            connection: "platform",
+        };
+        let dt = destination_table(&table("public", "log", &[]), &ctx).unwrap();
+        assert!(dt.has_surrogate);
+        assert_eq!(dt.merge_key(), vec!["_haul_id"]);
+    }
+
+    #[test]
+    fn primary_key_override_must_exist() {
+        let c = catalog(vec![table("public", "log", &[])]);
+        let p = pipeline(vec![(
+            "public.log",
+            StreamConfig {
+                primary_key: Some(vec!["nope".into()]),
+                ..Default::default()
+            },
+        )]);
+        let err = plan("p", &p, &c, &PipelineState::default(), NamingStyle::Database).unwrap_err();
+        assert_eq!(err.code, haul_core::ErrorCode::Validation);
+    }
+
+    #[test]
+    fn children_follow_their_root_under_application_naming() {
+        let mut users = table("", "users", &["_id"]);
+        users
+            .columns
+            .push(Column::inferred("firstName", CanonicalType::String, 3));
+        let mut emails = TableSchema::new("", "user_email_addresses");
+        emails.columns = vec![
+            Column::inferred("id", CanonicalType::String, 1),
+            Column::inferred("user_id", CanonicalType::String, 2),
+        ];
+        emails.primary_key = vec!["id".into()];
+        emails.child_of = Some(ChildOf {
+            table: "users".into(),
+            parent_keys: vec!["user_id".into()],
+        });
+        let mut phones = emails.clone();
+        phones.name = "user_phone_numbers".into();
+
+        let c = catalog(vec![users, emails, phones]);
+        let p = PipelineConfig {
+            source: "clerk".into(),
+            ..pipeline(vec![
+                (
+                    "user_phone_numbers",
+                    StreamConfig {
+                        enabled: false,
+                        ..Default::default()
+                    },
+                ),
+                ("*", StreamConfig::default()),
+            ])
+        };
+        let plan = plan("p", &p, &c, &PipelineState::default(), NamingStyle::Application).unwrap();
+        assert_eq!(plan.streams.len(), 1, "children are not streams");
+        let users = &plan.streams[0];
+        assert_eq!(users.destination, "clerk.users");
+        assert_eq!(users.children.len(), 1, "a disabled child is left out");
+        assert_eq!(users.children[0].destination, "clerk.user_email_addresses");
+        assert!(users
+            .root
+            .destination_table
+            .columns
+            .iter()
+            .any(|c| c.name == "first_name"));
+    }
+}
