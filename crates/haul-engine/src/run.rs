@@ -1,0 +1,316 @@
+//! Executing a plan: read a stream, route each batch to its table, rename to
+//! destination columns, stamp system columns, write, and advance the cursor
+//! only once every table of the stream has committed.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
+use futures::StreamExt;
+use haul_core::batch::{max_cursor, stamp_system_columns};
+use haul_core::config::PipelineConfig;
+use haul_core::destination::{Destination, DestinationTable, TableWriter};
+use haul_core::error::{HaulError, Result};
+use haul_core::mapping::ColumnMapper;
+use haul_core::source::{ReadRequest, Source};
+use haul_core::state::{CursorValue, StateStore, StreamState};
+use haul_core::sync::{decide_run, RunDecision, WriteMode};
+use serde::Serialize;
+
+use crate::plan::{mapper_for, Plan, StreamPlan, TablePlan};
+
+#[derive(Debug, Clone, Default)]
+pub struct RunOptions {
+    /// Stop each stream after roughly this many rows. A limited run is a
+    /// preview: state is not advanced and nothing is soft-deleted, because a
+    /// partial read says nothing about rows it did not reach.
+    pub limit: Option<usize>,
+    /// Plan and open connections, move nothing, save nothing.
+    pub dry_run: bool,
+    /// Only these streams, by qualified source name.
+    pub only: Vec<String>,
+}
+
+impl RunOptions {
+    /// True when the run must leave state untouched.
+    pub fn is_preview(&self) -> bool {
+        self.limit.is_some() || self.dry_run
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct TableResult {
+    pub source: String,
+    pub destination: String,
+    pub rows_written: u64,
+    pub rows_soft_deleted: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub columns_added: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub columns_widened: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StreamResult {
+    pub stream: String,
+    pub destination: String,
+    pub status: String,
+    /// `initial load`, `incremental`, `full refresh` or `periodic full refresh`.
+    pub mode: String,
+    pub write: WriteMode,
+    /// Rows read for the root table.
+    pub rows_read: u64,
+    /// Rows written across the root and its child tables.
+    pub rows_written: u64,
+    pub rows_soft_deleted: u64,
+    pub batches: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_from: Option<CursorValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_to: Option<CursorValue>,
+    pub tables: Vec<TableResult>,
+    pub duration_ms: u128,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<HaulError>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RunReport {
+    pub pipeline: String,
+    pub run_id: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+    pub ok: bool,
+    pub dry_run: bool,
+    /// False for previews (`--limit`, `--dry-run`): cursors were not advanced.
+    pub state_saved: bool,
+    pub streams: Vec<StreamResult>,
+}
+
+impl RunReport {
+    pub fn rows_read(&self) -> u64 {
+        self.streams.iter().map(|s| s.rows_read).sum()
+    }
+}
+
+/// Runs every stream in the plan, sequentially, saving state after each one.
+pub async fn run(
+    plan: &Plan,
+    pipeline: &PipelineConfig,
+    source: &dyn Source,
+    destination: &dyn Destination,
+    store: &StateStore,
+    options: &RunOptions,
+) -> Result<RunReport> {
+    let started_at = Utc::now();
+    let run_id = short_run_id();
+    let mut state = store.load(&plan.pipeline)?;
+    let mut results = Vec::with_capacity(plan.streams.len());
+    let mut ok = true;
+
+    for stream_plan in &plan.streams {
+        if !options.only.is_empty() && !options.only.contains(&stream_plan.stream) {
+            continue;
+        }
+        let previous = state.stream(&stream_plan.stream);
+        let decision = decide_run(&stream_plan.resolution, &previous, started_at, options.is_preview());
+        let mut result = StreamResult {
+            stream: stream_plan.stream.clone(),
+            destination: stream_plan.destination.clone(),
+            status: "ok".into(),
+            mode: decision.reason.to_string(),
+            write: decision.write,
+            rows_read: 0,
+            rows_written: 0,
+            rows_soft_deleted: 0,
+            batches: 0,
+            cursor_from: if decision.full_read {
+                None
+            } else {
+                previous.cursor.clone()
+            },
+            cursor_to: None,
+            tables: vec![],
+            duration_ms: 0,
+            error: None,
+        };
+        let timer = std::time::Instant::now();
+
+        if options.dry_run {
+            result.status = "planned".into();
+        } else {
+            let ctx = StreamRun {
+                plan,
+                stream: stream_plan,
+                pipeline,
+                source,
+                destination,
+                run_id: &run_id,
+                synced_at: started_at,
+                decision: &decision,
+                options,
+            };
+            match ctx.execute(&previous, &mut result).await {
+                Ok(new_state) => {
+                    if !options.is_preview() {
+                        state.set_stream(&stream_plan.stream, new_state);
+                        store.save(&plan.pipeline, &state)?;
+                    }
+                }
+                Err(error) => {
+                    ok = false;
+                    tracing::error!(stream = %stream_plan.stream, error = %error, "stream failed");
+                    result.status = "failed".into();
+                    result.error = Some(error);
+                }
+            }
+        }
+        result.duration_ms = timer.elapsed().as_millis();
+        results.push(result);
+    }
+
+    Ok(RunReport {
+        pipeline: plan.pipeline.clone(),
+        run_id,
+        started_at,
+        finished_at: Utc::now(),
+        ok,
+        dry_run: options.dry_run,
+        state_saved: !options.is_preview(),
+        streams: results,
+    })
+}
+
+/// A table being written during one stream run.
+struct TableSink {
+    plan: TablePlan,
+    mapper: ColumnMapper,
+    writer: Box<dyn TableWriter>,
+}
+
+struct StreamRun<'a> {
+    plan: &'a Plan,
+    stream: &'a StreamPlan,
+    pipeline: &'a PipelineConfig,
+    source: &'a dyn Source,
+    destination: &'a dyn Destination,
+    run_id: &'a str,
+    synced_at: DateTime<Utc>,
+    decision: &'a RunDecision,
+    options: &'a RunOptions,
+}
+
+impl StreamRun<'_> {
+    async fn execute(&self, previous: &StreamState, result: &mut StreamResult) -> Result<StreamState> {
+        let mut sinks: Vec<TableSink> = Vec::with_capacity(1 + self.stream.children.len());
+        for table_plan in std::iter::once(&self.stream.root).chain(self.stream.children.iter()) {
+            sinks.push(self.open_sink(table_plan)?);
+        }
+        let index: HashMap<String, usize> = sinks
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.plan.source.clone(), i))
+            .collect();
+
+        let read_state = StreamState {
+            cursor: if self.decision.full_read {
+                None
+            } else {
+                previous.cursor.clone()
+            },
+            ..previous.clone()
+        };
+        let request = ReadRequest {
+            table: self.stream.root.table.clone(),
+            children: self.stream.children.iter().map(|c| c.table.clone()).collect(),
+            mode: self.stream.resolution.sync.clone(),
+            state: read_state,
+            options: self.pipeline.read.clone(),
+            row_limit: self.options.limit,
+            now: self.synced_at,
+        };
+        let mut batches = self.source.read(request).await?;
+
+        let cursor_column = self.stream.resolution.sync.cursor_column().map(str::to_string);
+        let mut cursor_seen: Option<CursorValue> = None;
+
+        while let Some(item) = batches.next().await {
+            let item = item?;
+            let sink_index = *index.get(&item.table).ok_or_else(|| {
+                HaulError::internal(format!(
+                    "source produced rows for {} while reading {}",
+                    item.table, self.stream.stream
+                ))
+            })?;
+            let is_root = sink_index == 0;
+            if is_root {
+                if let Some(column) = &cursor_column {
+                    if item.batch.schema().index_of(column).is_ok() {
+                        if let Some(value) = max_cursor(&item.batch, column)? {
+                            cursor_seen = Some(match cursor_seen.take() {
+                                Some(current) => current.max(value),
+                                None => value,
+                            });
+                        }
+                    }
+                }
+                result.rows_read += item.batch.num_rows() as u64;
+            }
+            let sink = &mut sinks[sink_index];
+            let mapped = sink.mapper.map_batch(&item.batch)?;
+            let dest: &DestinationTable = &sink.plan.destination_table;
+            let stamped = stamp_system_columns(&mapped, &dest.system, self.synced_at, false, dest.has_surrogate)?;
+            result.batches += 1;
+            tokio::task::block_in_place(|| sink.writer.write(&stamped))?;
+        }
+
+        for sink in sinks {
+            let source = sink.plan.source.clone();
+            let destination = sink.plan.destination.clone();
+            let summary = tokio::task::block_in_place(|| sink.writer.finish())?;
+            result.rows_written += summary.rows_written;
+            result.rows_soft_deleted += summary.rows_soft_deleted;
+            result.tables.push(TableResult {
+                source,
+                destination,
+                rows_written: summary.rows_written,
+                rows_soft_deleted: summary.rows_soft_deleted,
+                columns_added: summary.columns_added,
+                columns_widened: summary.columns_widened,
+            });
+        }
+
+        let cursor_to = match (previous.cursor.clone(), cursor_seen) {
+            (Some(prev), Some(seen)) => Some(prev.max(seen)),
+            (prev, seen) => seen.or(prev),
+        };
+        result.cursor_to = cursor_to.clone();
+
+        Ok(StreamState {
+            cursor: cursor_to,
+            last_run_at: Some(self.synced_at),
+            last_full_refresh_at: if self.decision.full_read {
+                Some(self.synced_at)
+            } else {
+                previous.last_full_refresh_at
+            },
+            rows_moved_total: previous.rows_moved_total + result.rows_read,
+            runs: previous.runs + 1,
+        })
+    }
+
+    fn open_sink(&self, table_plan: &TablePlan) -> Result<TableSink> {
+        let writer = tokio::task::block_in_place(|| {
+            self.destination
+                .begin(&table_plan.destination_table, self.decision.write, self.run_id)
+        })?;
+        Ok(TableSink {
+            plan: table_plan.clone(),
+            mapper: mapper_for(&table_plan.table, &table_plan.destination_table, self.plan.naming)?,
+            writer,
+        })
+    }
+}
+
+fn short_run_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+}
