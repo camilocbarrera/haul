@@ -1,0 +1,31 @@
+[package]
+name = "haul-source-rest"
+description = "Declarative REST connectors for haul: a YAML manifest compiled into requests, pagination, incremental reads, flattened child tables and record/replay cassettes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+haul-core = { workspace = true }
+arrow = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+hex = { workspace = true }
+httpdate = "1"
+indexmap = { workspace = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+schemars = { version = "1", features = ["indexmap2", "preserve_order"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_path_to_error = "0.1"
+serde_yaml = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = "0.1"
+tracing = { workspace = true }
+url = "2"
+
+[dev-dependencies]
+wiremock = "0.6"
