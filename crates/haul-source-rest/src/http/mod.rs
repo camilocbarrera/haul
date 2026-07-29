@@ -1,0 +1,79 @@
+//! HTTP for connectors: a transport trait with a live implementation and a
+//! record/replay cassette implementation, and a client that adds auth, rate
+//! limits, retries and per-status actions on top of any transport.
+
+pub mod cassette;
+pub mod client;
+pub mod live;
+
+use async_trait::async_trait;
+use haul_core::error::{HaulError, Result};
+use serde_json::Value;
+
+/// A request as the transport sees it. Query parameters stay separate from
+/// the URL so cassettes can match them order-independently.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HttpRequest {
+    pub method: String,
+    /// Absolute URL without query string, unless `raw_url` is set.
+    pub url: String,
+    pub query: Vec<(String, String)>,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Value>,
+    /// A full URL to call as-is, for link-header pagination.
+    pub raw_url: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HttpResponse {
+    pub status: u16,
+    /// Header names lowercased.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// The body as JSON. An empty body is `null`.
+    pub fn json(&self) -> Result<Value> {
+        if self.body.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&self.body).map_err(|e| {
+            HaulError::extract(format!("response is not JSON: {e}: {}", self.snippet()))
+                .with_fix("Check the endpoint path; HTML or text usually means a wrong URL or a proxy error page.")
+        })
+    }
+
+    /// The first 300 characters of the body, for error messages.
+    pub fn snippet(&self) -> String {
+        let text = String::from_utf8_lossy(&self.body);
+        let mut s: String = text.chars().take(300).collect();
+        if text.chars().count() > 300 {
+            s.push('…');
+        }
+        s
+    }
+}
+
+#[async_trait]
+pub trait Transport: Send + Sync {
+    async fn send(&self, request: &HttpRequest) -> Result<HttpResponse>;
+
+    /// False when responses are not live, so waiting for rate limits or
+    /// `Retry-After` is pointless.
+    fn realtime(&self) -> bool {
+        true
+    }
+
+    /// Called once when the source is done, for transports that persist.
+    fn finish(&self) -> Result<()> {
+        Ok(())
+    }
+}
