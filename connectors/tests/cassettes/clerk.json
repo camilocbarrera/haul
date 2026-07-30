@@ -1,0 +1,491 @@
+{
+  "version": 1,
+  "connector": "clerk",
+  "recorded_at": "2026-09-16T12:00:00Z",
+  "synthetic": true,
+  "note": "Hand-written from the documented response shapes, never recorded from a live API. Replace with `haul connector test connectors/clerk.yaml --http record` against a development instance.",
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/users",
+        "query": [
+          [
+            "limit",
+            "500"
+          ],
+          [
+            "offset",
+            "0"
+          ],
+          [
+            "order_by",
+            "-updated_at"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "object": "user",
+            "id": "user_2x9Ana",
+            "external_id": null,
+            "username": null,
+            "first_name": "Ana",
+            "last_name": "Rojas",
+            "image_url": "https://img.clerk.com/ana",
+            "has_image": false,
+            "primary_email_address_id": "idn_ana1",
+            "email_addresses": [
+              {
+                "id": "idn_ana1",
+                "object": "email_address",
+                "email_address": "ana@example.com",
+                "reserved": false,
+                "verification": {
+                  "status": "verified",
+                  "strategy": "email_code",
+                  "attempts": 1,
+                  "expire_at": null
+                },
+                "linked_to": [],
+                "created_at": 1717000000000,
+                "updated_at": 1717000100000
+              }
+            ],
+            "phone_numbers": [],
+            "web3_wallets": [],
+            "external_accounts": [
+              {
+                "id": "eac_ana_google",
+                "object": "google_account",
+                "provider": "oauth_google",
+                "email_address": "ana@example.com",
+                "created_at": 1717000000000,
+                "updated_at": 1717000000000
+              }
+            ],
+            "public_metadata": {
+              "role": "admin"
+            },
+            "private_metadata": {
+              "internal_note": "never lands"
+            },
+            "unsafe_metadata": {},
+            "password_enabled": false,
+            "two_factor_enabled": false,
+            "banned": false,
+            "locked": false,
+            "last_sign_in_at": 1789472800000,
+            "last_active_at": 1789430400000,
+            "created_at": 1717000000000,
+            "updated_at": 1789472800000
+          },
+          {
+            "object": "user",
+            "id": "user_2y7Luis",
+            "external_id": "crm_881",
+            "username": null,
+            "first_name": "Luis",
+            "last_name": "Mejia",
+            "image_url": "https://img.clerk.com/luis",
+            "has_image": true,
+            "primary_email_address_id": "idn_luis1",
+            "email_addresses": [
+              {
+                "id": "idn_luis1",
+                "object": "email_address",
+                "email_address": "luis@example.com",
+                "reserved": false,
+                "verification": {
+                  "status": "verified",
+                  "strategy": "from_oauth_google"
+                },
+                "linked_to": [],
+                "created_at": 1739178000000,
+                "updated_at": 1739178000000
+              },
+              {
+                "id": "idn_luis2",
+                "object": "email_address",
+                "email_address": "luis@work.example",
+                "reserved": false,
+                "verification": {
+                  "status": "unverified",
+                  "strategy": "email_link"
+                },
+                "linked_to": [],
+                "created_at": 1767434400000,
+                "updated_at": 1767434400000
+              }
+            ],
+            "phone_numbers": [],
+            "web3_wallets": [],
+            "external_accounts": [],
+            "public_metadata": {},
+            "private_metadata": {},
+            "unsafe_metadata": {
+              "onboarding": "done"
+            },
+            "password_enabled": true,
+            "two_factor_enabled": true,
+            "banned": false,
+            "locked": false,
+            "last_sign_in_at": 1788249600000,
+            "last_active_at": 1788220800000,
+            "created_at": 1739178000000,
+            "updated_at": 1788249600000
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/organizations",
+        "query": [
+          [
+            "include_members_count",
+            "true"
+          ],
+          [
+            "limit",
+            "500"
+          ],
+          [
+            "offset",
+            "0"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "data": [
+            {
+              "object": "organization",
+              "id": "org_2aBAcme",
+              "name": "Acme Legal",
+              "slug": "acme-legal",
+              "image_url": "https://img.clerk.com/acme",
+              "has_image": false,
+              "members_count": 2,
+              "pending_invitations_count": 1,
+              "max_allowed_memberships": 10,
+              "admin_delete_enabled": true,
+              "public_metadata": {
+                "segment": "legal"
+              },
+              "private_metadata": {
+                "plan": "pro"
+              },
+              "created_by": "user_2x9Ana",
+              "created_at": 1717243200000,
+              "updated_at": 1787227200000
+            },
+            {
+              "object": "organization",
+              "id": "org_2cDNorte",
+              "name": "Norte Fintech",
+              "slug": "norte-fintech",
+              "image_url": "https://img.clerk.com/norte",
+              "has_image": false,
+              "members_count": 1,
+              "pending_invitations_count": 0,
+              "max_allowed_memberships": 5,
+              "admin_delete_enabled": true,
+              "public_metadata": {},
+              "private_metadata": {},
+              "created_by": "user_2y7Luis",
+              "created_at": 1739178300000,
+              "updated_at": 1739178300000
+            }
+          ],
+          "total_count": 2
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/organization_memberships",
+        "query": [
+          [
+            "limit",
+            "500"
+          ],
+          [
+            "offset",
+            "0"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "data": [
+            {
+              "object": "organization_membership",
+              "id": "orgmem_1",
+              "role": "org:admin",
+              "role_name": "Admin",
+              "permissions": [
+                "org:sys_profile:read"
+              ],
+              "public_metadata": {},
+              "private_metadata": {},
+              "organization": {
+                "object": "organization",
+                "id": "org_2aBAcme",
+                "name": "Acme Legal",
+                "slug": "acme-legal"
+              },
+              "public_user_data": {
+                "user_id": "user_2x9Ana",
+                "first_name": "Ana",
+                "last_name": "Rojas",
+                "identifier": "ana@example.com",
+                "image_url": "https://img.clerk.com/u",
+                "has_image": false
+              },
+              "created_at": 1717243200000,
+              "updated_at": 1717243200000
+            },
+            {
+              "object": "organization_membership",
+              "id": "orgmem_2",
+              "role": "org:member",
+              "role_name": "Member",
+              "permissions": [
+                "org:sys_profile:read"
+              ],
+              "public_metadata": {},
+              "private_metadata": {},
+              "organization": {
+                "object": "organization",
+                "id": "org_2aBAcme",
+                "name": "Acme Legal",
+                "slug": "acme-legal"
+              },
+              "public_user_data": {
+                "user_id": "user_2y7Luis",
+                "first_name": "Luis",
+                "last_name": "Mejia",
+                "identifier": "luis@example.com",
+                "image_url": "https://img.clerk.com/u",
+                "has_image": false
+              },
+              "created_at": 1740830400000,
+              "updated_at": 1740830400000
+            },
+            {
+              "object": "organization_membership",
+              "id": "orgmem_3",
+              "role": "org:admin",
+              "role_name": "Admin",
+              "permissions": [
+                "org:sys_profile:read"
+              ],
+              "public_metadata": {},
+              "private_metadata": {},
+              "organization": {
+                "object": "organization",
+                "id": "org_2cDNorte",
+                "name": "Norte Fintech",
+                "slug": "norte-fintech"
+              },
+              "public_user_data": {
+                "user_id": "user_2y7Luis",
+                "first_name": "Luis",
+                "last_name": "Mejia",
+                "identifier": "luis@example.com",
+                "image_url": "https://img.clerk.com/u",
+                "has_image": false
+              },
+              "created_at": 1739178300000,
+              "updated_at": 1739178300000
+            }
+          ],
+          "total_count": 3
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/organization_invitations",
+        "query": [
+          [
+            "limit",
+            "500"
+          ],
+          [
+            "offset",
+            "0"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "data": [
+            {
+              "object": "organization_invitation",
+              "id": "orginv_1",
+              "email_address": "new.analyst@example.com",
+              "role": "org:member",
+              "role_name": "Member",
+              "organization_id": "org_2aBAcme",
+              "inviter_id": "user_2x9Ana",
+              "status": "pending",
+              "url": "https://accounts.example.com/invite?__clerk_ticket=never-lands",
+              "public_metadata": {},
+              "private_metadata": {},
+              "expires_at": 1790164800000,
+              "created_at": 1788955200000,
+              "updated_at": 1788955200000
+            }
+          ],
+          "total_count": 1
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/api_keys",
+        "query": [
+          [
+            "include_invalid",
+            "true"
+          ],
+          [
+            "limit",
+            "100"
+          ],
+          [
+            "offset",
+            "0"
+          ],
+          [
+            "subject",
+            "org_2aBAcme"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "data": [
+            {
+              "object": "api_key",
+              "id": "ak_acme_prod",
+              "type": "api_key",
+              "name": "Production",
+              "subject": "org_2aBAcme",
+              "description": null,
+              "claims": null,
+              "scopes": [],
+              "revoked": false,
+              "revocation_reason": null,
+              "expired": false,
+              "expiration": null,
+              "created_by": "user_2x9Ana",
+              "last_used_at": 1789559880000,
+              "created_at": 1736899200000,
+              "updated_at": 1736899200000
+            },
+            {
+              "object": "api_key",
+              "id": "ak_acme_old",
+              "type": "api_key",
+              "name": "Old production",
+              "subject": "org_2aBAcme",
+              "description": null,
+              "claims": null,
+              "scopes": [],
+              "revoked": true,
+              "revocation_reason": "rotated",
+              "expired": false,
+              "expiration": null,
+              "created_by": "user_2x9Ana",
+              "last_used_at": 1736895600000,
+              "created_at": 1717286400000,
+              "updated_at": 1717286400000
+            }
+          ],
+          "total_count": 2
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/api_keys",
+        "query": [
+          [
+            "include_invalid",
+            "true"
+          ],
+          [
+            "limit",
+            "100"
+          ],
+          [
+            "offset",
+            "0"
+          ],
+          [
+            "subject",
+            "org_2cDNorte"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "data": [
+            {
+              "object": "api_key",
+              "id": "ak_norte_1",
+              "type": "api_key",
+              "name": "Backend",
+              "subject": "org_2cDNorte",
+              "description": null,
+              "claims": null,
+              "scopes": [],
+              "revoked": false,
+              "revocation_reason": null,
+              "expired": false,
+              "expiration": null,
+              "created_by": "user_2x9Ana",
+              "last_used_at": 1789027200000,
+              "created_at": 1739232000000,
+              "updated_at": 1739232000000
+            }
+          ],
+          "total_count": 1
+        }
+      }
+    }
+  ]
+}

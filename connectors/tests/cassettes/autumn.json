@@ -1,0 +1,409 @@
+{
+  "version": 1,
+  "connector": "autumn",
+  "recorded_at": "2026-09-16T12:00:00Z",
+  "synthetic": true,
+  "note": "Hand-written from the documented response shapes, never recorded from a live API. Replace with `haul connector test connectors/autumn.yaml --http record` against a development instance.",
+  "interactions": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/customers.list",
+        "body": {
+          "limit": 200
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "list": [
+            {
+              "id": "org_2aBAcme",
+              "name": "Acme Legal",
+              "email": "billing@acme.example",
+              "created_at": 1717243500000,
+              "fingerprint": null,
+              "stripe_id": "cus_QAcme",
+              "env": "live",
+              "metadata": {
+                "clerk_org": "org_2aBAcme"
+              },
+              "send_email_receipts": true,
+              "subscriptions": [
+                {
+                  "id": "sub_acme_pro",
+                  "plan_id": "pro",
+                  "status": "active",
+                  "past_due": false,
+                  "canceled_at": null,
+                  "expires_at": null,
+                  "trial_ends_at": null,
+                  "started_at": 1736899200000,
+                  "current_period_start": 1788220800000,
+                  "current_period_end": 1790812800000,
+                  "quantity": 1,
+                  "scope": "customer"
+                }
+              ],
+              "purchases": [],
+              "balances": {
+                "live_requests": {
+                  "feature_id": "live_requests",
+                  "granted": 10000,
+                  "remaining": 7421,
+                  "usage": 2579,
+                  "unlimited": false,
+                  "next_reset_at": 1790812800000
+                },
+                "dataset_requests": {
+                  "feature_id": "dataset_requests",
+                  "granted": 500,
+                  "remaining": 480,
+                  "usage": 20,
+                  "unlimited": false,
+                  "next_reset_at": 1790812800000
+                }
+              },
+              "flags": {
+                "api_access": {
+                  "feature_id": "api_access",
+                  "enabled": true
+                }
+              }
+            },
+            {
+              "id": "org_2cDNorte",
+              "name": "Norte Fintech",
+              "email": "ops@norte.example",
+              "created_at": 1739178360000,
+              "fingerprint": null,
+              "stripe_id": null,
+              "env": "live",
+              "metadata": {},
+              "send_email_receipts": false,
+              "subscriptions": [
+                {
+                  "id": "sub_norte_free",
+                  "plan_id": "free",
+                  "status": "active",
+                  "past_due": false,
+                  "canceled_at": null,
+                  "expires_at": null,
+                  "trial_ends_at": null,
+                  "started_at": 1739178360000,
+                  "current_period_start": 1788220800000,
+                  "current_period_end": 1790812800000,
+                  "quantity": 1,
+                  "scope": "customer"
+                }
+              ],
+              "purchases": [
+                {
+                  "plan_id": "request_pack_1k",
+                  "quantity": 1,
+                  "started_at": 1785664800000,
+                  "expires_at": null,
+                  "scope": "customer"
+                }
+              ],
+              "balances": {
+                "live_requests": {
+                  "feature_id": "live_requests",
+                  "granted": 1100,
+                  "remaining": 12,
+                  "usage": 1088,
+                  "unlimited": false,
+                  "next_reset_at": 1790812800000
+                }
+              },
+              "flags": {}
+            }
+          ],
+          "next_cursor": null
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/plans.list",
+        "body": {
+          "all_versions": true,
+          "include_archived": true
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "list": [
+            {
+              "id": "free",
+              "name": "Free",
+              "group": null,
+              "version": 1,
+              "active": true,
+              "add_on": false,
+              "auto_enable": true,
+              "archived": false,
+              "price": null,
+              "created_at": 1714521600000,
+              "env": "live",
+              "items": [
+                {
+                  "feature_id": "live_requests",
+                  "included_usage": 100,
+                  "interval": "month",
+                  "price": null
+                },
+                {
+                  "feature_id": "dataset_requests",
+                  "included_usage": 10,
+                  "interval": "month",
+                  "price": null
+                }
+              ]
+            },
+            {
+              "id": "pro",
+              "name": "Pro",
+              "group": null,
+              "version": 2,
+              "active": true,
+              "add_on": false,
+              "auto_enable": false,
+              "archived": false,
+              "price": {
+                "amount": 49,
+                "interval": "month"
+              },
+              "created_at": 1735689600000,
+              "env": "live",
+              "items": [
+                {
+                  "feature_id": "live_requests",
+                  "included_usage": 10000,
+                  "interval": "month",
+                  "price": {
+                    "amount": 0.002,
+                    "billing_units": 1
+                  }
+                },
+                {
+                  "feature_id": "dataset_requests",
+                  "included_usage": 500,
+                  "interval": "month",
+                  "price": null
+                },
+                {
+                  "feature_id": null,
+                  "included_usage": null,
+                  "interval": "month",
+                  "price": {
+                    "amount": 49,
+                    "interval": "month"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/features.list",
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "list": [
+            {
+              "id": "live_requests",
+              "name": "Live requests",
+              "type": "metered",
+              "consumable": true,
+              "archived": false,
+              "event_names": [],
+              "display": {
+                "singular": "request",
+                "plural": "requests"
+              }
+            },
+            {
+              "id": "dataset_requests",
+              "name": "Dataset requests",
+              "type": "metered",
+              "consumable": true,
+              "archived": false,
+              "event_names": [],
+              "display": {
+                "singular": "request",
+                "plural": "requests"
+              }
+            },
+            {
+              "id": "api_access",
+              "name": "API access",
+              "type": "boolean",
+              "consumable": false,
+              "archived": false,
+              "event_names": [],
+              "display": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/invoices.list",
+        "body": {
+          "limit": 200
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "list": [
+            {
+              "id": "inv_acme_2609",
+              "stripe_id": "in_1Acme",
+              "processor_type": "stripe",
+              "status": "paid",
+              "total": 49,
+              "amount_paid": 49,
+              "refunded_amount": 0,
+              "currency": "usd",
+              "created_at": 1788220800000,
+              "hosted_invoice_url": "https://invoice.stripe.com/i/never-lands",
+              "plan_ids": [
+                "pro"
+              ],
+              "customer_id": "org_2aBAcme",
+              "entity_id": null,
+              "items": [
+                {
+                  "description": "Pro plan",
+                  "period_start": 1788220800000,
+                  "period_end": 1790812800000,
+                  "plan_id": "pro",
+                  "feature_id": null,
+                  "feature_name": null,
+                  "quantity": 1,
+                  "amount": 49
+                },
+                {
+                  "description": "Live requests beyond included usage",
+                  "period_start": 1785542400000,
+                  "period_end": 1788220800000,
+                  "plan_id": "pro",
+                  "feature_id": "live_requests",
+                  "feature_name": "Live requests",
+                  "quantity": 0,
+                  "amount": 0
+                }
+              ]
+            }
+          ],
+          "next_cursor": null
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/events.list",
+        "body": {
+          "custom_range": {
+            "start": 1704067200000,
+            "end": 1789560000000
+          },
+          "limit": 200
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "list": [
+            {
+              "id": "evt_2kQ1",
+              "timestamp": 1789559880000,
+              "feature_id": "live_requests",
+              "customer_id": "org_2aBAcme",
+              "entity_id": null,
+              "value": 1,
+              "properties": {
+                "endpoint": "/v1/rues/entity"
+              },
+              "deductions": [
+                {
+                  "balance_id": "bal_acme_live",
+                  "feature_id": "live_requests",
+                  "plan_id": "pro",
+                  "value": 1
+                }
+              ]
+            },
+            {
+              "id": "evt_2kQ0",
+              "timestamp": 1789558800000,
+              "feature_id": "dataset_requests",
+              "customer_id": "org_2aBAcme",
+              "entity_id": null,
+              "value": 1,
+              "properties": {
+                "endpoint": "/v1/datasets/secop"
+              },
+              "deductions": [
+                {
+                  "balance_id": "bal_acme_data",
+                  "feature_id": "dataset_requests",
+                  "plan_id": "pro",
+                  "value": 1
+                }
+              ]
+            },
+            {
+              "id": "evt_2kP9",
+              "timestamp": 1789499400000,
+              "feature_id": "live_requests",
+              "customer_id": "org_2cDNorte",
+              "entity_id": null,
+              "value": 1,
+              "properties": {
+                "endpoint": "/v1/sunat/ruc"
+              },
+              "deductions": [
+                {
+                  "balance_id": "bal_norte_live",
+                  "feature_id": "live_requests",
+                  "plan_id": "free",
+                  "value": 1
+                }
+              ]
+            }
+          ],
+          "next_cursor": null
+        }
+      }
+    }
+  ]
+}

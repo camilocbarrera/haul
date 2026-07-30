@@ -1,0 +1,360 @@
+{
+  "api_keys": [
+    {
+      "column": "object",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "type",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "name",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "subject",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "scopes",
+      "type": "JSON"
+    },
+    {
+      "column": "revoked",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "expired",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "created_by",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "last_used_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "created_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "updated_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "revocation_reason",
+      "type": "VARCHAR"
+    }
+  ],
+  "organization_invitations": [
+    {
+      "column": "object",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "email_address",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "role",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "role_name",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "organization_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "inviter_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "status",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "public_metadata",
+      "type": "JSON"
+    },
+    {
+      "column": "expires_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "created_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "updated_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    }
+  ],
+  "organization_memberships": [
+    {
+      "column": "object",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "role",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "role_name",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "permissions",
+      "type": "JSON"
+    },
+    {
+      "column": "public_metadata",
+      "type": "JSON"
+    },
+    {
+      "column": "organization",
+      "type": "JSON"
+    },
+    {
+      "column": "public_user_data",
+      "type": "JSON"
+    },
+    {
+      "column": "created_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "updated_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "user_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "organization_id",
+      "type": "VARCHAR"
+    }
+  ],
+  "organizations": [
+    {
+      "column": "object",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "name",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "slug",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "image_url",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "has_image",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "members_count",
+      "type": "BIGINT"
+    },
+    {
+      "column": "pending_invitations_count",
+      "type": "BIGINT"
+    },
+    {
+      "column": "max_allowed_memberships",
+      "type": "BIGINT"
+    },
+    {
+      "column": "admin_delete_enabled",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "public_metadata",
+      "type": "JSON"
+    },
+    {
+      "column": "created_by",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "created_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "updated_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    }
+  ],
+  "user_email_addresses": [
+    {
+      "column": "user_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "object",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "email_address",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "reserved",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "verification",
+      "type": "JSON"
+    },
+    {
+      "column": "linked_to",
+      "type": "JSON"
+    },
+    {
+      "column": "created_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "updated_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    }
+  ],
+  "user_external_accounts": [
+    {
+      "column": "user_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "object",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "provider",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "email_address",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "created_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "updated_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    }
+  ],
+  "users": [
+    {
+      "column": "object",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "first_name",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "last_name",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "image_url",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "has_image",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "primary_email_address_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "phone_numbers",
+      "type": "JSON"
+    },
+    {
+      "column": "web_3_wallets",
+      "type": "JSON"
+    },
+    {
+      "column": "public_metadata",
+      "type": "JSON"
+    },
+    {
+      "column": "password_enabled",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "two_factor_enabled",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "banned",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "locked",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "last_sign_in_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "last_active_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "created_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "updated_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "external_id",
+      "type": "VARCHAR"
+    }
+  ]
+}

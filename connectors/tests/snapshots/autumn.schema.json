@@ -1,0 +1,394 @@
+{
+  "customer_balances": [
+    {
+      "column": "customer_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "feature_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "granted",
+      "type": "BIGINT"
+    },
+    {
+      "column": "remaining",
+      "type": "BIGINT"
+    },
+    {
+      "column": "usage",
+      "type": "BIGINT"
+    },
+    {
+      "column": "unlimited",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "next_reset_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    }
+  ],
+  "customer_flags": [
+    {
+      "column": "customer_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "feature_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "enabled",
+      "type": "BOOLEAN"
+    }
+  ],
+  "customer_purchases": [
+    {
+      "column": "customer_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "index",
+      "type": "BIGINT"
+    },
+    {
+      "column": "plan_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "quantity",
+      "type": "BIGINT"
+    },
+    {
+      "column": "started_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "scope",
+      "type": "VARCHAR"
+    }
+  ],
+  "customer_subscriptions": [
+    {
+      "column": "customer_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "plan_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "status",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "past_due",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "started_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "current_period_start",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "current_period_end",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "quantity",
+      "type": "BIGINT"
+    },
+    {
+      "column": "scope",
+      "type": "VARCHAR"
+    }
+  ],
+  "customers": [
+    {
+      "column": "id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "name",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "email",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "created_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "stripe_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "env",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "metadata",
+      "type": "JSON"
+    },
+    {
+      "column": "send_email_receipts",
+      "type": "BOOLEAN"
+    }
+  ],
+  "event_deductions": [
+    {
+      "column": "event_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "index",
+      "type": "BIGINT"
+    },
+    {
+      "column": "balance_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "feature_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "plan_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "value",
+      "type": "BIGINT"
+    }
+  ],
+  "events": [
+    {
+      "column": "id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "timestamp",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "feature_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "customer_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "value",
+      "type": "BIGINT"
+    },
+    {
+      "column": "properties",
+      "type": "JSON"
+    }
+  ],
+  "features": [
+    {
+      "column": "id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "name",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "type",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "consumable",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "archived",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "event_names",
+      "type": "JSON"
+    },
+    {
+      "column": "display",
+      "type": "JSON"
+    }
+  ],
+  "invoice_line_items": [
+    {
+      "column": "invoice_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "index",
+      "type": "BIGINT"
+    },
+    {
+      "column": "description",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "period_start",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "period_end",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "plan_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "quantity",
+      "type": "BIGINT"
+    },
+    {
+      "column": "amount",
+      "type": "BIGINT"
+    },
+    {
+      "column": "feature_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "feature_name",
+      "type": "VARCHAR"
+    }
+  ],
+  "invoices": [
+    {
+      "column": "id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "stripe_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "processor_type",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "status",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "total",
+      "type": "BIGINT"
+    },
+    {
+      "column": "amount_paid",
+      "type": "BIGINT"
+    },
+    {
+      "column": "refunded_amount",
+      "type": "BIGINT"
+    },
+    {
+      "column": "currency",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "created_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "hosted_invoice_url",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "plan_ids",
+      "type": "JSON"
+    },
+    {
+      "column": "customer_id",
+      "type": "VARCHAR"
+    }
+  ],
+  "plan_items": [
+    {
+      "column": "plan_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "plan_version",
+      "type": "BIGINT"
+    },
+    {
+      "column": "index",
+      "type": "BIGINT"
+    },
+    {
+      "column": "feature_id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "included_usage",
+      "type": "BIGINT"
+    },
+    {
+      "column": "interval",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "price",
+      "type": "JSON"
+    }
+  ],
+  "plans": [
+    {
+      "column": "id",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "name",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "version",
+      "type": "BIGINT"
+    },
+    {
+      "column": "active",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "add_on",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "auto_enable",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "archived",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "created_at",
+      "type": "TIMESTAMP WITH TIME ZONE"
+    },
+    {
+      "column": "env",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "price",
+      "type": "JSON"
+    }
+  ]
+}

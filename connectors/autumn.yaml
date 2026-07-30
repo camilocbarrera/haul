@@ -1,0 +1,93 @@
+# Autumn billing API.
+# Facts verified 16 Sep 2026 against Autumn's OpenAPI 3.1 spec (2.4.0): every
+# endpoint is POST /v1/<resource>.<verb>, cursor paging in the body (200 per page),
+# nothing filters by update time, so only events are incremental. Pinning
+# x-api-version 2.4.0 raises the customers.list limit from 5 to 50 rps.
+version: 1
+name: autumn
+description: Customers, plans, features, invoices and usage events from Autumn.
+base_url: https://api.useautumn.com/v1
+auth: { type: bearer, token: "${secret:AUTUMN_SECRET_KEY}" }
+headers: { x-api-version: "2.4.0" }
+
+defaults:
+  method: POST
+  records: list
+  # The docs say 5000; the live API rejects anything over 200 ("limit 5000
+  # exceeds max of 200 for this org", 17 Sep 2026).
+  paginator: { type: cursor, in: body, cursor_param: start_cursor, cursor_path: next_cursor, limit_param: limit, page_size: 200 }
+  rate_limit: { rps: 20 }
+  retry: { max_attempts: 6, on_status: [429, 503, "500-599"], backoff: exponential }
+  timestamps:
+    unit: epoch_ms
+    fields: ["*_at", timestamp, "*period_start", "*period_end", expiration]
+
+streams:
+  customers:
+    path: /customers.list
+    primary_key: id
+    flatten:
+      subscriptions: { table: customer_subscriptions, primary_key: id, parent_key: customer_id }
+      purchases:     { table: customer_purchases, index_column: index, primary_key: [customer_id, index], parent_key: customer_id }
+      balances:      { table: customer_balances, kind: map, key_column: feature_id, primary_key: [customer_id, feature_id], parent_key: customer_id }
+      flags:         { table: customer_flags, kind: map, key_column: feature_id, primary_key: [customer_id, feature_id], parent_key: customer_id }
+
+  plans:
+    path: /plans.list
+    body: { all_versions: true, include_archived: true }
+    paginator: none
+    primary_key: [id, version]
+    flatten:
+      items: { table: plan_items, index_column: index, primary_key: [plan_id, plan_version, index], parent_key: [plan_id, plan_version] }
+
+  features:
+    path: /features.list
+    paginator: none
+    primary_key: id
+
+  invoices:
+    path: /invoices.list
+    primary_key: id
+    flatten:
+      items: { table: invoice_line_items, index_column: index, primary_key: [invoice_id, index], parent_key: invoice_id }
+
+  events:
+    path: /events.list
+    primary_key: id
+    body: { custom_range: { start: "{incremental.start}", end: "{incremental.end}" } }
+    incremental: { mode: filter, cursor: timestamp, format: epoch_ms, start: "2024-01-01T00:00:00Z" }
+    flatten:
+      deductions: { table: event_deductions, index_column: index, primary_key: [event_id, index], parent_key: event_id }
+
+  entities:
+    enabled: false
+    path: /entities.list
+    primary_key: [customer_id, id]
+
+  coupons:
+    enabled: false
+    path: /rewards.list
+    records: coupons
+    paginator: none
+    primary_key: id
+
+  feature_grants:
+    enabled: false
+    path: /rewards.list
+    records: feature_grants
+    paginator: none
+    primary_key: id
+
+  referral_programs:
+    enabled: false
+    path: /referral_programs.list
+    paginator: none
+    primary_key: id
+
+tests:
+  cassette: tests/cassettes/autumn.json
+  redact: [email, fingerprint, hosted_invoice_url]
+  expect:
+    customers: { min_records: 1 }
+    plans: { min_records: 1 }
+    events: { min_records: 1, cursor_advances: true }

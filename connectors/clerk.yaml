@@ -1,0 +1,77 @@
+# Clerk Backend API.
+# Facts verified 16 Sep 2026 against Clerk's OpenAPI spec (bapi 2026-05-12):
+# offset paging up to 500 (100 for api_keys), only /users orders by updated_at,
+# api_keys list requires a subject, timestamps are epoch milliseconds,
+# production instances allow 1000 requests per 10 seconds.
+version: 1
+name: clerk
+description: Users, organizations, memberships, invitations and API keys from a Clerk instance.
+base_url: https://api.clerk.com/v1
+auth: { type: bearer, token: "${secret:CLERK_SECRET_KEY}" }
+headers: { Clerk-API-Version: "2026-05-12" }
+
+defaults:
+  records: data
+  paginator: { type: offset, limit_param: limit, offset_param: offset, page_size: 500 }
+  rate_limit: { rps: 50 }
+  retry: { max_attempts: 6, on_status: [429, "500-599"], backoff: exponential }
+  timestamps: { unit: epoch_ms, fields: ["*_at", expiration] }
+  # Private metadata never leaves the extractor.
+  block: [private_metadata, unsafe_metadata]
+  # Features not enabled on the instance answer 402; sync zero rows instead.
+  on_status: { "402": skip }
+
+streams:
+  users:
+    path: /users
+    records: $
+    params: { order_by: "-updated_at" }
+    primary_key: id
+    incremental: { mode: ordered_walk, cursor: updated_at }
+    # Deleted users vanish from the API; a daily full read soft-deletes them.
+    full_refresh_every: 24h
+    flatten:
+      email_addresses:   { table: user_email_addresses, primary_key: id, parent_key: user_id }
+      external_accounts: { table: user_external_accounts, primary_key: id, parent_key: user_id }
+
+  organizations:
+    path: /organizations
+    params: { include_members_count: true }
+    primary_key: id
+
+  organization_memberships:
+    path: /organization_memberships
+    primary_key: id
+    derive:
+      user_id: public_user_data.user_id
+      organization_id: organization.id
+
+  organization_invitations:
+    path: /organization_invitations
+    primary_key: id
+    # Invitation URLs are credentials.
+    block: [url]
+
+  api_keys:
+    path: /api_keys
+    parent: organizations
+    params: { subject: "{parent.id}", include_invalid: "true" }
+    paginator: { page_size: 100 }
+    primary_key: id
+
+  # One call per user, and Clerk purges old sessions: off until needed.
+  sessions:
+    enabled: false
+    path: /sessions
+    records: $
+    parent: users
+    params: { user_id: "{parent.id}" }
+    primary_key: id
+
+tests:
+  cassette: tests/cassettes/clerk.json
+  redact: [email_address, first_name, last_name, username, phone_number, image_url, identifier]
+  expect:
+    users: { min_records: 1, cursor_advances: true }
+    organizations: { min_records: 1 }
+    api_keys: { min_parent_calls: 1 }
