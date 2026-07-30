@@ -1,0 +1,237 @@
+//! `haul`: the command line. Every command has a JSON shape, prints it when
+//! stdout is not a terminal or `--json` is passed, and exits with the code the
+//! error contract defines.
+
+mod commands;
+mod output;
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use output::Output;
+
+#[derive(Parser)]
+#[command(name = "haul", version, about = "Fast, agent-operated data movement", long_about = None)]
+struct Cli {
+    /// Path to the pipeline config.
+    #[arg(long, global = true, default_value = "haul.yaml", env = "HAUL_CONFIG")]
+    config: PathBuf,
+
+    /// Print JSON. Implied when stdout is not a terminal.
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// File with NAME=value lines for `${env:NAME}` and `${secret:NAME}`.
+    /// Defaults to `.env` next to the config, when it exists. Variables already
+    /// set in the shell win.
+    #[arg(long, global = true, env = "HAUL_ENV_FILE")]
+    env_file: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create haul.yaml and the .haul state directory in the current folder.
+    Init {
+        /// Overwrite an existing haul.yaml.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Check every configured source and destination.
+    Doctor,
+    /// Read a source's catalog: tables, columns, keys, cursor candidates.
+    Discover {
+        /// Source name from haul.yaml.
+        source: String,
+        /// Only tables matching this pattern, for example `public.*`.
+        #[arg(long)]
+        pattern: Option<String>,
+    },
+    /// Show what a run would do without moving data.
+    Plan {
+        /// Pipeline name from haul.yaml.
+        pipeline: String,
+    },
+    /// Move data for a pipeline.
+    Run {
+        /// Pipeline name from haul.yaml.
+        pipeline: String,
+        /// Preview: stop each stream after roughly this many rows. Cursors are
+        /// not advanced and nothing is soft-deleted.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Plan and connect, move nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Only these streams, by source name. Repeatable.
+        #[arg(long = "stream")]
+        streams: Vec<String>,
+    },
+    /// Inspect or reset saved cursors.
+    State {
+        #[command(subcommand)]
+        command: StateCommand,
+    },
+    /// Author and test declarative REST connectors.
+    Connector {
+        #[command(subcommand)]
+        command: ConnectorCommand,
+    },
+    /// SQL models built from synced data.
+    Models {
+        #[command(subcommand)]
+        command: ModelsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModelsCommand {
+    /// List models in dependency order.
+    List,
+    /// Materialize models in the warehouse.
+    Run {
+        /// Only these models. Repeatable.
+        #[arg(long = "select")]
+        select: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum StateCommand {
+    /// Print the saved state of a pipeline.
+    Get { pipeline: String },
+    /// Forget saved cursors so the next run starts over.
+    Reset {
+        pipeline: String,
+        /// Only this stream, for example `public.requests`.
+        #[arg(long)]
+        stream: Option<String>,
+        /// Required: resetting forces a full re-read on the next run.
+        #[arg(long)]
+        confirm: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConnectorCommand {
+    /// Check a manifest offline: structure, templates, keys, secrets. No network.
+    Validate {
+        /// Path to the manifest YAML.
+        manifest: PathBuf,
+    },
+    /// Print the JSON Schema every manifest follows.
+    Schema,
+    /// Run a connector end to end into a scratch DuckDB and report readiness.
+    Test(TestArgs),
+}
+
+#[derive(Args)]
+pub struct TestArgs {
+    /// Path to the manifest YAML.
+    pub manifest: PathBuf,
+    /// Where HTTP goes: `live` calls the API, `record` calls it and writes a
+    /// cassette, `replay` answers from the cassette without network or secrets.
+    #[arg(long, value_enum, default_value_t = HttpModeArg::Live)]
+    pub http: HttpModeArg,
+    /// Cassette path. Defaults to the manifest's `tests.cassette`.
+    #[arg(long)]
+    pub cassette: Option<PathBuf>,
+    /// Rows per stream. Defaults to the manifest's `tests.limit`.
+    #[arg(long)]
+    pub limit: Option<usize>,
+    /// Only these streams. Repeatable.
+    #[arg(long = "stream")]
+    pub streams: Vec<String>,
+    /// Accept the current table shapes as the new schema snapshot.
+    #[arg(long)]
+    pub update_snapshot: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum HttpModeArg {
+    Live,
+    Record,
+    Replay,
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    init_tracing();
+    let output = Output::new(cli.json);
+
+    if let Err(error) = load_env_file(&cli.config, cli.env_file.as_deref()) {
+        output.error(&error);
+        return ExitCode::from(error.exit_code() as u8);
+    }
+
+    let result = match cli.command {
+        Command::Init { force } => commands::pipeline::init(&output, &cli.config, force),
+        Command::Doctor => commands::pipeline::doctor(&output, &cli.config).await,
+        Command::Discover { source, pattern } => {
+            commands::pipeline::discover(&output, &cli.config, &source, pattern.as_deref()).await
+        }
+        Command::Plan { pipeline } => commands::pipeline::plan(&output, &cli.config, &pipeline).await,
+        Command::Run {
+            pipeline,
+            limit,
+            dry_run,
+            streams,
+        } => commands::pipeline::run(&output, &cli.config, &pipeline, limit, dry_run, streams).await,
+        Command::State { command } => match command {
+            StateCommand::Get { pipeline } => commands::pipeline::state_get(&output, &cli.config, &pipeline),
+            StateCommand::Reset {
+                pipeline,
+                stream,
+                confirm,
+            } => commands::pipeline::state_reset(&output, &cli.config, &pipeline, stream.as_deref(), confirm),
+        },
+        Command::Models { command } => match command {
+            ModelsCommand::List => commands::models::list(&output, &cli.config),
+            ModelsCommand::Run { select } => commands::models::run(&output, &cli.config, &select),
+        },
+        Command::Connector { command } => match command {
+            ConnectorCommand::Validate { manifest } => commands::connector::validate(&output, &manifest),
+            ConnectorCommand::Schema => commands::connector::schema(&output),
+            ConnectorCommand::Test(args) => commands::connector::test(&output, &args).await,
+        },
+    };
+
+    match result {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            output.error(&error);
+            ExitCode::from(error.exit_code() as u8)
+        }
+    }
+}
+
+/// Installs the `.env` file before any command resolves a placeholder. An
+/// explicit `--env-file` must exist; the default one is optional.
+fn load_env_file(config: &Path, explicit: Option<&Path>) -> haul_core::Result<()> {
+    let path = match explicit {
+        Some(path) => path.to_path_buf(),
+        None => {
+            let default = commands::config_dir(config).join(".env");
+            if !default.exists() {
+                return Ok(());
+            }
+            default
+        }
+    };
+    haul_core::env::install(haul_core::env::DotEnv::load(&path)?);
+    Ok(())
+}
+
+fn init_tracing() {
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_env("HAUL_LOG").unwrap_or_else(|_| EnvFilter::new("warn"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_target(false)
+        .init();
+}

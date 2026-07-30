@@ -1,0 +1,627 @@
+//! Pipeline commands: init, doctor, discover, plan, run, state.
+
+use std::path::Path;
+
+use haul_core::config::{yaml_placeholder_names, HaulConfig, SourceConfig};
+use haul_core::error::{HaulError, Result};
+use haul_core::source::Source;
+use haul_core::state::StateStore;
+use haul_core::sync::ResolvedSyncMode;
+use haul_engine::{build_destination, build_source, RunOptions};
+use serde::Serialize;
+
+use super::{config_dir, state_store};
+use crate::output::{table, Output};
+
+const EXAMPLE_CONFIG: &str = include_str!("../../../../examples/haul.yaml");
+
+pub fn init(output: &Output, config_path: &Path, force: bool) -> Result<u8> {
+    if config_path.exists() && !force {
+        return Err(HaulError::config(format!("{} already exists", config_path.display()))
+            .with_fix("Pass --force to overwrite it, or edit the existing file."));
+    }
+    std::fs::write(config_path, EXAMPLE_CONFIG)?;
+    let dir = config_dir(config_path);
+    let store = state_store(config_path);
+    std::fs::create_dir_all(store.root())?;
+    append_gitignore(dir)?;
+    let env_example = dir.join(".env.example");
+    let variables = referenced_variables(config_path)?;
+    if !env_example.exists() {
+        std::fs::write(&env_example, env_example_text(&variables))?;
+    }
+
+    #[derive(Serialize)]
+    struct Created {
+        ok: bool,
+        config: String,
+        env_example: String,
+        variables: Vec<String>,
+        state_dir: String,
+        next_actions: Vec<String>,
+    }
+    let doc = Created {
+        ok: true,
+        config: config_path.display().to_string(),
+        env_example: env_example.display().to_string(),
+        variables,
+        state_dir: store.root().display().to_string(),
+        next_actions: vec![
+            "cp .env.example .env and fill in the values".into(),
+            "haul doctor".into(),
+            "haul plan platform_to_local".into(),
+        ],
+    };
+    output.emit(&doc, || {
+        let mut text = format!(
+            "created {}\ncreated {}\ncreated {}\n\nnext:",
+            doc.config, doc.env_example, doc.state_dir
+        );
+        for action in &doc.next_actions {
+            text.push_str(&format!("\n  {action}"));
+        }
+        text
+    });
+    Ok(0)
+}
+
+/// Every variable the config and its REST manifests reference, in order.
+fn referenced_variables(config_path: &Path) -> Result<Vec<String>> {
+    let raw = std::fs::read_to_string(config_path)?;
+    let mut names = yaml_placeholder_names(&raw)?;
+    let config = HaulConfig::load(config_path)?;
+    for source in config.sources.values() {
+        if let SourceConfig::Rest { manifest } = source {
+            if let Ok(text) = std::fs::read_to_string(config.resolve_path(manifest)) {
+                for name in yaml_placeholder_names(&text).unwrap_or_default() {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+    }
+    Ok(names)
+}
+
+fn env_example_text(names: &[String]) -> String {
+    let mut text = String::from(
+        "# Copy to .env and fill in. haul reads .env next to haul.yaml; variables set\n\
+         # in the shell win. .env is gitignored: never commit real values.\n",
+    );
+    for name in names {
+        text.push_str(&format!("{name}=\n"));
+    }
+    text
+}
+
+fn append_gitignore(dir: &Path) -> Result<()> {
+    let path = dir.join(".gitignore");
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut additions = String::new();
+    for entry in [".haul/", "*.duckdb", "*.duckdb.wal", ".env"] {
+        if !existing.lines().any(|l| l.trim() == entry) {
+            additions.push_str(entry);
+            additions.push('\n');
+        }
+    }
+    if !additions.is_empty() {
+        let mut body = existing;
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str(&additions);
+        std::fs::write(path, body)?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Check {
+    name: String,
+    kind: String,
+    ok: bool,
+    details: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<HaulError>,
+}
+
+impl Check {
+    fn failed(name: &str, kind: &str, error: HaulError) -> Self {
+        Self {
+            name: name.to_string(),
+            kind: kind.to_string(),
+            ok: false,
+            details: vec![],
+            warnings: vec![],
+            error: Some(error),
+        }
+    }
+}
+
+pub async fn doctor(output: &Output, config_path: &Path) -> Result<u8> {
+    let config = HaulConfig::load(config_path)?;
+    let mut checks = Vec::new();
+    for name in config.sources.keys() {
+        let check = match build_source(&config, name) {
+            Ok(source) => match source.check().await {
+                Ok(report) => Check {
+                    name: name.clone(),
+                    kind: format!("source:{}", source.kind()),
+                    ok: report.ok,
+                    details: report.details,
+                    warnings: report.warnings,
+                    error: None,
+                },
+                Err(e) => Check::failed(name, &format!("source:{}", source.kind()), e),
+            },
+            Err(e) => Check::failed(name, "source", e),
+        };
+        checks.push(check);
+    }
+    for name in config.destinations.keys() {
+        let check = match build_destination(&config, name) {
+            Ok(destination) => match destination.check().await {
+                Ok(report) => Check {
+                    name: name.clone(),
+                    kind: format!("destination:{}", destination.kind()),
+                    ok: report.ok,
+                    details: report.details,
+                    warnings: report.warnings,
+                    error: None,
+                },
+                Err(e) => Check::failed(name, "destination", e),
+            },
+            Err(e) => Check::failed(name, "destination", e),
+        };
+        checks.push(check);
+    }
+
+    #[derive(Serialize)]
+    struct EnvFile {
+        path: String,
+        /// Names only; values never appear in output.
+        variables: Vec<String>,
+    }
+    #[derive(Serialize)]
+    struct Report {
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        env_file: Option<EnvFile>,
+        checks: Vec<Check>,
+    }
+    let report = Report {
+        ok: checks.iter().all(|c| c.ok),
+        env_file: haul_core::env::installed().map(|e| EnvFile {
+            path: e.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            variables: e.names().into_iter().map(str::to_string).collect(),
+        }),
+        checks,
+    };
+    output.emit(&report, || {
+        let mut lines = Vec::new();
+        if let Some(env) = &report.env_file {
+            lines.push(format!("env  {} defines {}", env.path, env.variables.join(", ")));
+        }
+        for c in &report.checks {
+            lines.push(format!(
+                "{} {} ({})",
+                if c.ok { "ok  " } else { "FAIL" },
+                c.name,
+                c.kind
+            ));
+            for d in &c.details {
+                lines.push(format!("      {d}"));
+            }
+            for w in &c.warnings {
+                lines.push(format!("      warning: {w}"));
+            }
+            if let Some(e) = &c.error {
+                lines.push(format!("      {}", e.message));
+                if let Some(fix) = &e.fix {
+                    lines.push(format!("      fix: {fix}"));
+                }
+            }
+        }
+        lines.join("\n")
+    });
+    Ok(if report.ok { 0 } else { 1 })
+}
+
+pub async fn discover(output: &Output, config_path: &Path, source_name: &str, pattern: Option<&str>) -> Result<u8> {
+    let config = HaulConfig::load(config_path)?;
+    let source = build_source(&config, source_name)?;
+    let catalog = source.discover().await?;
+    let tables: Vec<_> = match pattern {
+        Some(p) => {
+            let mut matched = Vec::new();
+            for t in &catalog.tables {
+                if haul_core::schema::Catalog::pattern_matches(p, &t.qualified_name())? {
+                    matched.push(t.clone());
+                }
+            }
+            matched
+        }
+        None => catalog.tables.clone(),
+    };
+
+    #[derive(Serialize)]
+    struct Doc<'a> {
+        ok: bool,
+        source: &'a str,
+        tables: &'a [haul_core::schema::TableSchema],
+        #[serde(skip_serializing_if = "<[String]>::is_empty")]
+        warnings: &'a [String],
+    }
+    output.emit(
+        &Doc {
+            ok: true,
+            source: source_name,
+            tables: &tables,
+            warnings: &catalog.warnings,
+        },
+        || {
+            let rows: Vec<Vec<String>> = tables
+                .iter()
+                .map(|t| {
+                    let name = match &t.child_of {
+                        Some(parent) => format!("{} (child of {})", t.qualified_name(), parent.table),
+                        None => t.qualified_name(),
+                    };
+                    vec![
+                        name,
+                        t.columns.len().to_string(),
+                        if t.primary_key.is_empty() {
+                            "-".into()
+                        } else {
+                            t.primary_key.join(",")
+                        },
+                        t.cursor_candidates
+                            .iter()
+                            .map(|c| {
+                                if c.indexed {
+                                    format!("{}*", c.column)
+                                } else {
+                                    c.column.clone()
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        t.estimated_rows.map(|r| r.to_string()).unwrap_or_else(|| "?".into()),
+                    ]
+                })
+                .collect();
+            let mut text = format!(
+                "{}\n\n{} tables. * marks an indexed cursor candidate.",
+                table(&["table", "cols", "primary key", "cursor candidates", "~rows"], &rows),
+                tables.len()
+            );
+            for w in &catalog.warnings {
+                text.push_str(&format!("\nwarning: {w}"));
+            }
+            text
+        },
+    );
+    Ok(0)
+}
+
+async fn load_plan(
+    config: &HaulConfig,
+    pipeline_name: &str,
+    store: &StateStore,
+) -> Result<(haul_engine::Plan, Box<dyn Source>)> {
+    let pipeline = config.pipeline(pipeline_name)?;
+    let source = build_source(config, &pipeline.source)?;
+    let catalog = source.discover().await?;
+    let state = store.load(pipeline_name)?;
+    let plan = haul_engine::plan(pipeline_name, pipeline, &catalog, &state, source.default_naming())?;
+    Ok((plan, source))
+}
+
+pub async fn plan(output: &Output, config_path: &Path, pipeline_name: &str) -> Result<u8> {
+    let config = HaulConfig::load(config_path)?;
+    let store = state_store(config_path);
+    let (plan, _source) = load_plan(&config, pipeline_name, &store).await?;
+    emit_plan(output, &plan);
+    Ok(0)
+}
+
+pub fn mode_label(sync: &ResolvedSyncMode) -> String {
+    match sync {
+        ResolvedSyncMode::FullRefresh => "full_refresh".to_string(),
+        ResolvedSyncMode::Cursor { column, .. } => format!("cursor:{column}"),
+    }
+}
+
+fn emit_plan(output: &Output, plan: &haul_engine::Plan) {
+    #[derive(Serialize)]
+    struct Doc<'a> {
+        ok: bool,
+        #[serde(flatten)]
+        plan: &'a haul_engine::Plan,
+    }
+    output.emit(&Doc { ok: true, plan }, || {
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for s in &plan.streams {
+            rows.push(vec![
+                s.stream.clone(),
+                s.destination.clone(),
+                mode_label(&s.sync),
+                format!("{:?}", s.write).to_lowercase(),
+                s.cursor_from
+                    .as_ref()
+                    .map(|c| c.display())
+                    .unwrap_or_else(|| "-".into()),
+                s.partitions.to_string(),
+                s.reason.clone(),
+            ]);
+            for child in &s.children {
+                rows.push(vec![
+                    format!("  + {}", child.source),
+                    child.destination.clone(),
+                    "with parent".into(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ]);
+            }
+        }
+        let mut text = format!(
+            "pipeline {} ({} -> {}), {:?} naming, system columns {}\n\n{}",
+            plan.pipeline,
+            plan.source,
+            plan.destination,
+            plan.naming,
+            plan.system_columns.synced.trim_end_matches("_synced"),
+            table(
+                &[
+                    "stream",
+                    "destination",
+                    "sync",
+                    "write",
+                    "cursor from",
+                    "parts",
+                    "reason"
+                ],
+                &rows
+            )
+        );
+        for s in &plan.streams {
+            for w in &s.warnings {
+                text.push_str(&format!("\nwarning {}: {w}", s.stream));
+            }
+        }
+        for w in &plan.warnings {
+            text.push_str(&format!("\nwarning: {w}"));
+        }
+        if !plan.unmatched.is_empty() {
+            text.push_str(&format!("\n\nnot selected: {}", plan.unmatched.join(", ")));
+        }
+        text
+    });
+}
+
+pub async fn run(
+    output: &Output,
+    config_path: &Path,
+    pipeline_name: &str,
+    limit: Option<usize>,
+    dry_run: bool,
+    only: Vec<String>,
+) -> Result<u8> {
+    let config = HaulConfig::load(config_path)?;
+    let store = state_store(config_path);
+    let pipeline = config.pipeline(pipeline_name)?;
+    let (plan, source) = load_plan(&config, pipeline_name, &store).await?;
+    let destination = build_destination(&config, &pipeline.destination)?;
+    let options = RunOptions { limit, dry_run, only };
+    let report = haul_engine::run(&plan, pipeline, source.as_ref(), destination.as_ref(), &store, &options).await?;
+
+    // Models listed to run after this pipeline refresh once its data landed.
+    let models = match &config.models {
+        Some(models) if report.ok && report.state_saved && models.after.iter().any(|p| p == pipeline_name) => {
+            Some(super::models::run_in(&config, destination.as_ref(), &[])?)
+        }
+        _ => None,
+    };
+    let ok = report.ok && models.as_ref().is_none_or(|m| m.ok);
+    emit_run(output, &report, models.as_ref());
+    Ok(if ok { 0 } else { 1 })
+}
+
+pub fn emit_run(output: &Output, report: &haul_engine::RunReport, models: Option<&haul_engine::models::ModelsReport>) {
+    #[derive(Serialize)]
+    struct Doc<'a> {
+        ok: bool,
+        #[serde(flatten)]
+        report: &'a haul_engine::RunReport,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        models: Option<&'a haul_engine::models::ModelsReport>,
+    }
+    let ok = report.ok && models.is_none_or(|m| m.ok);
+    output.emit(&Doc { ok, report, models }, || {
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for s in &report.streams {
+            rows.push(vec![
+                s.stream.clone(),
+                s.status.clone(),
+                s.mode.clone(),
+                s.rows_read.to_string(),
+                s.rows_written.to_string(),
+                s.rows_soft_deleted.to_string(),
+                s.cursor_to.as_ref().map(|c| c.display()).unwrap_or_else(|| "-".into()),
+                format!("{} ms", s.duration_ms),
+            ]);
+            if s.tables.len() > 1 {
+                for t in &s.tables {
+                    rows.push(vec![
+                        format!("  {}", t.destination),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        t.rows_written.to_string(),
+                        t.rows_soft_deleted.to_string(),
+                        String::new(),
+                        String::new(),
+                    ]);
+                }
+            }
+        }
+        let mut text = format!(
+            "run {} for {}{}\n\n{}",
+            report.run_id,
+            report.pipeline,
+            if report.dry_run {
+                " (dry run)"
+            } else if !report.state_saved {
+                " (preview, state not saved)"
+            } else {
+                ""
+            },
+            table(
+                &[
+                    "stream",
+                    "status",
+                    "mode",
+                    "read",
+                    "written",
+                    "soft deleted",
+                    "cursor to",
+                    "took"
+                ],
+                &rows
+            )
+        );
+        for s in &report.streams {
+            for t in &s.tables {
+                for c in &t.columns_added {
+                    text.push_str(&format!("\n{}: added column {c}", t.destination));
+                }
+                for c in &t.columns_widened {
+                    text.push_str(&format!("\n{}: widened {c}", t.destination));
+                }
+            }
+            if let Some(e) = &s.error {
+                text.push_str(&format!("\n\n{}: {}", s.stream, e.message));
+                if let Some(fix) = &e.fix {
+                    text.push_str(&format!("\n  fix: {fix}"));
+                }
+            }
+        }
+        text.push_str(&format!(
+            "\n\n{} rows in {} ms",
+            report.rows_read(),
+            (report.finished_at - report.started_at).num_milliseconds()
+        ));
+        if let Some(models) = models {
+            text.push_str(&format!("\n\n{}", super::models::render(models)));
+        }
+        text
+    });
+}
+
+pub fn state_get(output: &Output, config_path: &Path, pipeline_name: &str) -> Result<u8> {
+    let config = HaulConfig::load(config_path)?;
+    config.pipeline(pipeline_name)?;
+    let store = state_store(config_path);
+    let state = store.load(pipeline_name)?;
+
+    #[derive(Serialize)]
+    struct Doc<'a> {
+        ok: bool,
+        pipeline: &'a str,
+        path: String,
+        state: &'a haul_core::state::PipelineState,
+    }
+    output.emit(
+        &Doc {
+            ok: true,
+            pipeline: pipeline_name,
+            path: store.path(pipeline_name).display().to_string(),
+            state: &state,
+        },
+        || {
+            if state.streams.is_empty() {
+                return format!("no state for {pipeline_name} yet");
+            }
+            let rows: Vec<Vec<String>> = state
+                .streams
+                .iter()
+                .map(|(name, s)| {
+                    vec![
+                        name.clone(),
+                        s.cursor.as_ref().map(|c| c.display()).unwrap_or_else(|| "-".into()),
+                        s.last_run_at.map(|t| t.to_rfc3339()).unwrap_or_else(|| "-".into()),
+                        s.last_full_refresh_at
+                            .map(|t| t.to_rfc3339())
+                            .unwrap_or_else(|| "-".into()),
+                        s.runs.to_string(),
+                        s.rows_moved_total.to_string(),
+                    ]
+                })
+                .collect();
+            table(
+                &["stream", "cursor", "last run", "last full read", "runs", "rows total"],
+                &rows,
+            )
+        },
+    );
+    Ok(0)
+}
+
+pub fn state_reset(
+    output: &Output,
+    config_path: &Path,
+    pipeline_name: &str,
+    stream: Option<&str>,
+    confirm: bool,
+) -> Result<u8> {
+    let config = HaulConfig::load(config_path)?;
+    config.pipeline(pipeline_name)?;
+    if !confirm {
+        let mut command = format!("haul state reset {pipeline_name}");
+        if let Some(s) = stream {
+            command.push_str(&format!(" --stream {s}"));
+        }
+        command.push_str(" --confirm");
+        #[derive(Serialize)]
+        struct NeedsConfirm {
+            ok: bool,
+            confirmation_required: bool,
+            message: String,
+            confirm_command: String,
+        }
+        let doc = NeedsConfirm {
+            ok: false,
+            confirmation_required: true,
+            message: "resetting state forces a full re-read on the next run".into(),
+            confirm_command: command,
+        };
+        output.emit(&doc, || format!("{}\n\nrun: {}", doc.message, doc.confirm_command));
+        return Ok(4);
+    }
+    let store = state_store(config_path);
+    store.reset(pipeline_name, stream)?;
+    #[derive(Serialize)]
+    struct Done<'a> {
+        ok: bool,
+        pipeline: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stream: Option<&'a str>,
+    }
+    output.emit(
+        &Done {
+            ok: true,
+            pipeline: pipeline_name,
+            stream,
+        },
+        || match stream {
+            Some(s) => format!("reset {pipeline_name} / {s}"),
+            None => format!("reset {pipeline_name}"),
+        },
+    );
+    Ok(0)
+}
