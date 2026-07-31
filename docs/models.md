@@ -10,34 +10,56 @@ models:
   destination: local
   path: examples/croma/models     # directory of .sql files, relative to haul.yaml
   schema: analytics               # where models land
-  after: [platform_to_local, clerk_to_local, autumn_to_local]
+  rebuild: after_sync             # after_sync (default) | manual
 ```
 
-`after` lists pipelines whose successful, non-preview runs rebuild every model.
-A model can only read tables in its own destination, so each pipeline listed
-must write there.
+With `after_sync`, a successful, non-preview sync rebuilds the models that read
+its tables through `source()`, plus every model downstream of them through
+`ref()`. A Clerk sync rebuilds `org_identity` and `org_overview`, not
+`org_usage_daily`. With `manual`, only `haul models run` builds models.
 
 ## Writing one
 
 ```sql
 -- description: One row per organization across identity, usage and billing.
 -- materialized: table            -- or view
-select i.organization_id, b.plan_id
-from {{ ref('org_identity') }} i
-left join {{ ref('org_billing') }} b on b.customer_id = i.organization_id
+select o.id, count(r.id) as calls
+from {{ source('clerk', 'organizations') }} o
+left join {{ source('platform', 'public.requests') }} r on r.organization_clerk_id = o.id
+left join {{ ref('org_billing') }} b on b.customer_id = o.id
+group by o.id
 ```
 
-- Source tables are plain `schema.table`, for example `clerk.organizations`.
-- Other models are `{{ ref('name') }}`. References decide the run order; a
-  missing model or a cycle is an error before anything runs.
-- Filter soft-deleted rows with `where _haul_deleted is not true` (or the
+Two template calls, and only these two:
+
+- **`{{ source('name', 'table') }}`** reads a synced table. `name` is a source
+  in haul.yaml; `table` is the table as `haul plan` lists it, `schema.table`
+  for databases. haul finds the pipeline that lands that source in the models'
+  destination and applies the same naming rules as the sync, so
+  `source('platform', 'public.requests')` becomes `"platform_public"."requests"`
+  and follows along if `schema_prefix` or `naming` changes.
+- **`{{ ref('name') }}`** reads another model and decides the run order.
+
+Checked before any SQL runs: unknown sources (with a "did you mean"), sources
+no pipeline lands in the models' destination, two pipelines landing the same
+source there, missing models and cycles. Checked before each model runs: every
+table it reads exists in the warehouse; if not, the model fails with the likely
+typo or the `haul run` that lands it, and its dependents are skipped.
+
+Other notes:
+
+- Plain `schema.table` still works, but those models are not rebuilt after
+  syncs and nothing checks the names.
+- Filter soft-deleted rows with `where _haul_deleted is not true` (or
   `_fivetran_deleted` under the `fivetran` preset).
 - SQL is the destination's dialect: DuckDB today.
+- Macros, tests and Jinja are out of scope on purpose. Projects that need them
+  should use dbt on top of what haul lands.
 
 ## Running
 
 ```
-haul models list                        # dependency order, descriptions
+haul models list                        # run order, what each model reads
 haul models run                         # everything
 haul models run --select org_overview   # only this one
 ```

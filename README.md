@@ -13,7 +13,7 @@ Working name. Private, nothing published.
 - **DuckDB** destination whose tables evolve as sources change.
 - **Merge, replace and append**, with soft deletes; state is saved only after
   every table commits.
-- **SQL models** with `{{ ref('name') }}`, rebuilt after syncs.
+- **SQL models** with `source()` and `ref()`, rebuilt after the syncs they read.
 - **`_haul_*` system columns**, or the `fivetran` preset for migrations.
 
 ## Quickstart

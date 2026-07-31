@@ -316,7 +316,8 @@ async fn load_plan(
     let source = build_source(config, &pipeline.source)?;
     let catalog = source.discover().await?;
     let state = store.load(pipeline_name)?;
-    let plan = haul_engine::plan(pipeline_name, pipeline, &catalog, &state, source.default_naming())?;
+    let naming = config.source(&pipeline.source)?.default_naming();
+    let plan = haul_engine::plan(pipeline_name, pipeline, &catalog, &state, naming)?;
     Ok((plan, source))
 }
 
@@ -420,12 +421,11 @@ pub async fn run(
     let options = RunOptions { limit, dry_run, only };
     let report = haul_engine::run(&plan, pipeline, source.as_ref(), destination.as_ref(), &store, &options).await?;
 
-    // Models listed to run after this pipeline refresh once its data landed.
-    let models = match &config.models {
-        Some(models) if report.ok && report.state_saved && models.after.iter().any(|p| p == pipeline_name) => {
-            Some(super::models::run_in(&config, destination.as_ref(), &[])?)
-        }
-        _ => None,
+    // Models reading this pipeline's tables rebuild once its data landed.
+    let models = if report.ok && report.state_saved {
+        super::models::after_sync(&config, destination.as_ref(), pipeline_name)
+    } else {
+        None
     };
     let ok = report.ok && models.as_ref().is_none_or(|m| m.ok);
     emit_run(output, &report, models.as_ref());

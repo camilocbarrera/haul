@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use haul_core::config::{PipelineConfig, ReadOptions, StreamConfig};
+use haul_core::config::{PipelineConfig, ReadOptions, SourceConfig, StreamConfig};
 use haul_core::error::{HaulError, Result};
 use haul_core::source::Source;
 use haul_core::state::{PipelineState, StateStore};
@@ -199,7 +199,10 @@ pub async fn test(output: &Output, args: &TestArgs) -> Result<u8> {
         &pipeline,
         &catalog,
         &PipelineState::default(),
-        source.default_naming(),
+        SourceConfig::Rest {
+            manifest: args.manifest.display().to_string(),
+        }
+        .default_naming(),
     )?;
     if plan.streams.is_empty() {
         return Err(HaulError::validation("no stream selected").with_fix(format!(

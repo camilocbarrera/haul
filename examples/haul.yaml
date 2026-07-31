@@ -44,9 +44,11 @@ pipelines:
     destination: local
 
 # SQL models built from what the pipelines land. Each .sql file becomes a table
-# in the `analytics` schema; {{ ref('name') }} references another model.
+# in the `analytics` schema. Models read synced tables with
+# {{ source('clerk', 'organizations') }} and each other with {{ ref('name') }};
+# a sync rebuilds the models that read its tables.
 models:
   destination: local
   path: examples/croma/models
   schema: analytics
-  after: [platform_to_local, clerk_to_local, autumn_to_local]
+  rebuild: after_sync           # after_sync | manual

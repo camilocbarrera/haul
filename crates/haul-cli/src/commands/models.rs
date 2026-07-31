@@ -1,65 +1,106 @@
 //! Model commands: list the models a project defines, and materialize them.
+//! Also the rebuild that follows a sync.
 
 use std::path::Path;
 
-use haul_core::config::HaulConfig;
+use haul_core::config::{HaulConfig, ModelsConfig, Rebuild};
 use haul_core::destination::Destination;
 use haul_core::error::{HaulError, Result};
 use haul_engine::build_destination;
-use haul_engine::models::{self, ModelSet, ModelsReport};
+use haul_engine::models::{self, ModelSet, ModelsReport, Sources};
 
 use crate::output::{table, Output};
 
-fn model_set(config: &HaulConfig) -> Result<ModelSet> {
-    let settings = config.models.as_ref().ok_or_else(|| {
+fn settings(config: &HaulConfig) -> Result<&ModelsConfig> {
+    config.models.as_ref().ok_or_else(|| {
         HaulError::config("haul.yaml has no `models` section")
             .with_fix("Add `models: { destination: local, path: models }` and put .sql files in that directory.")
-    })?;
-    models::load(&config.resolve_path(&settings.path), &settings.schema)
+    })
 }
 
-/// Runs every model, or the selected ones, in the configured destination.
-pub fn run_in(config: &HaulConfig, destination: &dyn Destination, select: &[String]) -> Result<ModelsReport> {
-    let set = model_set(config)?;
+fn model_set(config: &HaulConfig, settings: &ModelsConfig) -> Result<ModelSet> {
+    models::load(
+        &config.resolve_path(&settings.path),
+        &settings.schema,
+        &Sources::new(config, &settings.destination),
+    )
+}
+
+fn run_set(set: &ModelSet, destination: &dyn Destination, select: &[String]) -> Result<ModelsReport> {
     let target = destination
         .model_target()
         .ok_or_else(|| HaulError::unsupported(format!("destination {} cannot run SQL models", destination.kind())))?;
-    tokio::task::block_in_place(|| models::run(&set, target, select))
+    tokio::task::block_in_place(|| models::run(set, target, select))
+}
+
+/// Rebuilds the models a successful sync of `pipeline` made stale. `None` when
+/// models rebuild manually, run elsewhere, or none read this pipeline. Problems
+/// come back inside the report so the sync's own report still prints.
+pub fn after_sync(config: &HaulConfig, destination: &dyn Destination, pipeline: &str) -> Option<ModelsReport> {
+    let settings = config.models.as_ref()?;
+    let lands_here = config.pipelines.get(pipeline)?.destination == settings.destination;
+    if settings.rebuild == Rebuild::Manual || !lands_here {
+        return None;
+    }
+    let outcome = model_set(config, settings).and_then(|set| {
+        let affected = set.affected_by(pipeline);
+        if affected.is_empty() {
+            return Ok(None);
+        }
+        run_set(&set, destination, &affected).map(Some)
+    });
+    outcome.unwrap_or_else(|e| Some(ModelsReport::failed(&settings.schema, e)))
 }
 
 pub fn list(output: &Output, config_path: &Path) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
-    let set = model_set(&config)?;
+    let set = model_set(&config, settings(&config)?)?;
     output.emit(&serde_json::json!({ "ok": true, "models": &set }), || {
+        let dash_if_empty = |items: Vec<String>| {
+            if items.is_empty() {
+                "-".to_string()
+            } else {
+                items.join(", ")
+            }
+        };
         let rows: Vec<Vec<String>> = set
             .models
             .iter()
             .map(|m| {
+                let reads = m
+                    .sources
+                    .iter()
+                    .map(|r| {
+                        let t = set.source_table(r);
+                        format!("{}.{}", t.schema, t.name)
+                    })
+                    .chain(m.depends_on.iter().map(|d| format!("{}.{d}", set.schema)))
+                    .collect();
                 vec![
                     format!("{}.{}", set.schema, m.name),
                     format!("{:?}", m.materialized).to_lowercase(),
-                    if m.depends_on.is_empty() {
-                        "-".into()
-                    } else {
-                        m.depends_on.join(", ")
-                    },
+                    dash_if_empty(reads),
                     m.description.clone().unwrap_or_default(),
                 ]
             })
             .collect();
-        table(&["model", "as", "depends on", "description"], &rows)
+        let mut text = table(&["model", "as", "reads", "description"], &rows);
+        let mut pipelines: Vec<&str> = set.sources.iter().map(|t| t.pipeline.as_str()).collect();
+        pipelines.dedup();
+        if !pipelines.is_empty() {
+            text.push_str(&format!("\n\nrebuilt after syncs of: {}", pipelines.join(", ")));
+        }
+        text
     });
     Ok(0)
 }
 
 pub fn run(output: &Output, config_path: &Path, select: &[String]) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
-    let settings = config.models.as_ref().ok_or_else(|| {
-        HaulError::config("haul.yaml has no `models` section")
-            .with_fix("Add `models: { destination: local, path: models }`.")
-    })?;
+    let settings = settings(&config)?;
+    let set = model_set(&config, settings)?;
     let destination = build_destination(&config, &settings.destination)?;
-    let report = run_in(&config, destination.as_ref(), select)?;
+    let report = run_set(&set, destination.as_ref(), select)?;
     output.emit(&report, || render(&report));
     Ok(if report.ok { 0 } else { 1 })
 }
@@ -78,12 +119,16 @@ pub fn render(report: &ModelsReport) -> String {
         })
         .collect();
     let mut text = table(&["model", "status", "rows", "took"], &rows);
-    for m in &report.models {
-        if let Some(e) = &m.error {
-            text.push_str(&format!("\n{}: {}", m.name, e.message));
-            if let Some(fix) = &e.fix {
-                text.push_str(&format!("\n  fix: {fix}"));
-            }
+    let errors = report.error.iter().map(|e| ("models", e)).chain(
+        report
+            .models
+            .iter()
+            .filter_map(|m| m.error.as_ref().map(|e| (m.name.as_str(), e))),
+    );
+    for (name, e) in errors {
+        text.push_str(&format!("\n{name}: {}", e.message));
+        if let Some(fix) = &e.fix {
+            text.push_str(&format!("\n  fix: {fix}"));
         }
     }
     text
