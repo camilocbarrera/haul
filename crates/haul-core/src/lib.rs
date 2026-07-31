@@ -4,7 +4,7 @@
 //! defines the vocabulary the rest of the workspace speaks: canonical types,
 //! discovered schemas, naming policies, system column presets, sync and write
 //! modes, per-stream state, the pipeline config file, JSON inference, column
-//! mapping, structured errors, and the `Source` and `Destination` traits.
+//! mapping, suggestions for mistyped names, structured errors, and the `Source` and `Destination` traits.
 
 pub mod batch;
 pub mod config;
@@ -18,6 +18,7 @@ pub mod naming;
 pub mod schema;
 pub mod source;
 pub mod state;
+pub mod suggest;
 pub mod sync;
 pub mod system_columns;
 pub mod tls;
