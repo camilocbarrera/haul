@@ -1,5 +1,7 @@
-//! Per-pipeline state: one cursor per stream, saved as JSON under `.haul/state`.
-//! The same file format is what the cloud scheduler will share later.
+//! Per-pipeline state: one cursor per stream. Destinations that can keep it do,
+//! committed in the same transaction as the data (see
+//! `Destination::state`); otherwise it is saved as JSON files under
+//! `.haul/state`.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -78,7 +80,7 @@ pub struct PipelineState {
 }
 
 impl PipelineState {
-    const fn current_version() -> u32 {
+    pub const fn current_version() -> u32 {
         1
     }
 
@@ -89,6 +91,19 @@ impl PipelineState {
     pub fn set_stream(&mut self, name: &str, state: StreamState) {
         self.streams.insert(name.to_string(), state);
     }
+}
+
+/// Where a pipeline's state is read and reset. Saving happens with the data
+/// for destinations that keep state, or through `StateStore::save`.
+pub trait StateBackend: Send + Sync {
+    fn load(&self, pipeline: &str) -> Result<PipelineState>;
+
+    /// Removes one stream's state, or the whole pipeline's when `stream` is
+    /// `None`, so the next run reads everything again.
+    fn reset(&self, pipeline: &str, stream: Option<&str>) -> Result<()>;
+
+    /// Where the state lives, for people reading `haul state get`.
+    fn location(&self, pipeline: &str) -> String;
 }
 
 /// Reads and writes pipeline state files atomically.
@@ -157,6 +172,20 @@ impl StateStore {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+}
+
+impl StateBackend for StateStore {
+    fn load(&self, pipeline: &str) -> Result<PipelineState> {
+        StateStore::load(self, pipeline)
+    }
+
+    fn reset(&self, pipeline: &str, stream: Option<&str>) -> Result<()> {
+        StateStore::reset(self, pipeline, stream)
+    }
+
+    fn location(&self, pipeline: &str) -> String {
+        self.path(pipeline).display().to_string()
     }
 }
 

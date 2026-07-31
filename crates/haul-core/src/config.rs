@@ -100,7 +100,23 @@ impl SourceConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DestinationConfig {
+    /// A local DuckDB file.
     Duckdb { path: String },
+    /// A MotherDuck database. Batches stage in local memory and merge inside
+    /// MotherDuck.
+    Motherduck {
+        /// The database name in MotherDuck.
+        database: String,
+        /// A read_write token reference. Defaults to `${secret:MOTHERDUCK_TOKEN}`.
+        #[serde(default = "DestinationConfig::default_motherduck_token")]
+        token: String,
+    },
+}
+
+impl DestinationConfig {
+    fn default_motherduck_token() -> String {
+        "${secret:MOTHERDUCK_TOKEN}".into()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -475,6 +491,18 @@ pipelines:
         assert_eq!(
             HaulConfig::parse(&manual).unwrap().models.unwrap().rebuild,
             Rebuild::Manual
+        );
+
+        let warehouse = SAMPLE.replace(
+            "destinations:\n",
+            "destinations:\n  warehouse:\n    type: motherduck\n    database: croma\n",
+        );
+        assert_eq!(
+            HaulConfig::parse(&warehouse).unwrap().destinations["warehouse"],
+            DestinationConfig::Motherduck {
+                database: "croma".into(),
+                token: "${secret:MOTHERDUCK_TOKEN}".into()
+            }
         );
 
         let cfg = HaulConfig::parse(SAMPLE).unwrap();

@@ -1,6 +1,9 @@
 //! The contract every destination implements: check, then one writer per
-//! table per run. Writers are synchronous; the engine calls them through
-//! `block_in_place` so destinations with blocking clients stay simple.
+//! stream run. A stream's tables (a root and its child tables) stage their
+//! batches and commit together, with the stream's new state when the
+//! destination keeps state, so data and cursor never disagree. Writers are
+//! synchronous; the engine calls them through `block_in_place` so destinations
+//! with blocking clients stay simple.
 
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
@@ -10,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 use crate::schema::Column;
 use crate::source::CheckReport;
+use crate::state::{StateBackend, StreamState};
 use crate::sync::WriteMode;
 use crate::system_columns::SystemColumns;
 
@@ -61,14 +65,26 @@ pub struct WriteSummary {
     pub columns_widened: Vec<String>,
 }
 
-/// Receives the batches of one table for one run. Batches may carry columns
-/// the table does not have yet, or wider types; the writer evolves the
-/// destination instead of failing, following the widening rules of
-/// `CanonicalType::widen`.
-pub trait TableWriter: Send {
-    fn write(&mut self, batch: &RecordBatch) -> Result<()>;
-    /// Applies the staged rows under the write mode and returns the counts.
-    fn finish(self: Box<Self>) -> Result<WriteSummary>;
+/// A stream's new state, committed together with its data.
+#[derive(Debug, Clone, Copy)]
+pub struct StateUpdate<'a> {
+    pub pipeline: &'a str,
+    pub stream: &'a str,
+    pub state: &'a StreamState,
+}
+
+/// Receives the batches of one stream run, for the tables it was opened with.
+/// Batches may carry columns a table does not have yet, or wider types; the
+/// writer evolves the destination instead of failing, following the widening
+/// rules of `CanonicalType::widen`. Nothing is applied until `commit`.
+pub trait StreamWriter: Send {
+    /// Stages a batch for the table at `table`, an index into the tables the
+    /// writer was opened with.
+    fn write(&mut self, table: usize, batch: &RecordBatch) -> Result<()>;
+
+    /// Applies every staged table under the write mode, plus `state` when
+    /// given, in one transaction. Returns one summary per table, in order.
+    fn commit(self: Box<Self>, state: Option<StateUpdate<'_>>) -> Result<Vec<WriteSummary>>;
 }
 
 /// Destinations that can run SQL models in their own dialect.
@@ -94,6 +110,13 @@ pub trait Destination: Send + Sync {
         None
     }
 
-    /// Prepares the table (creating or evolving it) and returns a writer.
-    fn begin(&self, table: &DestinationTable, mode: WriteMode, run_id: &str) -> Result<Box<dyn TableWriter>>;
+    /// Prepares the tables of one stream (creating or evolving them) and
+    /// returns a writer for them.
+    fn begin(&self, tables: &[DestinationTable], mode: WriteMode, run_id: &str) -> Result<Box<dyn StreamWriter>>;
+
+    /// Pipeline state kept in the destination itself, committed with the data.
+    /// `None` means the engine keeps state in files instead.
+    fn state(&self) -> Option<&dyn StateBackend> {
+        None
+    }
 }
