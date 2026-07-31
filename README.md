@@ -1,0 +1,33 @@
+# haul
+
+Agent-first data movement. One Rust binary that discovers a source, syncs it
+into a warehouse and builds SQL models on top.
+
+Working name. Private, nothing published.
+
+## What works
+
+- **Postgres**, any schema: parallel initial loads, cursor incremental.
+- **REST APIs from YAML manifests** (Clerk and Autumn included), tested offline
+  with record/replay.
+- **DuckDB** destination whose tables evolve as sources change.
+- **Merge, replace and append**, with soft deletes; state is saved only after
+  every table commits.
+- **SQL models** with `{{ ref('name') }}`, rebuilt after syncs.
+- **`_haul_*` system columns**, or the `fivetran` preset for migrations.
+
+## Quickstart
+
+```sh
+scripts/fetch-libduckdb.sh      # once per machine
+cargo build --release
+export PATH="$PWD/target/release:$PATH"
+
+cp examples/haul.yaml haul.yaml
+cp .env.example .env            # fill in credentials, never commit
+haul doctor
+haul run platform_to_local
+haul models run
+```
+
+Docs are in `docs/`. Working on haul: `AGENTS.md`.

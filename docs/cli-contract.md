@@ -1,0 +1,70 @@
+# CLI contract
+
+Rules the `haul` binary never breaks. Agents depend on them, so they are frozen
+once a command ships.
+
+## Output
+
+- JSON on stdout whenever stdout is not a terminal, or `--json` is passed. Every
+  JSON document has an `ok` boolean at the top.
+- Human output is for terminals only and may change. JSON shapes only gain
+  fields.
+- Logs go to stderr, controlled by `HAUL_LOG` (`warn` by default).
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | ok |
+| 1 | error, or a failed stream or test |
+| 2 | authentication failed or a secret is missing |
+| 3 | validation or config error |
+| 4 | confirmation required; the JSON carries `confirm_command` |
+
+## Errors
+
+Every error is `{ "ok": false, "error": { "code", "message", "fix", "next_actions" } }`.
+Manifest problems also carry a JSON `pointer` into the manifest.
+
+## Secrets
+
+Config and manifests reference secrets as `${env:NAME}` or `${secret:NAME}`.
+Values come from the shell environment first, then from `.env` next to the
+config (or `--env-file`, also `HAUL_ENV_FILE`). Empty values count as unset.
+They resolve only when the source that uses them is built, so a pipeline never
+needs another source's credentials. `doctor` lists the names a `.env` defines,
+never the values; `connector validate` says whether each secret is set and where
+it comes from. Connection details print with passwords
+replaced. No command accepts a secret as an argument. Cassettes never contain
+request headers.
+
+## Commands
+
+```
+haul init [--force]
+haul doctor
+haul discover <source> [--pattern glob]
+haul plan <pipeline>
+haul run <pipeline> [--limit N] [--dry-run] [--stream name ...]
+haul state get <pipeline>
+haul state reset <pipeline> [--stream s] --confirm
+haul models list
+haul models run [--select model ...]
+haul connector validate <manifest>
+haul connector schema
+haul connector test <manifest> [--http live|record|replay] [--cassette path] [--limit N] [--stream name ...] [--update-snapshot]
+```
+
+Global flags: `--config <path>` (also `HAUL_CONFIG`), `--env-file <path>` (also
+`HAUL_ENV_FILE`), `--json`.
+
+`run --limit N` and `run --dry-run` are previews: cursors are not advanced,
+replace degrades to merge, and the report carries `state_saved: false`.
+
+`connector test` writes to `.haul/test/<connector>/` (wiped each run) and to
+`<manifest dir>/tests/snapshots/<connector>.schema.json`.
+
+## Coming
+
+`auth set`, `connector new --from-openapi`, `connector eval`, `connector
+publish`, `preview`, `jobs`, `mcp`, `skills install`, `api`.

@@ -1,0 +1,52 @@
+# haul pipeline config. Copy to the repo root as haul.yaml.
+# Secrets are referenced, never written here. ${env:NAME} resolves at runtime,
+# and only for the sources a command actually uses.
+version: 1
+
+sources:
+  platform:
+    type: postgres
+    url: ${env:PLATFORM_DATABASE_URL}     # port 5432 on PlanetScale, never the pooler
+  clerk:
+    type: rest
+    manifest: connectors/clerk.yaml       # reads CLERK_SECRET_KEY
+  autumn:
+    type: rest
+    manifest: connectors/autumn.yaml      # reads AUTUMN_SECRET_KEY
+
+destinations:
+  local:
+    type: duckdb
+    path: ./haul.duckdb
+
+pipelines:
+  platform_to_local:
+    source: platform
+    destination: local
+    system_columns: haul        # haul | fivetran | custom:<prefix>
+    read:
+      partitions: 4             # connections used for one full read
+      batch_rows: 10000
+    streams:
+      public.requests:
+        mode: incremental
+        cursor: created_at
+      "public.*":
+        mode: auto
+        full_refresh_every: 24h # catch rows deleted at the source
+
+  clerk_to_local:
+    source: clerk
+    destination: local          # no streams listed: every enabled stream, auto mode
+
+  autumn_to_local:
+    source: autumn
+    destination: local
+
+# SQL models built from what the pipelines land. Each .sql file becomes a table
+# in the `analytics` schema; {{ ref('name') }} references another model.
+models:
+  destination: local
+  path: examples/croma/models
+  schema: analytics
+  after: [platform_to_local, clerk_to_local, autumn_to_local]

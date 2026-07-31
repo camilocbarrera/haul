@@ -1,0 +1,70 @@
+# Sync modes and how they are chosen
+
+Every stream has a sync mode and a write mode. Both can be set explicitly in
+`haul.yaml`. When the stream says `mode: auto`, the engine chooses from what
+discovery found.
+
+## Sync modes
+
+| Mode | Reads | State | Needs |
+|---|---|---|---|
+| `full_refresh` | the whole table; Postgres splits it into `ctid` block ranges across connections | none | nothing |
+| `incremental` | rows past the saved cursor, optional lookback | max cursor seen | a cursor column, ideally indexed |
+| `append` | same as incremental, written with append semantics | max cursor seen | a cursor column |
+| `cdc` | pgoutput logical replication, DBLog snapshot | LSN | logical replication (week 3) |
+| `xmin` | rows with `xmin` newer than the last snapshot | xmin ceiling | later |
+
+## Write modes
+
+| Mode | Behavior on the destination |
+|---|---|
+| `merge` | upsert by key, newest staged row per key wins |
+| `replace` | upsert by key, then mark rows missing from this run as deleted |
+| `append` | insert only, repeated rows allowed |
+
+The key is the primary key, or the surrogate id (a hash of the row's non-null
+values by column name) when the table has none. Destinations enforce no key
+constraints; merges delete matching keys and insert, so tables stay alterable.
+
+## Auto selection
+
+1. No primary key: `full_refresh` with `replace`, keyed by the surrogate id.
+2. A source hint wins next. REST manifests hint their incremental cursor and
+   write mode.
+3. Otherwise the cursor preference list, case-insensitive: `updated_at`,
+   `updatedat`, `updated`, `modified_at`, `modifiedat`, `last_modified`,
+   `last_updated`, `created_at`, `createdat`, `created`, `inserted_at`,
+   `timestamp`, `ts`, `id` (integer only). First match gives `incremental`
+   with `merge`.
+4. No match: `full_refresh` with `replace`.
+
+The plan shows the chosen mode and why.
+
+## What each run does
+
+A cursor stream decides per run:
+
+| Situation | Reads | Writes |
+|---|---|---|
+| no saved cursor | everything (initial load; Postgres splits it into block ranges) | the resolved write mode |
+| `full_refresh_every` elapsed | everything | `replace`, so rows gone at the source are soft-deleted |
+| otherwise | past the saved cursor | the resolved write mode |
+
+`full_refresh_every` works for any cursor stream, Postgres or REST, set in
+`haul.yaml` or in a manifest.
+
+Previews (`--limit`, `--dry-run`) never save state and never soft-delete.
+
+## Child tables
+
+A REST stream can fill several tables in one read (`flatten`). Child tables
+follow their root: same run decision, same write mode, one state entry. A
+child can be turned off with a stream pattern that names it and
+`enabled: false`.
+
+## Schema changes
+
+Batches may bring new columns or wider types mid-run. Destinations add the
+column or widen the type (integers to wider integers, numbers to double, dates
+to instants, anything to text) and report it as `columns_added` and
+`columns_widened`. Types never narrow; columns are never dropped.
