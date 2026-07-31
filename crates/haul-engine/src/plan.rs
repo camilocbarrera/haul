@@ -11,7 +11,7 @@ use haul_core::config::{PipelineConfig, StreamConfig};
 use haul_core::destination::DestinationTable;
 use haul_core::error::{HaulError, Result};
 use haul_core::mapping::ColumnMapper;
-use haul_core::naming::{destination_namespace, normalize, NamingStyle};
+use haul_core::naming::{destination_table_name, NamingStyle};
 use haul_core::schema::{Catalog, Column, TableKind, TableSchema};
 use haul_core::state::{CursorValue, PipelineState};
 use haul_core::sync::{self, Resolution, ResolvedSyncMode, WriteMode};
@@ -90,7 +90,7 @@ pub fn plan(
 ) -> Result<Plan> {
     let naming = pipeline.naming.unwrap_or(default_naming);
     let system = SystemColumns::preset(&pipeline.system_columns);
-    let connection = pipeline.schema_prefix.as_deref().unwrap_or(&pipeline.source);
+    let connection = pipeline.connection();
     let ctx = PlanContext {
         pipeline,
         naming,
@@ -257,8 +257,7 @@ pub fn mapper_for(table: &TableSchema, destination: &DestinationTable, naming: N
 /// Applies the naming policy and system columns to one table.
 fn destination_table(table: &TableSchema, ctx: &PlanContext<'_>) -> Result<DestinationTable> {
     let source_namespace = (!table.namespace.is_empty()).then_some(table.namespace.as_str());
-    let namespace = destination_namespace(ctx.connection, source_namespace, ctx.naming);
-    let name = normalize(&table.name, ctx.naming);
+    let (namespace, name) = destination_table_name(ctx.connection, source_namespace, &table.name, ctx.naming);
     let qualified = format!("{namespace}.{name}");
 
     let mut mapper = ColumnMapper::new(&qualified, ctx.naming, ctx.system.clone());

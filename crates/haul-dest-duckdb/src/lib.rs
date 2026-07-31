@@ -158,7 +158,7 @@ impl ModelTarget for DuckDbDestination {
         let body = sql.trim().trim_end_matches(';').trim_end();
         let fail = |e: duckdb::Error| {
             HaulError::validation(format!("model {schema}.{name} failed: {e}"))
-                .with_fix("Run the model's SELECT on its own against the warehouse to find the problem; reference other models with {{ ref('name') }}.")
+                .with_fix("Run the model's SELECT on its own against the warehouse to find the problem; read synced tables with {{ source('name', 'table') }} and other models with {{ ref('name') }}.")
                 .with_source(e)
         };
         conn.execute_batch(&format!("CREATE SCHEMA IF NOT EXISTS {}", quote(schema)))
@@ -174,6 +174,23 @@ impl ModelTarget for DuckDbDestination {
             .query_row(&format!("SELECT count(*) FROM {target}"), [], |r| r.get(0))
             .map_err(fail)?;
         Ok(Some(rows as u64))
+    }
+
+    fn tables(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.clone_connection()?;
+        let fail = |e: duckdb::Error| HaulError::load(format!("cannot list tables: {e}")).with_source(e);
+        let mut stmt = conn
+            .prepare(
+                "SELECT table_schema, table_name FROM information_schema.tables \
+                 WHERE table_schema NOT IN ('information_schema', 'pg_catalog', ?)",
+            )
+            .map_err(fail)?;
+        let rows = stmt
+            .query_map([STAGING_SCHEMA], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(fail)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(fail)
     }
 }
 

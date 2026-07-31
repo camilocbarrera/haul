@@ -29,6 +29,20 @@ pub fn normalize(name: &str, style: NamingStyle) -> String {
     }
 }
 
+/// Where a source table lands: `(namespace, table)` in the destination. The
+/// planner and model `source()` references both go through here, so they agree.
+pub fn destination_table_name(
+    connection: &str,
+    source_namespace: Option<&str>,
+    table: &str,
+    style: NamingStyle,
+) -> (String, String) {
+    (
+        destination_namespace(connection, source_namespace, style),
+        normalize(table, style),
+    )
+}
+
 /// Destination namespace for a connection. Database sources land in
 /// `<connection>_<source namespace>`, application sources in `<connection>`.
 pub fn destination_namespace(connection: &str, source_namespace: Option<&str>, style: NamingStyle) -> String {

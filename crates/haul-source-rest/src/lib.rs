@@ -25,7 +25,6 @@ use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use haul_core::config::resolve_placeholders;
 use haul_core::error::{HaulError, Result};
-use haul_core::naming::NamingStyle;
 use haul_core::schema::Catalog;
 use haul_core::source::{BatchStream, CheckReport, ReadRequest, Source};
 use haul_core::sync::ResolvedSyncMode;
@@ -412,10 +411,6 @@ fn base64(input: &[u8]) -> String {
 impl Source for RestSource {
     fn kind(&self) -> &'static str {
         "rest"
-    }
-
-    fn default_naming(&self) -> NamingStyle {
-        NamingStyle::Application
     }
 
     async fn check(&self) -> Result<CheckReport> {

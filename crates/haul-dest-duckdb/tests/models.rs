@@ -34,6 +34,17 @@ fn tables_and_views_replace_in_place() {
         .unwrap();
     assert_eq!(view, None);
 
+    let mut tables = target.tables().unwrap();
+    tables.sort();
+    assert_eq!(
+        tables,
+        vec![
+            ("analytics".to_string(), "evens".to_string()),
+            ("analytics".to_string(), "numbers".to_string())
+        ],
+        "views count, staging does not"
+    );
+
     let err = target
         .materialize("analytics", "broken", "select * from nowhere", false)
         .unwrap_err();

@@ -1,7 +1,14 @@
 //! SQL models: `.sql` files in a directory, each one a SELECT materialized in
-//! the warehouse under the file's name. Models reference each other with
-//! `{{ ref('name') }}`, which sets the run order and compiles to the model's
-//! qualified table name. A comment header configures a model:
+//! the warehouse under the file's name. Models have two template calls, and
+//! only two:
+//!
+//! - `{{ source('clerk', 'organizations') }}` reads a synced table. It resolves
+//!   through the pipeline that lands the source in the models' destination,
+//!   with the planner's naming rules, and ties the model to that pipeline so a
+//!   sync rebuilds it.
+//! - `{{ ref('org_identity') }}` reads another model and sets the run order.
+//!
+//! A comment header configures a model:
 //!
 //! ```sql
 //! -- description: One row per organization.
@@ -9,12 +16,16 @@
 //! select ...
 //! ```
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use haul_core::config::{HaulConfig, PipelineConfig};
 use haul_core::destination::ModelTarget;
 use haul_core::error::{HaulError, Result};
+use haul_core::naming::destination_table_name;
+use haul_core::suggest;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -24,6 +35,28 @@ pub enum Materialization {
     View,
 }
 
+/// A `{{ source('name', 'table') }}` call as written: a source from haul.yaml
+/// and one of its tables, `schema.table` for databases.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct SourceRef {
+    pub source: String,
+    pub table: String,
+}
+
+impl fmt::Display for SourceRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "source('{}', '{}')", self.source, self.table)
+    }
+}
+
+/// A piece of a model's SQL: text, or a template call to replace.
+#[derive(Debug, Clone)]
+enum Part {
+    Sql(String),
+    Ref(String),
+    Source(SourceRef),
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Model {
     pub name: String,
@@ -31,29 +64,118 @@ pub struct Model {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub materialized: Materialization,
+    /// Models this one reads through `ref()`.
     pub depends_on: Vec<String>,
+    /// Synced tables this one reads through `source()`.
+    pub sources: Vec<SourceRef>,
     #[serde(skip)]
-    template: String,
+    parts: Vec<Part>,
 }
 
-impl Model {
-    /// The model's SQL with every `{{ ref('x') }}` replaced by `"schema"."x"`.
-    pub fn compiled_sql(&self, schema: &str) -> String {
-        let mut out = String::with_capacity(self.template.len());
-        let mut rest = self.template.as_str();
-        while let Some(open) = rest.find("{{") {
-            out.push_str(&rest[..open]);
-            let close = rest[open..].find("}}").map(|c| open + c).expect("validated at load");
-            let name = ref_name(&rest[open + 2..close]).expect("validated at load");
-            out.push_str(&format!(
-                "\"{}\".\"{}\"",
-                schema.replace('"', "\"\""),
-                name.replace('"', "\"\"")
-            ));
-            rest = &rest[close + 2..];
-        }
-        out.push_str(rest);
-        out
+/// A `source()` reference resolved to the table its pipeline lands.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SourceTable {
+    pub source: String,
+    pub table: String,
+    pub pipeline: String,
+    pub schema: String,
+    pub name: String,
+}
+
+impl SourceTable {
+    fn quoted(&self) -> String {
+        format!("{}.{}", quote(&self.schema), quote(&self.name))
+    }
+}
+
+/// Resolves `source()` references from haul.yaml alone, without connecting to
+/// anything, so a bad reference fails before any SQL runs.
+pub struct Sources<'a> {
+    config: &'a HaulConfig,
+    destination: &'a str,
+}
+
+impl<'a> Sources<'a> {
+    /// References resolve to what pipelines land in `destination`, the
+    /// destination the models run in.
+    pub fn new(config: &'a HaulConfig, destination: &'a str) -> Self {
+        Self { config, destination }
+    }
+
+    pub fn resolve(&self, reference: &SourceRef) -> Result<SourceTable> {
+        let source = self.config.sources.get(&reference.source).ok_or_else(|| {
+            let known: Vec<&str> = self.config.sources.keys().map(String::as_str).collect();
+            let mut fix = format!("Sources in haul.yaml: {}.", known.join(", "));
+            if let Some(near) = suggest::closest(&reference.source, known.iter().copied()) {
+                fix = format!("Did you mean source('{near}', '{}')? {fix}", reference.table);
+            }
+            HaulError::validation(format!(
+                "{reference}: no source named {} in haul.yaml",
+                reference.source
+            ))
+            .with_fix(fix)
+        })?;
+
+        let landing: Vec<(&String, &PipelineConfig)> = self
+            .config
+            .pipelines
+            .iter()
+            .filter(|(_, p)| p.source == reference.source && p.destination == self.destination)
+            .collect();
+        let (pipeline_name, pipeline) = match landing.as_slice() {
+            [one] => *one,
+            [] => {
+                return Err(HaulError::validation(format!(
+                    "{reference}: no pipeline syncs {} into {}, where models run",
+                    reference.source, self.destination
+                ))
+                .with_fix(format!(
+                    "Add a pipeline with `source: {}` and `destination: {}`.",
+                    reference.source, self.destination
+                )))
+            }
+            many => {
+                let names: Vec<&str> = many.iter().map(|(n, _)| n.as_str()).collect();
+                return Err(HaulError::validation(format!(
+                    "{reference} is ambiguous: pipelines {} all sync {} into {}",
+                    names.join(", "),
+                    reference.source,
+                    self.destination
+                ))
+                .with_fix("Keep one pipeline per source into the destination models run in."));
+            }
+        };
+
+        let (namespace, table) = match (source.has_namespaces(), reference.table.split_once('.')) {
+            (true, Some((namespace, table))) => (Some(namespace), table),
+            (false, None) => (None, reference.table.as_str()),
+            (true, None) => {
+                return Err(HaulError::validation(format!(
+                    "{reference}: {} is a database, so its tables are named schema.table",
+                    reference.source
+                ))
+                .with_fix(format!(
+                    "For example source('{}', 'public.{}').",
+                    reference.source, reference.table
+                )))
+            }
+            (false, Some(_)) => {
+                return Err(HaulError::validation(format!(
+                    "{reference}: {} has no schemas, so its tables are named by stream",
+                    reference.source
+                ))
+                .with_fix("Use the table name as `haul plan` lists it, for example source('clerk', 'organizations')."))
+            }
+        };
+        let naming = pipeline.naming.unwrap_or(source.default_naming());
+        let (schema, name) = destination_table_name(pipeline.connection(), namespace, table, naming);
+        Ok(SourceTable {
+            source: reference.source.clone(),
+            table: reference.table.clone(),
+            pipeline: pipeline_name.clone(),
+            schema,
+            name,
+        })
     }
 }
 
@@ -63,21 +185,77 @@ pub struct ModelSet {
     pub schema: String,
     pub path: PathBuf,
     pub models: Vec<Model>,
+    /// Every `source()` reference across the models, resolved.
+    pub sources: Vec<SourceTable>,
 }
 
-fn ref_name(inner: &str) -> Option<String> {
-    let inner = inner.trim();
-    let args = inner
-        .strip_prefix("ref")?
-        .trim()
-        .strip_prefix('(')?
-        .strip_suffix(')')?
-        .trim();
-    let name = args
-        .strip_prefix('\'')
-        .and_then(|a| a.strip_suffix('\''))
-        .or_else(|| args.strip_prefix('"').and_then(|a| a.strip_suffix('"')))?;
-    valid_name(name).then(|| name.to_string())
+impl ModelSet {
+    /// Orders the models and resolves their `source()` references.
+    pub fn new(schema: &str, path: &Path, models: Vec<Model>, sources: &Sources<'_>) -> Result<ModelSet> {
+        let mut resolved: Vec<SourceTable> = Vec::new();
+        for model in &models {
+            for reference in &model.sources {
+                if resolved
+                    .iter()
+                    .any(|t| t.source == reference.source && t.table == reference.table)
+                {
+                    continue;
+                }
+                let table = sources.resolve(reference).map_err(|e| {
+                    let fix = e.fix.clone().unwrap_or_default();
+                    HaulError::validation(format!("{}: {}", model.path.display(), e.message)).with_fix(fix)
+                })?;
+                resolved.push(table);
+            }
+        }
+        resolved.sort_by(|a, b| (&a.source, &a.table).cmp(&(&b.source, &b.table)));
+        Ok(ModelSet {
+            schema: schema.to_string(),
+            path: path.to_path_buf(),
+            models: order(models)?,
+            sources: resolved,
+        })
+    }
+
+    /// The resolved table behind a reference. Every reference of a model in
+    /// the set was resolved when the set was built.
+    pub fn source_table(&self, reference: &SourceRef) -> &SourceTable {
+        self.sources
+            .iter()
+            .find(|t| t.source == reference.source && t.table == reference.table)
+            .expect("resolved when the set was built")
+    }
+
+    /// The model's SQL with every template call replaced by a quoted table
+    /// name.
+    pub fn compile(&self, model: &Model) -> String {
+        model
+            .parts
+            .iter()
+            .map(|part| match part {
+                Part::Sql(sql) => sql.clone(),
+                Part::Ref(name) => format!("{}.{}", quote(&self.schema), quote(name)),
+                Part::Source(reference) => self.source_table(reference).quoted(),
+            })
+            .collect()
+    }
+
+    /// What a sync of `pipeline` makes stale: models reading its tables, and
+    /// every model downstream of them, in run order.
+    pub fn affected_by(&self, pipeline: &str) -> Vec<String> {
+        let mut affected: Vec<String> = Vec::new();
+        for model in &self.models {
+            let reads_pipeline = model.sources.iter().any(|r| self.source_table(r).pipeline == pipeline);
+            if reads_pipeline || model.depends_on.iter().any(|d| affected.contains(d)) {
+                affected.push(model.name.clone());
+            }
+        }
+        affected
+    }
+}
+
+fn quote(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
 fn valid_name(name: &str) -> bool {
@@ -86,6 +264,43 @@ fn valid_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// One template call, `ref('name')` or `source('name', 'table')`.
+fn call(inner: &str) -> Option<Part> {
+    let inner = inner.trim();
+    let open = inner.find('(')?;
+    let args = string_args(inner[open + 1..].strip_suffix(')')?)?;
+    match (inner[..open].trim(), args.as_slice()) {
+        ("ref", [name]) if valid_name(name) => Some(Part::Ref(name.clone())),
+        ("source", [source, table]) if !source.is_empty() && !table.is_empty() => Some(Part::Source(SourceRef {
+            source: source.clone(),
+            table: table.clone(),
+        })),
+        _ => None,
+    }
+}
+
+/// Comma-separated string literals in single or double quotes; `None` for
+/// anything else.
+fn string_args(args: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut rest = args.trim();
+    while !rest.is_empty() {
+        let quote = rest.chars().next().filter(|c| *c == '\'' || *c == '"')?;
+        let end = rest[1..].find(quote)? + 1;
+        out.push(rest[1..end].to_string());
+        rest = rest[end + 1..].trim_start();
+        if let Some(after) = rest.strip_prefix(',') {
+            rest = after.trim_start();
+            if rest.is_empty() {
+                return None;
+            }
+        } else if !rest.is_empty() {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 /// Parses one model file.
@@ -126,22 +341,30 @@ pub fn parse(name: &str, path: &Path, text: &str) -> Result<Model> {
         }
     }
 
+    let mut parts = Vec::new();
     let mut depends_on = Vec::new();
+    let mut sources = Vec::new();
     let mut rest = text;
     while let Some(open) = rest.find("{{") {
+        parts.push(Part::Sql(rest[..open].to_string()));
         let close = rest[open..].find("}}").ok_or_else(|| {
             at("unclosed {{".into()).with_fix("Close the template with }}, for example {{ ref('org_identity') }}.")
         })?;
         let inner = &rest[open + 2..open + close];
-        let referenced = ref_name(inner).ok_or_else(|| {
-            at(format!("unsupported template {{{{{inner}}}}}"))
-                .with_fix("Only {{ ref('model_name') }} is supported; write source tables as schema.table.")
+        let part = call(inner).ok_or_else(|| {
+            at(format!("unsupported template {{{{{inner}}}}}")).with_fix(
+                "Read synced tables with {{ source('clerk', 'organizations') }} and other models with {{ ref('model_name') }}; nothing else is supported.",
+            )
         })?;
-        if !depends_on.contains(&referenced) {
-            depends_on.push(referenced);
+        match &part {
+            Part::Ref(name) if !depends_on.contains(name) => depends_on.push(name.clone()),
+            Part::Source(reference) if !sources.contains(reference) => sources.push(reference.clone()),
+            _ => {}
         }
+        parts.push(part);
         rest = &rest[open + close + 2..];
     }
+    parts.push(Part::Sql(rest.to_string()));
     if text.lines().all(|l| l.trim().is_empty() || l.trim().starts_with("--")) {
         return Err(at("the model has no SQL".into()).with_fix("Write one SELECT statement."));
     }
@@ -152,12 +375,14 @@ pub fn parse(name: &str, path: &Path, text: &str) -> Result<Model> {
         description,
         materialized,
         depends_on,
-        template: text.to_string(),
+        sources,
+        parts,
     })
 }
 
-/// Loads every `.sql` file in `dir` and orders the models by dependency.
-pub fn load(dir: &Path, schema: &str) -> Result<ModelSet> {
+/// Loads every `.sql` file in `dir`, orders the models by dependency and
+/// resolves their sources.
+pub fn load(dir: &Path, schema: &str, sources: &Sources<'_>) -> Result<ModelSet> {
     let entries = std::fs::read_dir(dir).map_err(|e| {
         HaulError::config(format!("cannot read models directory {}: {e}", dir.display()))
             .with_fix("Create the directory or fix `models.path` in haul.yaml.")
@@ -176,11 +401,7 @@ pub fn load(dir: &Path, schema: &str) -> Result<ModelSet> {
             .to_string();
         models.push(parse(&name, path, &std::fs::read_to_string(path)?)?);
     }
-    Ok(ModelSet {
-        schema: schema.to_string(),
-        path: dir.to_path_buf(),
-        models: order(models)?,
-    })
+    ModelSet::new(schema, dir, models, sources)
 }
 
 /// Topological order, stable by name among independent models.
@@ -191,11 +412,15 @@ pub fn order(models: Vec<Model>) -> Result<Vec<Model>> {
             if !names.contains(dep) {
                 let mut known: Vec<&str> = names.iter().map(String::as_str).collect();
                 known.sort();
+                let mut fix = format!("Models: {}.", known.join(", "));
+                if let Some(near) = suggest::closest(dep, known.iter().copied()) {
+                    fix = format!("Did you mean ref('{near}')? {fix}");
+                }
                 return Err(HaulError::validation(format!(
                     "model {} references {{{{ ref('{dep}') }}}}, which does not exist",
                     model.name
                 ))
-                .with_fix(format!("Models: {}.", known.join(", "))));
+                .with_fix(fix));
             }
         }
     }
@@ -219,7 +444,7 @@ pub fn order(models: Vec<Model>) -> Result<Vec<Model>> {
                     "models reference each other in a cycle: {}",
                     stuck.join(", ")
                 ))
-                .with_fix("Break the cycle so every chain of ref() ends at a model that only reads source tables."));
+                .with_fix("Break the cycle so every chain of ref() ends at a model that only reads sources."));
             }
         }
     }
@@ -244,10 +469,27 @@ pub struct ModelsReport {
     pub ok: bool,
     pub schema: String,
     pub models: Vec<ModelResult>,
+    /// Why no model ran, when the set could not be loaded or started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<HaulError>,
+}
+
+impl ModelsReport {
+    /// A run that stopped before any model, reported instead of raised so the
+    /// sync that triggered it still shows its own report.
+    pub fn failed(schema: &str, error: HaulError) -> Self {
+        Self {
+            ok: false,
+            schema: schema.to_string(),
+            models: vec![],
+            error: Some(error),
+        }
+    }
 }
 
 /// Runs models in order. `select` limits the run to named models; a model
-/// whose dependency failed in this run is skipped.
+/// whose dependency failed in this run is skipped, and a model whose source
+/// table has not landed fails without running.
 pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Result<ModelsReport> {
     for name in select {
         if !set.models.iter().any(|m| &m.name == name) {
@@ -256,59 +498,104 @@ pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Resul
                 .with_fix(format!("Models: {}.", known.join(", "))));
         }
     }
-    let mut failed: HashMap<String, ()> = HashMap::new();
+    let landed: HashSet<(String, String)> = if set.sources.is_empty() {
+        HashSet::new()
+    } else {
+        target.tables()?.into_iter().collect()
+    };
+
+    let mut failed: HashSet<String> = HashSet::new();
     let mut results = Vec::new();
     for model in &set.models {
         if !select.is_empty() && !select.contains(&model.name) {
             continue;
         }
-        if let Some(dep) = model.depends_on.iter().find(|d| failed.contains_key(*d)) {
-            failed.insert(model.name.clone(), ());
-            results.push(ModelResult {
-                name: model.name.clone(),
-                materialized: model.materialized,
-                status: "skipped",
-                rows: None,
-                duration_ms: 0,
-                error: Some(HaulError::validation(format!("skipped because {dep} failed"))),
-            });
-            continue;
-        }
-        let started = Instant::now();
-        let outcome = target.materialize(
-            &set.schema,
-            &model.name,
-            &model.compiled_sql(&set.schema),
-            model.materialized == Materialization::View,
-        );
-        let duration_ms = started.elapsed().as_millis();
-        match outcome {
-            Ok(rows) => results.push(ModelResult {
-                name: model.name.clone(),
-                materialized: model.materialized,
-                status: "ok",
-                rows,
-                duration_ms,
-                error: None,
-            }),
-            Err(error) => {
-                failed.insert(model.name.clone(), ());
-                results.push(ModelResult {
-                    name: model.name.clone(),
-                    materialized: model.materialized,
-                    status: "failed",
-                    rows: None,
-                    duration_ms,
-                    error: Some(error),
-                });
+        let mut result = ModelResult {
+            name: model.name.clone(),
+            materialized: model.materialized,
+            status: "ok",
+            rows: None,
+            duration_ms: 0,
+            error: None,
+        };
+        if let Some(dep) = model.depends_on.iter().find(|d| failed.contains(*d)) {
+            result.status = "skipped";
+            result.error = Some(HaulError::validation(format!("skipped because {dep} failed")));
+        } else if let Err(error) = sources_landed(set, model, &landed) {
+            result.status = "failed";
+            result.error = Some(error);
+        } else {
+            let started = Instant::now();
+            let outcome = target.materialize(
+                &set.schema,
+                &model.name,
+                &set.compile(model),
+                model.materialized == Materialization::View,
+            );
+            result.duration_ms = started.elapsed().as_millis();
+            match outcome {
+                Ok(rows) => result.rows = rows,
+                Err(error) => {
+                    result.status = "failed";
+                    result.error = Some(error);
+                }
             }
         }
+        if result.status != "ok" {
+            failed.insert(model.name.clone());
+        }
+        results.push(result);
     }
     Ok(ModelsReport {
         ok: results.iter().all(|r| r.status == "ok"),
         schema: set.schema.clone(),
         models: results,
+        error: None,
     })
+}
+
+/// Fails with a suggestion when a table the model reads is not in the
+/// warehouse: a typo, or a pipeline that has not run yet.
+fn sources_landed(set: &ModelSet, model: &Model, landed: &HashSet<(String, String)>) -> Result<()> {
+    for reference in &model.sources {
+        let table = set.source_table(reference);
+        if landed.contains(&(table.schema.clone(), table.name.clone())) {
+            continue;
+        }
+        let siblings: Vec<&str> = landed
+            .iter()
+            .filter(|(schema, _)| schema == &table.schema)
+            .map(|(_, name)| name.as_str())
+            .collect();
+        let missing = HaulError::validation(format!(
+            "{reference} reads {}.{}, which is not in the warehouse",
+            table.schema, table.name
+        ));
+        if siblings.is_empty() {
+            return Err(missing
+                .with_fix(format!(
+                    "Nothing has landed in {} yet; run `haul run {}` first.",
+                    table.schema, table.pipeline
+                ))
+                .with_next_action(format!("haul run {}", table.pipeline)));
+        }
+        let fix = match suggest::closest(&table.name, siblings.iter().copied()) {
+            Some(near) => {
+                let written = match reference.table.split_once('.') {
+                    Some((namespace, _)) => format!("{namespace}.{near}"),
+                    None => near.to_string(),
+                };
+                format!("Did you mean source('{}', '{written}')?", reference.source)
+            }
+            None => {
+                let mut names = siblings;
+                names.sort();
+                format!("Tables in {}: {}.", table.schema, names.join(", "))
+            }
+        };
+        return Err(missing.with_fix(fix));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -316,31 +603,132 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    const CONFIG: &str = r#"
+version: 1
+sources:
+  platform: { type: postgres, url: "${env:HAUL_MODELS_TEST_URL}" }
+  clerk: { type: rest, manifest: connectors/clerk.yaml }
+  autumn: { type: rest, manifest: connectors/autumn.yaml }
+destinations:
+  local: { type: duckdb, path: ./haul.duckdb }
+  other: { type: duckdb, path: ./other.duckdb }
+pipelines:
+  platform_to_local: { source: platform, destination: local }
+  clerk_to_local: { source: clerk, destination: local, schema_prefix: identity }
+  autumn_elsewhere: { source: autumn, destination: other }
+"#;
+
+    fn config() -> HaulConfig {
+        HaulConfig::parse(CONFIG).unwrap()
+    }
+
     fn model(name: &str, sql: &str) -> Model {
         parse(name, Path::new(&format!("{name}.sql")), sql).unwrap()
     }
 
+    fn set(config: &HaulConfig, models: Vec<Model>) -> Result<ModelSet> {
+        ModelSet::new("analytics", Path::new("models"), models, &Sources::new(config, "local"))
+    }
+
     #[test]
-    fn headers_refs_and_compilation() {
+    fn headers_refs_sources_and_compilation() {
         let m = model(
             "org_overview",
-            "-- description: One row per org.\n-- materialized: view\nselect * from {{ ref('org_identity') }} i join {{ref(\"org_billing\")}} b using (id)",
+            "-- description: One row per org.\n-- materialized: view\nselect * from {{ ref('org_identity') }} i join {{ref(\"org_billing\")}} b using (id) join {{ source('platform', 'public.Requests') }} r using (id)",
         );
         assert_eq!(m.description.as_deref(), Some("One row per org."));
         assert_eq!(m.materialized, Materialization::View);
         assert_eq!(m.depends_on, vec!["org_identity", "org_billing"]);
         assert_eq!(
-            m.compiled_sql("analytics").lines().last().unwrap(),
-            r#"select * from "analytics"."org_identity" i join "analytics"."org_billing" b using (id)"#
+            m.sources,
+            vec![SourceRef {
+                source: "platform".into(),
+                table: "public.Requests".into()
+            }]
+        );
+
+        let config = config();
+        let set = set(
+            &config,
+            vec![m, model("org_identity", "select 1"), model("org_billing", "select 1")],
+        )
+        .unwrap();
+        let overview = set.models.iter().find(|m| m.name == "org_overview").unwrap();
+        assert_eq!(
+            set.compile(overview).lines().last().unwrap(),
+            r#"select * from "analytics"."org_identity" i join "analytics"."org_billing" b using (id) join "platform_public"."requests" r using (id)"#
         );
     }
 
     #[test]
+    fn sources_resolve_with_the_planner_naming_rules() {
+        let config = config();
+        let sources = Sources::new(&config, "local");
+        let resolve = |source: &str, table: &str| {
+            sources.resolve(&SourceRef {
+                source: source.into(),
+                table: table.into(),
+            })
+        };
+        let requests = resolve("platform", "public.requests").unwrap();
+        assert_eq!(
+            (
+                requests.pipeline.as_str(),
+                requests.schema.as_str(),
+                requests.name.as_str()
+            ),
+            ("platform_to_local", "platform_public", "requests")
+        );
+        let orgs = resolve("clerk", "organizationMemberships").unwrap();
+        assert_eq!(
+            (orgs.schema.as_str(), orgs.name.as_str()),
+            ("identity", "organization_memberships"),
+            "schema_prefix and application naming apply"
+        );
+
+        let typo = resolve("clerck", "organizations").unwrap_err();
+        assert!(typo
+            .fix
+            .unwrap()
+            .contains("Did you mean source('clerk', 'organizations')"));
+        assert!(resolve("platform", "requests")
+            .unwrap_err()
+            .fix
+            .unwrap()
+            .contains("public.requests"));
+        assert!(resolve("clerk", "public.users").is_err());
+        let elsewhere = resolve("autumn", "customers").unwrap_err();
+        assert!(elsewhere.message.contains("no pipeline syncs autumn into local"));
+
+        let doubled = format!("{CONFIG}  clerk_again: {{ source: clerk, destination: local }}\n");
+        let doubled = HaulConfig::parse(&doubled).unwrap();
+        let ambiguous = Sources::new(&doubled, "local")
+            .resolve(&SourceRef {
+                source: "clerk".into(),
+                table: "users".into(),
+            })
+            .unwrap_err();
+        assert!(ambiguous.message.contains("clerk_to_local, clerk_again"));
+    }
+
+    #[test]
     fn bad_templates_and_names_have_fixes() {
-        let err = parse("x", Path::new("x.sql"), "select {{ source('a') }}").unwrap_err();
-        assert!(err.fix.unwrap().contains("ref"));
+        for sql in [
+            "select {{ source('a') }}",
+            "select {{ source('a', 'b', 'c') }}",
+            "select {{ config(materialized='table') }}",
+            "select {{ ref('a',) }}",
+            "select {{ ref(a) }}",
+        ] {
+            let err = parse("x", Path::new("x.sql"), sql).unwrap_err();
+            assert!(err.fix.unwrap().contains("source("), "{sql}");
+        }
         assert!(parse("Bad-Name", Path::new("b.sql"), "select 1").is_err());
         assert!(parse("empty", Path::new("e.sql"), "-- description: nothing\n").is_err());
+
+        let config = config();
+        let err = set(&config, vec![model("a", "select * from {{ source('nope', 'x') }}")]).unwrap_err();
+        assert!(err.message.starts_with("a.sql: "), "{}", err.message);
     }
 
     #[test]
@@ -359,13 +747,59 @@ mod tests {
             model("b", "select * from {{ ref('a') }}"),
         ]);
         assert!(cycle.unwrap_err().message.contains("cycle"));
-        let unknown = order(vec![model("a", "select * from {{ ref('nope') }}")]);
-        assert!(unknown.unwrap_err().message.contains("nope"));
+        let unknown = order(vec![
+            model("overview", "select * from {{ ref('usage_daly') }}"),
+            model("usage_daily", "select 1"),
+        ]);
+        assert!(unknown
+            .unwrap_err()
+            .fix
+            .unwrap()
+            .contains("Did you mean ref('usage_daily')"));
+    }
+
+    #[test]
+    fn a_sync_rebuilds_what_reads_it_and_everything_downstream() {
+        let config = config();
+        let set = set(
+            &config,
+            vec![
+                model("usage", "select * from {{ source('platform', 'public.requests') }}"),
+                model("identity", "select * from {{ source('clerk', 'organizations') }}"),
+                model(
+                    "overview",
+                    "select * from {{ ref('usage') }} join {{ ref('identity') }} using (id)",
+                ),
+                model("report", "select * from {{ ref('overview') }}"),
+                model("constant", "select 1"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            set.affected_by("clerk_to_local"),
+            vec!["identity", "overview", "report"]
+        );
+        assert_eq!(
+            set.affected_by("platform_to_local"),
+            vec!["usage", "overview", "report"]
+        );
+        assert!(set.affected_by("autumn_elsewhere").is_empty());
     }
 
     struct Recorder {
         calls: Mutex<Vec<String>>,
         fail: &'static str,
+        tables: Vec<(String, String)>,
+    }
+
+    impl Recorder {
+        fn new(fail: &'static str, tables: &[(&str, &str)]) -> Self {
+            Self {
+                calls: Mutex::new(vec![]),
+                fail,
+                tables: tables.iter().map(|(s, t)| (s.to_string(), t.to_string())).collect(),
+            }
+        }
     }
 
     impl ModelTarget for Recorder {
@@ -377,29 +811,60 @@ mod tests {
                 Ok(Some(1))
             }
         }
+
+        fn tables(&self) -> Result<Vec<(String, String)>> {
+            Ok(self.tables.clone())
+        }
     }
 
     #[test]
     fn a_failure_skips_everything_downstream() {
-        let set = ModelSet {
-            schema: "analytics".into(),
-            path: PathBuf::from("models"),
-            models: order(vec![
+        let config = config();
+        let set = set(
+            &config,
+            vec![
                 model("a", "select 1"),
                 model("b", "select * from {{ ref('a') }}"),
                 model("c", "select 2"),
-            ])
-            .unwrap(),
-        };
-        let target = Recorder {
-            calls: Mutex::new(vec![]),
-            fail: "a",
-        };
+            ],
+        )
+        .unwrap();
+        let target = Recorder::new("a", &[]);
         let report = run(&set, &target, &[]).unwrap();
         assert!(!report.ok);
         let statuses: Vec<(&str, &str)> = report.models.iter().map(|m| (m.name.as_str(), m.status)).collect();
         assert_eq!(statuses, vec![("a", "failed"), ("b", "skipped"), ("c", "ok")]);
         assert_eq!(*target.calls.lock().unwrap(), vec!["a", "c"]);
         assert!(run(&set, &target, &["zzz".into()]).is_err());
+    }
+
+    #[test]
+    fn missing_source_tables_fail_before_running_with_a_suggestion() {
+        let config = config();
+        let set = set(
+            &config,
+            vec![
+                model("orgs", "select * from {{ source('clerk', 'organisations') }}"),
+                model("usage", "select * from {{ source('platform', 'public.requests') }}"),
+                model("both", "select * from {{ ref('orgs') }}, {{ ref('usage') }}"),
+            ],
+        )
+        .unwrap();
+        let target = Recorder::new("", &[("identity", "organizations"), ("identity", "users")]);
+        let report = run(&set, &target, &[]).unwrap();
+        let by_name = |n: &str| report.models.iter().find(|m| m.name == n).unwrap();
+
+        let orgs = by_name("orgs");
+        assert_eq!(orgs.status, "failed");
+        let fix = orgs.error.as_ref().unwrap().fix.clone().unwrap();
+        assert!(fix.contains("Did you mean source('clerk', 'organizations')"), "{fix}");
+
+        let usage = by_name("usage").error.as_ref().unwrap();
+        assert!(usage.fix.as_ref().unwrap().contains("haul run platform_to_local"));
+        assert_eq!(by_name("both").status, "skipped");
+        assert!(
+            target.calls.lock().unwrap().is_empty(),
+            "nothing ran against missing tables"
+        );
     }
 }

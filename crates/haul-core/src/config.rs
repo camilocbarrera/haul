@@ -42,9 +42,21 @@ pub struct ModelsConfig {
     /// Schema the models land in.
     #[serde(default = "ModelsConfig::default_schema")]
     pub schema: String,
-    /// Pipelines after which every model runs, when the pipeline succeeds.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub after: Vec<String>,
+    /// When models rebuild on their own.
+    #[serde(default)]
+    pub rebuild: Rebuild,
+}
+
+/// When SQL models rebuild without `haul models run`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rebuild {
+    /// After a pipeline syncs, the models that read its tables through
+    /// `{{ source() }}` rebuild, and every model downstream of them.
+    #[default]
+    AfterSync,
+    /// Only `haul models run` builds models.
+    Manual,
 }
 
 impl ModelsConfig {
@@ -67,6 +79,22 @@ pub enum SourceConfig {
         /// Path to the manifest YAML, relative to haul.yaml.
         manifest: String,
     },
+}
+
+impl SourceConfig {
+    /// How this kind of source names destination tables unless a pipeline
+    /// sets `naming`: database style for databases, application style for APIs.
+    pub fn default_naming(&self) -> NamingStyle {
+        match self {
+            SourceConfig::Postgres { .. } => NamingStyle::Database,
+            SourceConfig::Rest { .. } => NamingStyle::Application,
+        }
+    }
+
+    /// Whether tables live in schemas, so a table is named `schema.table`.
+    pub fn has_namespaces(&self) -> bool {
+        matches!(self, SourceConfig::Postgres { .. })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,6 +123,14 @@ pub struct PipelineConfig {
     /// selects every table with `mode: auto`.
     #[serde(default)]
     pub streams: IndexMap<String, StreamConfig>,
+}
+
+impl PipelineConfig {
+    /// The name destination namespaces are built from: `schema_prefix`, or
+    /// the source name.
+    pub fn connection(&self) -> &str {
+        self.schema_prefix.as_deref().unwrap_or(&self.source)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -255,18 +291,6 @@ impl HaulConfig {
         if let Some(models) = &self.models {
             self.destination(&models.destination)
                 .map_err(|e| HaulError::config(format!("models: {}", e.message)).with_fix(e.fix.unwrap_or_default()))?;
-            for pipeline in &models.after {
-                let p = self.pipeline(pipeline).map_err(|e| {
-                    HaulError::config(format!("models.after: {}", e.message)).with_fix(e.fix.unwrap_or_default())
-                })?;
-                if p.destination != models.destination {
-                    return Err(HaulError::config(format!(
-                        "models.after lists {pipeline}, which writes to {} while models run in {}",
-                        p.destination, models.destination
-                    ))
-                    .with_fix("Models can only read what landed in their own destination; remove the pipeline from `after` or change `models.destination`."));
-                }
-            }
         }
         Ok(())
     }
@@ -439,6 +463,26 @@ pipelines:
     fn yaml_placeholders_skip_comments() {
         let yaml = "# use ${env:NAME} in values\nurl: ${env:DB_URL} # not ${env:COMMENTED}\nauth: { token: \"${secret:KEY}\" }\nlist: [\"${env:DB_URL}\"]\n";
         assert_eq!(yaml_placeholder_names(yaml).unwrap(), vec!["DB_URL", "KEY"]);
+    }
+
+    #[test]
+    fn models_rebuild_after_sync_unless_manual() {
+        let with_models = format!("{SAMPLE}models:\n  destination: local\n");
+        let models = HaulConfig::parse(&with_models).unwrap().models.unwrap();
+        assert_eq!((models.path.as_str(), models.schema.as_str()), ("models", "analytics"));
+        assert_eq!(models.rebuild, Rebuild::AfterSync);
+        let manual = format!("{with_models}  rebuild: manual\n");
+        assert_eq!(
+            HaulConfig::parse(&manual).unwrap().models.unwrap().rebuild,
+            Rebuild::Manual
+        );
+
+        let cfg = HaulConfig::parse(SAMPLE).unwrap();
+        let pipeline = cfg.pipeline("platform_to_local").unwrap();
+        assert_eq!(pipeline.connection(), "platform");
+        assert_eq!(cfg.sources["platform"].default_naming(), NamingStyle::Database);
+        assert!(cfg.sources["platform"].has_namespaces());
+        assert!(!cfg.sources["clerk"].has_namespaces());
     }
 
     #[test]

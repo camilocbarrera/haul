@@ -15,7 +15,6 @@ pub mod types;
 
 use async_trait::async_trait;
 use haul_core::error::{HaulError, Result};
-use haul_core::naming::NamingStyle;
 use haul_core::schema::Catalog;
 use haul_core::source::{BatchStream, CheckReport, ReadRequest, Source};
 
@@ -55,10 +54,6 @@ impl PostgresSource {
 impl Source for PostgresSource {
     fn kind(&self) -> &'static str {
         "postgres"
-    }
-
-    fn default_naming(&self) -> NamingStyle {
-        NamingStyle::Database
     }
 
     async fn check(&self) -> Result<CheckReport> {

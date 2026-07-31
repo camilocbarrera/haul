@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::ReadOptions;
 use crate::error::Result;
-use crate::naming::NamingStyle;
 use crate::schema::{Catalog, TableSchema};
 use crate::state::StreamState;
 use crate::sync::ResolvedSyncMode;
@@ -57,10 +56,6 @@ pub struct CheckReport {
 pub trait Source: Send + Sync {
     /// Short kind name, for example `postgres`.
     fn kind(&self) -> &'static str;
-
-    /// How this kind of source names things by default: database style for
-    /// databases, application style for APIs.
-    fn default_naming(&self) -> NamingStyle;
 
     /// Connects and reports what it found without reading data.
     async fn check(&self) -> Result<CheckReport>;

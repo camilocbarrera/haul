@@ -76,6 +76,10 @@ pub trait ModelTarget: Send + Sync {
     /// Replaces `schema.name` with the result of `sql`, as a table or a view.
     /// Returns the row count for tables.
     fn materialize(&self, schema: &str, name: &str, sql: &str, view: bool) -> Result<Option<u64>>;
+
+    /// Tables and views that exist, as `(schema, name)`, so models can check
+    /// what they read before running.
+    fn tables(&self) -> Result<Vec<(String, String)>>;
 }
 
 #[async_trait]
