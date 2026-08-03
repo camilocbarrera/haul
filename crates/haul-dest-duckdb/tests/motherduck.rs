@@ -1,0 +1,189 @@
+//! The MotherDuck layout against a real account: staging in memory, merge and
+//! state inside MotherDuck, schema evolution and models. Skips unless
+//! `MOTHERDUCK_TOKEN` is set in the environment. Works in a throwaway database
+//! that it drops at the end.
+
+use std::sync::Arc;
+
+use arrow::array::{Int64Array, StringArray};
+use arrow::datatypes::{DataType, Field, Schema};
+use arrow::record_batch::RecordBatch;
+use chrono::Utc;
+use haul_core::batch::stamp_system_columns;
+use haul_core::destination::{Destination, DestinationTable, StateUpdate};
+use haul_core::schema::Column;
+use haul_core::state::{CursorValue, StreamState};
+use haul_core::sync::WriteMode;
+use haul_core::system_columns::SystemColumns;
+use haul_core::types::CanonicalType;
+use haul_core::ErrorCode;
+use haul_dest_duckdb::DuckDbDestination;
+
+fn token() -> Option<String> {
+    std::env::var("MOTHERDUCK_TOKEN").ok().filter(|t| !t.is_empty())
+}
+
+fn table(sys: &SystemColumns) -> DestinationTable {
+    let mut fields = vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("name", DataType::Utf8, true),
+    ];
+    fields.extend(sys.arrow_fields(false));
+    DestinationTable {
+        namespace: "app_public".into(),
+        name: "accounts".into(),
+        columns: vec![
+            Column::inferred("id", CanonicalType::Long, 1),
+            Column::inferred("name", CanonicalType::String, 2),
+        ],
+        primary_key: vec!["id".into()],
+        system: sys.clone(),
+        has_surrogate: false,
+        arrow_schema: Arc::new(Schema::new(fields)),
+    }
+}
+
+/// Runs statements on a separate MotherDuck connection, as someone else would.
+fn admin(token: &str, statements: &[String]) {
+    let conn = duckdb::Connection::open_in_memory().unwrap();
+    let setup = [
+        "LOAD motherduck".to_string(),
+        format!("SET motherduck_token = '{}'", token.replace('\'', "''")),
+        "ATTACH IF NOT EXISTS 'md:'".to_string(),
+    ];
+    for sql in setup.iter().chain(statements) {
+        if let Err(e) = conn.execute_batch(sql) {
+            panic!("admin statement failed: {}", e.to_string().replace(token, "***"));
+        }
+    }
+}
+
+fn batch(sys: &SystemColumns, fields: Vec<Field>, columns: Vec<arrow::array::ArrayRef>) -> RecordBatch {
+    let raw = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+    stamp_system_columns(&raw, sys, Utc::now(), false, false).unwrap()
+}
+
+#[test]
+fn motherduck_round_trip() {
+    let Some(token) = token() else {
+        eprintln!("skipping: MOTHERDUCK_TOKEN is not set");
+        return;
+    };
+    let database = format!("haul_test_{}", std::process::id());
+    let sys = SystemColumns::default();
+    let accounts = table(&sys);
+    let tables = std::slice::from_ref(&accounts);
+
+    // An existing database with tables haul does not own.
+    admin(
+        &token,
+        &[
+            format!("CREATE DATABASE \"{database}\""),
+            format!("CREATE SCHEMA \"{database}\".crm; CREATE TABLE \"{database}\".crm.contacts AS SELECT 42 AS id"),
+        ],
+    );
+    let dest = DuckDbDestination::motherduck(&database, &token).unwrap();
+
+    // First run: 20,000 rows plus state, in one commit.
+    let ids: Vec<i64> = (0..20_000).collect();
+    let names: Vec<String> = ids.iter().map(|i| format!("account {i}")).collect();
+    let mut writer = dest.begin(tables, WriteMode::Merge, "run1").unwrap();
+    writer
+        .write(
+            0,
+            &batch(
+                &sys,
+                vec![
+                    Field::new("id", DataType::Int64, false),
+                    Field::new("name", DataType::Utf8, true),
+                ],
+                vec![Arc::new(Int64Array::from(ids)), Arc::new(StringArray::from(names))],
+            ),
+        )
+        .unwrap();
+    let state = StreamState {
+        cursor: Some(CursorValue::Integer(19_999)),
+        last_run_at: Some(Utc::now()),
+        last_full_refresh_at: Some(Utc::now()),
+        rows_moved_total: 20_000,
+        runs: 1,
+    };
+    let summary = writer
+        .commit(Some(StateUpdate {
+            pipeline: "app_to_md",
+            stream: "public.accounts",
+            state: &state,
+        }))
+        .unwrap();
+    assert_eq!(summary[0].rows_written, 20_000);
+
+    // Second run: a new column and a type that widens, on MotherDuck tables.
+    let mut writer = dest.begin(tables, WriteMode::Merge, "run2").unwrap();
+    writer
+        .write(
+            0,
+            &batch(
+                &sys,
+                vec![
+                    Field::new("id", DataType::Int64, false),
+                    Field::new("name", DataType::Utf8, true),
+                    Field::new("tier", DataType::Int64, true),
+                ],
+                vec![
+                    Arc::new(Int64Array::from(vec![1, 20_000])),
+                    Arc::new(StringArray::from(vec!["renamed", "new"])),
+                    Arc::new(Int64Array::from(vec![2, 3])),
+                ],
+            ),
+        )
+        .unwrap();
+    let summary = writer.commit(None).unwrap().remove(0);
+    assert_eq!(summary.columns_added, vec!["tier"]);
+    assert_eq!(summary.rows_written, 2);
+
+    let loaded = dest.state().unwrap().load("app_to_md").unwrap();
+    assert_eq!(
+        loaded.stream("public.accounts").cursor,
+        Some(CursorValue::Integer(19_999))
+    );
+
+    let rows = dest
+        .model_target()
+        .unwrap()
+        .materialize(
+            "analytics",
+            "tiered",
+            "select count(*) as accounts, count(tier) as tiered from app_public.accounts",
+            false,
+        )
+        .unwrap();
+    assert_eq!(rows, Some(1));
+    let described = dest.describe().unwrap();
+    let accounts = described.iter().find(|t| t.name == "accounts").unwrap();
+    assert_eq!(accounts.rows, 20_001);
+    assert!(described
+        .iter()
+        .all(|t| t.namespace != "_haul" && t.namespace != "haul_stage"));
+    let contacts = described.iter().find(|t| t.namespace == "crm").unwrap();
+    assert_eq!(contacts.rows, 1, "tables haul does not own are left alone");
+    drop(dest);
+
+    // Reopening attaches the same database and finds the state it left.
+    let reopened = DuckDbDestination::motherduck(&database, &token).unwrap();
+    assert_eq!(
+        reopened
+            .state()
+            .unwrap()
+            .load("app_to_md")
+            .unwrap()
+            .stream("public.accounts")
+            .runs,
+        1
+    );
+    drop(reopened);
+
+    let wrong = DuckDbDestination::motherduck(&database, "not-a-token").err().unwrap();
+    assert_eq!(wrong.code, ErrorCode::Auth);
+
+    admin(&token, &[format!("DROP DATABASE IF EXISTS \"{database}\"")]);
+}
