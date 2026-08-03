@@ -1169,6 +1169,7 @@ dependencies = [
  "haul-core",
  "indexmap",
  "serde",
+ "serde_json",
  "tracing",
 ]
 
@@ -1177,7 +1178,9 @@ name = "haul-engine"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "async-trait",
  "chrono",
+ "duckdb",
  "futures",
  "haul-core",
  "haul-dest-duckdb",

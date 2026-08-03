@@ -1,0 +1,127 @@
+//! Pipeline state as a table in the warehouse, `_haul.state`, with one row per
+//! stream. Stream writers upsert the row inside the transaction that applies
+//! the stream's data, so a cursor can never move past rows that did not land.
+//! The laptop and the cloud read the same rows.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use duckdb::{params, Connection};
+use haul_core::destination::StateUpdate;
+use haul_core::error::{HaulError, Result};
+use haul_core::state::{PipelineState, StateBackend, StreamState};
+
+use crate::{quote, Layout};
+
+/// Schema that holds haul's own tables in the warehouse.
+pub const STATE_SCHEMA: &str = "_haul";
+const STATE_TABLE: &str = "state";
+
+pub(crate) struct DuckDbState {
+    conn: Mutex<Connection>,
+    /// Qualified name of the state table.
+    table: String,
+    location: String,
+}
+
+impl DuckDbState {
+    /// Creates the state table in `warehouse` when it does not exist.
+    pub(crate) fn create(conn: Connection, warehouse: &str, location: String) -> Result<Self> {
+        let table = Layout::name(warehouse, STATE_SCHEMA, STATE_TABLE);
+        let schema = format!("{}.{}", quote(warehouse), quote(STATE_SCHEMA));
+        conn.execute_batch(&format!(
+            "CREATE SCHEMA IF NOT EXISTS {schema};
+             CREATE TABLE IF NOT EXISTS {table} (
+                 pipeline VARCHAR NOT NULL,
+                 stream VARCHAR NOT NULL,
+                 cursor VARCHAR,
+                 state VARCHAR NOT NULL,
+                 updated_at TIMESTAMP WITH TIME ZONE NOT NULL
+             );"
+        ))
+        .map_err(|e| state_error("cannot create the state table", e))?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            table,
+            location,
+        })
+    }
+
+    pub(crate) fn table(&self) -> &str {
+        &self.table
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| HaulError::internal("state connection mutex poisoned"))
+    }
+}
+
+/// Replaces a stream's row. Runs on the caller's connection so it joins the
+/// caller's transaction.
+pub(crate) fn upsert(conn: &Connection, table: &str, update: &StateUpdate<'_>) -> Result<()> {
+    let body = serde_json::to_string(update.state)?;
+    let cursor = update.state.cursor.as_ref().map(|c| c.display());
+    conn.execute(
+        &format!("DELETE FROM {table} WHERE pipeline = ? AND stream = ?"),
+        params![update.pipeline, update.stream],
+    )
+    .map_err(|e| state_error("cannot save state", e))?;
+    conn.execute(
+        &format!("INSERT INTO {table} (pipeline, stream, cursor, state, updated_at) VALUES (?, ?, ?, ?, now())"),
+        params![update.pipeline, update.stream, cursor, body],
+    )
+    .map_err(|e| state_error("cannot save state", e))?;
+    Ok(())
+}
+
+impl StateBackend for DuckDbState {
+    fn load(&self, pipeline: &str) -> Result<PipelineState> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(&format!("SELECT stream, state FROM {} WHERE pipeline = ?", self.table))
+            .map_err(|e| state_error("cannot read state", e))?;
+        let rows = stmt
+            .query_map([pipeline], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| state_error("cannot read state", e))?;
+        let mut streams = BTreeMap::new();
+        for row in rows {
+            let (stream, body) = row.map_err(|e| state_error("cannot read state", e))?;
+            let state: StreamState = serde_json::from_str(&body).map_err(|e| {
+                HaulError::state(format!("state for {pipeline} / {stream} is not valid: {e}")).with_fix(format!(
+                    "Reset the stream with `haul state reset {pipeline} --stream {stream} --confirm` to read it again."
+                ))
+            })?;
+            streams.insert(stream, state);
+        }
+        Ok(PipelineState {
+            version: PipelineState::current_version(),
+            streams,
+        })
+    }
+
+    fn reset(&self, pipeline: &str, stream: Option<&str>) -> Result<()> {
+        let conn = self.lock()?;
+        let outcome = match stream {
+            Some(stream) => conn.execute(
+                &format!("DELETE FROM {} WHERE pipeline = ? AND stream = ?", self.table),
+                params![pipeline, stream],
+            ),
+            None => conn.execute(
+                &format!("DELETE FROM {} WHERE pipeline = ?", self.table),
+                params![pipeline],
+            ),
+        };
+        outcome.map_err(|e| state_error("cannot reset state", e))?;
+        Ok(())
+    }
+
+    fn location(&self, _pipeline: &str) -> String {
+        format!("{STATE_SCHEMA}.{STATE_TABLE} in {}", self.location)
+    }
+}
+
+fn state_error(what: &str, e: duckdb::Error) -> HaulError {
+    HaulError::state(format!("{what}: {e}")).with_source(e)
+}
