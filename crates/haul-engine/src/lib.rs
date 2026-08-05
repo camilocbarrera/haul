@@ -8,4 +8,4 @@ pub mod run;
 
 pub use plan::{mapper_for, plan, Plan, StreamPlan, TablePlan};
 pub use registry::{build_destination, build_source};
-pub use run::{run, RunOptions, RunReport, StreamResult, TableResult};
+pub use run::{run, state_backend, RunOptions, RunReport, StreamResult, TableResult};

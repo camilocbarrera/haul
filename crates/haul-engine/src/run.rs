@@ -1,6 +1,8 @@
 //! Executing a plan: read a stream, route each batch to its table, rename to
-//! destination columns, stamp system columns, write, and advance the cursor
-//! only once every table of the stream has committed.
+//! destination columns, stamp system columns, stage, then commit every table of
+//! the stream together with its new cursor. Destinations that keep state commit
+//! the cursor in the same transaction as the data; otherwise it is saved to
+//! files right after.
 
 use std::collections::HashMap;
 
@@ -8,11 +10,11 @@ use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use haul_core::batch::{max_cursor, stamp_system_columns};
 use haul_core::config::PipelineConfig;
-use haul_core::destination::{Destination, DestinationTable, TableWriter};
+use haul_core::destination::{Destination, DestinationTable, StateUpdate};
 use haul_core::error::{HaulError, Result};
 use haul_core::mapping::ColumnMapper;
 use haul_core::source::{ReadRequest, Source};
-use haul_core::state::{CursorValue, StateStore, StreamState};
+use haul_core::state::{CursorValue, StateBackend, StateStore, StreamState};
 use haul_core::sync::{decide_run, RunDecision, WriteMode};
 use serde::Serialize;
 
@@ -92,18 +94,25 @@ impl RunReport {
     }
 }
 
-/// Runs every stream in the plan, sequentially, saving state after each one.
+/// Where a pipeline's state lives: in the destination when it keeps state,
+/// otherwise in `files`.
+pub fn state_backend<'a>(destination: &'a dyn Destination, files: &'a StateStore) -> &'a dyn StateBackend {
+    destination.state().unwrap_or(files)
+}
+
+/// Runs every stream in the plan, sequentially, committing state with each
+/// one. `files` holds state only for destinations that cannot keep it.
 pub async fn run(
     plan: &Plan,
     pipeline: &PipelineConfig,
     source: &dyn Source,
     destination: &dyn Destination,
-    store: &StateStore,
+    files: &StateStore,
     options: &RunOptions,
 ) -> Result<RunReport> {
     let started_at = Utc::now();
     let run_id = short_run_id();
-    let mut state = store.load(&plan.pipeline)?;
+    let mut state = state_backend(destination, files).load(&plan.pipeline)?;
     let mut results = Vec::with_capacity(plan.streams.len());
     let mut ok = true;
 
@@ -153,7 +162,9 @@ pub async fn run(
                 Ok(new_state) => {
                     if !options.is_preview() {
                         state.set_stream(&stream_plan.stream, new_state);
-                        store.save(&plan.pipeline, &state)?;
+                        if destination.state().is_none() {
+                            files.save(&plan.pipeline, &state)?;
+                        }
                     }
                 }
                 Err(error) => {
@@ -184,7 +195,6 @@ pub async fn run(
 struct TableSink {
     plan: TablePlan,
     mapper: ColumnMapper,
-    writer: Box<dyn TableWriter>,
 }
 
 struct StreamRun<'a> {
@@ -203,8 +213,14 @@ impl StreamRun<'_> {
     async fn execute(&self, previous: &StreamState, result: &mut StreamResult) -> Result<StreamState> {
         let mut sinks: Vec<TableSink> = Vec::with_capacity(1 + self.stream.children.len());
         for table_plan in std::iter::once(&self.stream.root).chain(self.stream.children.iter()) {
-            sinks.push(self.open_sink(table_plan)?);
+            sinks.push(TableSink {
+                plan: table_plan.clone(),
+                mapper: mapper_for(&table_plan.table, &table_plan.destination_table, self.plan.naming)?,
+            });
         }
+        let tables: Vec<DestinationTable> = sinks.iter().map(|s| s.plan.destination_table.clone()).collect();
+        let mut writer =
+            tokio::task::block_in_place(|| self.destination.begin(&tables, self.decision.write, self.run_id))?;
         let index: HashMap<String, usize> = sinks
             .iter()
             .enumerate()
@@ -260,33 +276,15 @@ impl StreamRun<'_> {
             let dest: &DestinationTable = &sink.plan.destination_table;
             let stamped = stamp_system_columns(&mapped, &dest.system, self.synced_at, false, dest.has_surrogate)?;
             result.batches += 1;
-            tokio::task::block_in_place(|| sink.writer.write(&stamped))?;
-        }
-
-        for sink in sinks {
-            let source = sink.plan.source.clone();
-            let destination = sink.plan.destination.clone();
-            let summary = tokio::task::block_in_place(|| sink.writer.finish())?;
-            result.rows_written += summary.rows_written;
-            result.rows_soft_deleted += summary.rows_soft_deleted;
-            result.tables.push(TableResult {
-                source,
-                destination,
-                rows_written: summary.rows_written,
-                rows_soft_deleted: summary.rows_soft_deleted,
-                columns_added: summary.columns_added,
-                columns_widened: summary.columns_widened,
-            });
+            tokio::task::block_in_place(|| writer.write(sink_index, &stamped))?;
         }
 
         let cursor_to = match (previous.cursor.clone(), cursor_seen) {
             (Some(prev), Some(seen)) => Some(prev.max(seen)),
             (prev, seen) => seen.or(prev),
         };
-        result.cursor_to = cursor_to.clone();
-
-        Ok(StreamState {
-            cursor: cursor_to,
+        let new_state = StreamState {
+            cursor: cursor_to.clone(),
             last_run_at: Some(self.synced_at),
             last_full_refresh_at: if self.decision.full_read {
                 Some(self.synced_at)
@@ -295,19 +293,31 @@ impl StreamRun<'_> {
             },
             rows_moved_total: previous.rows_moved_total + result.rows_read,
             runs: previous.runs + 1,
-        })
-    }
+        };
 
-    fn open_sink(&self, table_plan: &TablePlan) -> Result<TableSink> {
-        let writer = tokio::task::block_in_place(|| {
-            self.destination
-                .begin(&table_plan.destination_table, self.decision.write, self.run_id)
-        })?;
-        Ok(TableSink {
-            plan: table_plan.clone(),
-            mapper: mapper_for(&table_plan.table, &table_plan.destination_table, self.plan.naming)?,
-            writer,
-        })
+        // Previews never move the cursor. Destinations that keep state commit
+        // it with the data; for the rest the caller saves it to files.
+        let keeps_state = self.destination.state().is_some();
+        let update = (keeps_state && !self.options.is_preview()).then_some(StateUpdate {
+            pipeline: &self.plan.pipeline,
+            stream: &self.stream.stream,
+            state: &new_state,
+        });
+        let summaries = tokio::task::block_in_place(|| writer.commit(update))?;
+        for (sink, summary) in sinks.into_iter().zip(summaries) {
+            result.rows_written += summary.rows_written;
+            result.rows_soft_deleted += summary.rows_soft_deleted;
+            result.tables.push(TableResult {
+                source: sink.plan.source,
+                destination: sink.plan.destination,
+                rows_written: summary.rows_written,
+                rows_soft_deleted: summary.rows_soft_deleted,
+                columns_added: summary.columns_added,
+                columns_widened: summary.columns_widened,
+            });
+        }
+        result.cursor_to = cursor_to;
+        Ok(new_state)
     }
 }
 

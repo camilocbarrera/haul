@@ -3,9 +3,9 @@
 use std::path::Path;
 
 use haul_core::config::{yaml_placeholder_names, HaulConfig, SourceConfig};
+use haul_core::destination::Destination;
 use haul_core::error::{HaulError, Result};
 use haul_core::source::Source;
-use haul_core::state::StateStore;
 use haul_core::sync::ResolvedSyncMode;
 use haul_engine::{build_destination, build_source, RunOptions};
 use serde::Serialize;
@@ -22,8 +22,6 @@ pub fn init(output: &Output, config_path: &Path, force: bool) -> Result<u8> {
     }
     std::fs::write(config_path, EXAMPLE_CONFIG)?;
     let dir = config_dir(config_path);
-    let store = state_store(config_path);
-    std::fs::create_dir_all(store.root())?;
     append_gitignore(dir)?;
     let env_example = dir.join(".env.example");
     let variables = referenced_variables(config_path)?;
@@ -37,7 +35,6 @@ pub fn init(output: &Output, config_path: &Path, force: bool) -> Result<u8> {
         config: String,
         env_example: String,
         variables: Vec<String>,
-        state_dir: String,
         next_actions: Vec<String>,
     }
     let doc = Created {
@@ -45,7 +42,6 @@ pub fn init(output: &Output, config_path: &Path, force: bool) -> Result<u8> {
         config: config_path.display().to_string(),
         env_example: env_example.display().to_string(),
         variables,
-        state_dir: store.root().display().to_string(),
         next_actions: vec![
             "cp .env.example .env and fill in the values".into(),
             "haul doctor".into(),
@@ -53,10 +49,7 @@ pub fn init(output: &Output, config_path: &Path, force: bool) -> Result<u8> {
         ],
     };
     output.emit(&doc, || {
-        let mut text = format!(
-            "created {}\ncreated {}\ncreated {}\n\nnext:",
-            doc.config, doc.env_example, doc.state_dir
-        );
+        let mut text = format!("created {}\ncreated {}\n\nnext:", doc.config, doc.env_example);
         for action in &doc.next_actions {
             text.push_str(&format!("\n  {action}"));
         }
@@ -307,15 +300,19 @@ pub async fn discover(output: &Output, config_path: &Path, source_name: &str, pa
     Ok(0)
 }
 
+/// Discovers the source and plans against the state kept for the pipeline,
+/// which lives in the destination when it can.
 async fn load_plan(
     config: &HaulConfig,
+    config_path: &Path,
     pipeline_name: &str,
-    store: &StateStore,
+    destination: &dyn Destination,
 ) -> Result<(haul_engine::Plan, Box<dyn Source>)> {
     let pipeline = config.pipeline(pipeline_name)?;
     let source = build_source(config, &pipeline.source)?;
     let catalog = source.discover().await?;
-    let state = store.load(pipeline_name)?;
+    let files = state_store(config_path);
+    let state = haul_engine::state_backend(destination, &files).load(pipeline_name)?;
     let naming = config.source(&pipeline.source)?.default_naming();
     let plan = haul_engine::plan(pipeline_name, pipeline, &catalog, &state, naming)?;
     Ok((plan, source))
@@ -323,8 +320,8 @@ async fn load_plan(
 
 pub async fn plan(output: &Output, config_path: &Path, pipeline_name: &str) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
-    let store = state_store(config_path);
-    let (plan, _source) = load_plan(&config, pipeline_name, &store).await?;
+    let destination = build_destination(&config, &config.pipeline(pipeline_name)?.destination)?;
+    let (plan, _source) = load_plan(&config, config_path, pipeline_name, destination.as_ref()).await?;
     emit_plan(output, &plan);
     Ok(0)
 }
@@ -414,12 +411,12 @@ pub async fn run(
     only: Vec<String>,
 ) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
-    let store = state_store(config_path);
     let pipeline = config.pipeline(pipeline_name)?;
-    let (plan, source) = load_plan(&config, pipeline_name, &store).await?;
     let destination = build_destination(&config, &pipeline.destination)?;
+    let (plan, source) = load_plan(&config, config_path, pipeline_name, destination.as_ref()).await?;
     let options = RunOptions { limit, dry_run, only };
-    let report = haul_engine::run(&plan, pipeline, source.as_ref(), destination.as_ref(), &store, &options).await?;
+    let files = state_store(config_path);
+    let report = haul_engine::run(&plan, pipeline, source.as_ref(), destination.as_ref(), &files, &options).await?;
 
     // Models reading this pipeline's tables rebuild once its data landed.
     let models = if report.ok && report.state_saved {
@@ -525,22 +522,23 @@ pub fn emit_run(output: &Output, report: &haul_engine::RunReport, models: Option
 
 pub fn state_get(output: &Output, config_path: &Path, pipeline_name: &str) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
-    config.pipeline(pipeline_name)?;
-    let store = state_store(config_path);
-    let state = store.load(pipeline_name)?;
+    let destination = build_destination(&config, &config.pipeline(pipeline_name)?.destination)?;
+    let files = state_store(config_path);
+    let backend = haul_engine::state_backend(destination.as_ref(), &files);
+    let state = backend.load(pipeline_name)?;
 
     #[derive(Serialize)]
     struct Doc<'a> {
         ok: bool,
         pipeline: &'a str,
-        path: String,
+        location: String,
         state: &'a haul_core::state::PipelineState,
     }
     output.emit(
         &Doc {
             ok: true,
             pipeline: pipeline_name,
-            path: store.path(pipeline_name).display().to_string(),
+            location: backend.location(pipeline_name),
             state: &state,
         },
         || {
@@ -603,8 +601,9 @@ pub fn state_reset(
         output.emit(&doc, || format!("{}\n\nrun: {}", doc.message, doc.confirm_command));
         return Ok(4);
     }
-    let store = state_store(config_path);
-    store.reset(pipeline_name, stream)?;
+    let destination = build_destination(&config, &config.pipeline(pipeline_name)?.destination)?;
+    let files = state_store(config_path);
+    haul_engine::state_backend(destination.as_ref(), &files).reset(pipeline_name, stream)?;
     #[derive(Serialize)]
     struct Done<'a> {
         ok: bool,

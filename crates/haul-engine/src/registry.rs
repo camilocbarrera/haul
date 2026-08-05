@@ -24,12 +24,16 @@ pub fn build_destination(config: &HaulConfig, name: &str) -> Result<Box<dyn Dest
     match config.destination(name)? {
         DestinationConfig::Duckdb { path } => {
             let resolved = resolve_placeholders(path)?;
-            let full = if resolved == ":memory:" || resolved.starts_with("md:") {
+            let full = if resolved == ":memory:" {
                 resolved
             } else {
                 config.resolve_path(&resolved).display().to_string()
             };
             Ok(Box::new(DuckDbDestination::open(&full)?))
         }
+        DestinationConfig::Motherduck { database, token } => Ok(Box::new(DuckDbDestination::motherduck(
+            database,
+            &resolve_placeholders(token)?,
+        )?)),
     }
 }
