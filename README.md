@@ -10,9 +10,10 @@ Working name. Private, nothing published.
 - **Postgres**, any schema: parallel initial loads, cursor incremental.
 - **REST APIs from YAML manifests** (Clerk and Autumn included), tested offline
   with record/replay.
-- **DuckDB** destination whose tables evolve as sources change.
-- **Merge, replace and append**, with soft deletes; state is saved only after
-  every table commits.
+- **DuckDB and MotherDuck** destinations whose tables evolve as sources change;
+  existing databases work as is.
+- **Merge, replace and append**, with soft deletes; each stream's tables and
+  cursor commit in one transaction, and state lives in the warehouse.
 - **SQL models** with `source()` and `ref()`, rebuilt after the syncs they read.
 - **`_haul_*` system columns**, or the `fivetran` preset for migrations.
 

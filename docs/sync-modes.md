@@ -55,6 +55,9 @@ A cursor stream decides per run:
 
 Previews (`--limit`, `--dry-run`) never save state and never soft-delete.
 
+A stream's cursor is committed in the same transaction as its tables, in the
+warehouse's `_haul.state` table, so it never moves past rows that did not land.
+
 ## Child tables
 
 A REST stream can fill several tables in one read (`flatten`). Child tables

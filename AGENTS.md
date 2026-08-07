@@ -20,12 +20,13 @@ crates/
   haul-source-postgres/  Postgres source: catalog discovery, type mapping, block-range partitioned reads, cursor incremental (CDC later)
   haul-source-rest/      declarative REST connectors: manifest schema and compiler, paginators, templates, record shaping,
                          extractor, discovery, HTTP client with retries and rate limits, record/replay cassettes
-  haul-dest-duckdb/      DuckDB destination: Arrow appender staging, schema evolution, merge / replace / append
+  haul-dest-duckdb/      DuckDB and MotherDuck destination: staging (same file or local memory), schema evolution,
+                         merge / replace / append per stream in one transaction, state in _haul.state
   haul-engine/           plan and run a pipeline: match streams and child tables, decide each run, move batches, advance state
   haul-cli/              the `haul` binary: pipeline commands and connector commands
 connectors/              REST manifests (clerk.yaml, autumn.yaml) and their tests/cassettes and tests/snapshots
 examples/croma/models/   the pilot's SQL models: org_identity, org_usage_daily, org_billing, org_overview
-docs/                    manifest reference, sync modes, system columns and naming, CLI contract, manifest requirements
+docs/                    manifest reference, sync modes, destinations, system columns and naming, CLI contract, manifest requirements
 examples/                haul.yaml to copy
 scripts/                 fetch-libduckdb.sh, seed-test-db.sql
 ```
@@ -53,7 +54,11 @@ several GB of RAM and disk; it is for release builds on a machine that has
 them, not for the edit-test loop.
 
 Integration tests that need Postgres read `HAUL_TEST_PG_URL`; they skip when it
-is unset. `scripts/seed-test-db.sql` creates the tables they expect.
+is unset. `scripts/seed-test-db.sql` creates the tables they expect. The
+MotherDuck test reads `MOTHERDUCK_TOKEN` from the environment (never from
+`.env`), skips when it is unset, and drops the throwaway database it creates.
+The writer tests run every case in both staging layouts; `open_attached` gives
+the MotherDuck layout without an account.
 
 ## Conventions
 

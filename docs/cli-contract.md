@@ -61,6 +61,10 @@ Global flags: `--config <path>` (also `HAUL_CONFIG`), `--env-file <path>` (also
 `run --limit N` and `run --dry-run` are previews: cursors are not advanced,
 replace degrades to merge, and the report carries `state_saved: false`.
 
+`plan`, `run` and `state` open the pipeline's destination, because state lives
+there (`_haul.state`, see `docs/destinations.md`). `state get` reports it as
+`location`.
+
 `connector test` writes to `.haul/test/<connector>/` (wiped each run) and to
 `<manifest dir>/tests/snapshots/<connector>.schema.json`.
 

@@ -18,6 +18,10 @@ destinations:
   local:
     type: duckdb
     path: ./haul.duckdb
+  # warehouse:
+  #   type: motherduck
+  #   database: croma                   # used as is if it exists, created if not
+  #   token: ${secret:MOTHERDUCK_TOKEN}
 
 pipelines:
   platform_to_local:

@@ -1,0 +1,79 @@
+# Destinations
+
+Two destination types today, both built on DuckDB. They write the same tables,
+keep state the same way and run the same models; they differ in where the
+warehouse lives and where batches are staged.
+
+```yaml
+# haul.yaml
+destinations:
+  local:
+    type: duckdb
+    path: ./haul.duckdb                  # created if missing
+  warehouse:
+    type: motherduck
+    database: croma                      # used as is if it exists, created if not
+    token: ${secret:MOTHERDUCK_TOKEN}    # the default when omitted
+```
+
+## How a stream is written
+
+1. Each table of the stream (a root and its child tables) is created, or
+   evolved to fit the planned columns.
+2. Batches are appended to a staging table: in the same file for `duckdb`, in
+   local memory for `motherduck`. New columns and wider types evolve the
+   target as they arrive.
+3. `motherduck` uploads each staged table once.
+4. One transaction applies every table under its write mode and writes the
+   stream's new cursor to `_haul.state`. If anything fails, nothing is
+   applied and the cursor does not move.
+
+Tables with no staged rows are skipped, except under `replace`, where an empty
+full read still soft-deletes what the source no longer has.
+
+## State
+
+Sync state lives in the warehouse, in `_haul.state`: one row per pipeline and
+stream with the cursor as text, the full state as JSON, and when it changed. A
+laptop and a cloud runner writing the same warehouse share it. `haul state get`
+shows where it is; `haul state reset` deletes rows.
+
+A pipeline pointed at a new warehouse starts with no state, so its first run is
+an initial load. That is on purpose: a cursor only means something next to the
+data it describes.
+
+## Existing databases
+
+haul writes only to schemas it owns: one per source (`platform_public`,
+`clerk`, ...), `analytics` for models, `haul_stage` for staging and `_haul` for
+state. Other schemas and tables in the database are left alone, so an existing
+DuckDB file or MotherDuck database works as a destination. An existing table
+with a synced table's name is evolved, never dropped.
+
+For MotherDuck, an existing database is attached as is, so a token that can
+write to it but not create databases is enough. A missing database is created.
+
+## MotherDuck
+
+- **Token.** Create a `read_write` token in MotherDuck settings, ideally for a
+  service account that owns only this database, and put it in `.env` as
+  `MOTHERDUCK_TOKEN`. It is handed to the MotherDuck extension on haul's own
+  connection and never printed. A rejected token exits with code 2.
+- **Extension.** DuckDB downloads the MotherDuck extension on first use (about
+  6 s) and caches it under `~/.duckdb/extensions`; later runs load it in under
+  a second.
+- **Versions.** haul links DuckDB 1.5.5, which MotherDuck supports until May
+  2027. Upgrade DuckDB only after MotherDuck lists the new version.
+- **Measured on the Croma pilot.** 63,884 rows landed in 9 s. An incremental run
+  with nothing new takes about 1.6 s per stream, most of it round trips.
+
+## Reading the data
+
+DataGrip and other JDBC tools:
+
+| Destination | Driver | URL |
+|---|---|---|
+| `duckdb` | DuckDB | `jdbc:duckdb:/path/to/haul.duckdb` with `duckdb.read_only=true`; disconnect before `haul run`, the file allows one writer |
+| `motherduck` | DuckDB (JDBC 1.5.x) | `jdbc:duckdb:md:croma` with property `motherduck_token`; no file lock |
+
+For people who only read, create a `read_scaling` token: it cannot write.
