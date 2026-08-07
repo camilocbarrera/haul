@@ -64,7 +64,7 @@ fn referenced_variables(config_path: &Path) -> Result<Vec<String>> {
     let mut names = yaml_placeholder_names(&raw)?;
     let config = HaulConfig::load(config_path)?;
     for source in config.sources.values() {
-        if let SourceConfig::Rest { manifest } = source {
+        if let SourceConfig::Rest { manifest, .. } = source {
             if let Ok(text) = std::fs::read_to_string(config.resolve_path(manifest)) {
                 for name in yaml_placeholder_names(&text).unwrap_or_default() {
                     if !names.contains(&name) {

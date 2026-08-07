@@ -201,6 +201,7 @@ pub async fn test(output: &Output, args: &TestArgs) -> Result<u8> {
         &PipelineState::default(),
         SourceConfig::Rest {
             manifest: args.manifest.display().to_string(),
+            description: None,
         }
         .default_naming(),
     )?;

@@ -101,6 +101,7 @@ fn events_table(name: &str, with_key: bool, sys: &SystemColumns) -> DestinationT
             canonical: CanonicalType::Long,
             nullable: false,
             position: 1,
+            meta: Default::default(),
         },
         Column {
             name: "payload".into(),
@@ -108,6 +109,7 @@ fn events_table(name: &str, with_key: bool, sys: &SystemColumns) -> DestinationT
             canonical: CanonicalType::Json,
             nullable: true,
             position: 2,
+            meta: Default::default(),
         },
     ];
     let has_surrogate = !with_key;

@@ -118,6 +118,21 @@ impl SystemColumns {
         self.names().contains(&name)
     }
 
+    /// What a system column means, for warehouse comments and catalogs.
+    pub fn description(&self, name: &str) -> Option<&'static str> {
+        if name == self.synced {
+            Some("When haul last wrote this row (UTC). Every row of one run shares it.")
+        } else if name == self.deleted {
+            Some("True once the row no longer exists at the source.")
+        } else if name == self.surrogate_id {
+            Some("Hash of the row's values; the key for tables without a primary key.")
+        } else if name == self.index {
+            Some("Order of updates for tables without a primary key.")
+        } else {
+            None
+        }
+    }
+
     /// Arrow fields appended to every batch. The surrogate id is only present
     /// for tables without a primary key.
     pub fn arrow_fields(&self, with_surrogate: bool) -> Vec<Field> {

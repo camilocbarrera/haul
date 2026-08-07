@@ -56,6 +56,7 @@ impl Source for Items {
 
     async fn discover(&self) -> Result<Catalog> {
         Ok(Catalog {
+            description: None,
             tables: vec![Items::table()],
             warnings: vec![],
         })

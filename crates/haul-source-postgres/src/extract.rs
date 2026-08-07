@@ -448,6 +448,7 @@ mod tests {
                 canonical: CanonicalType::String,
                 nullable: false,
                 position: 1,
+                meta: Default::default(),
             },
             Column {
                 name: "n".into(),
@@ -455,6 +456,7 @@ mod tests {
                 canonical: CanonicalType::Int,
                 nullable: true,
                 position: 2,
+                meta: Default::default(),
             },
             Column {
                 name: "tags".into(),
@@ -462,6 +464,7 @@ mod tests {
                 canonical: CanonicalType::Json,
                 nullable: true,
                 position: 3,
+                meta: Default::default(),
             },
         ];
         let select = select_list(&table);

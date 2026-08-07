@@ -8,8 +8,10 @@ use globset::Glob;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HaulError, Result};
+use crate::metadata::ColumnMeta;
 use crate::sync::WriteMode;
 use crate::types::{self, CanonicalType, CursorKind};
+use indexmap::IndexMap;
 
 /// One source column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21,6 +23,9 @@ pub struct Column {
     pub nullable: bool,
     /// 1-based ordinal in the source table.
     pub position: i32,
+    /// What the column means, from the source's docs or haul.yaml.
+    #[serde(default, skip_serializing_if = "ColumnMeta::is_empty")]
+    pub meta: ColumnMeta,
 }
 
 impl Column {
@@ -33,6 +38,7 @@ impl Column {
             canonical,
             nullable: true,
             position,
+            meta: ColumnMeta::default(),
         }
     }
 }
@@ -97,6 +103,9 @@ pub struct TableSchema {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub namespace: String,
     pub name: String,
+    /// What the table holds, from the source's docs or haul.yaml.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default)]
     pub kind: TableKind,
     pub columns: Vec<Column>,
@@ -114,6 +123,10 @@ pub struct TableSchema {
     pub hints: SyncHints,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_of: Option<ChildOf>,
+    /// Docs for columns discovery has not seen yet, such as API fields that
+    /// were empty in every sampled record. They apply when the column lands.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub late_column_docs: IndexMap<String, ColumnMeta>,
 }
 
 impl TableSchema {
@@ -122,6 +135,7 @@ impl TableSchema {
         Self {
             namespace: namespace.to_string(),
             name: name.to_string(),
+            description: None,
             kind: TableKind::Table,
             columns: Vec::new(),
             primary_key: Vec::new(),
@@ -130,6 +144,7 @@ impl TableSchema {
             cursor_candidates: Vec::new(),
             hints: SyncHints::default(),
             child_of: None,
+            late_column_docs: IndexMap::new(),
         }
     }
 
@@ -174,6 +189,10 @@ impl TableSchema {
 /// Everything discovery found in one source.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Catalog {
+    /// What the source is, when it says: a database comment, a connector's
+    /// description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub tables: Vec<TableSchema>,
     /// Problems that did not stop discovery, such as a stream that could not be
     /// sampled.
@@ -235,6 +254,7 @@ mod tests {
             parent_keys: vec!["request_id".into()],
         });
         let catalog = Catalog {
+            description: None,
             tables: vec![
                 TableSchema::new("public", "requests"),
                 TableSchema::new("public", "users"),

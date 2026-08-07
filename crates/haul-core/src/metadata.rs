@@ -1,0 +1,270 @@
+//! What tables and columns mean. Descriptions come from the source's own
+//! documentation (Postgres comments, connector docs imported from OpenAPI
+//! specs) or from haul.yaml. Semantics are a small, closed set that tools and
+//! agents can act on, such as masking personal data in previews or joining on
+//! a column's reference.
+
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+
+use crate::schema::TableSchema;
+
+/// Personal data a column holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pii {
+    Email,
+    Phone,
+    Name,
+    Address,
+    IpAddress,
+    Other,
+}
+
+/// What a number counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    Cents,
+    Milliseconds,
+    Seconds,
+    Bytes,
+    Percent,
+}
+
+/// The shape of a text value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    Email,
+    Uri,
+    Uuid,
+    DateTime,
+    Date,
+    Ipv4,
+    Ipv6,
+    Phone,
+}
+
+impl Format {
+    /// The format an OpenAPI or JSON Schema `format` names, when haul knows it.
+    pub fn from_openapi(format: &str) -> Option<Format> {
+        Some(match format {
+            "email" | "idn-email" => Format::Email,
+            "uri" | "url" | "iri" => Format::Uri,
+            "uuid" => Format::Uuid,
+            "date-time" => Format::DateTime,
+            "date" => Format::Date,
+            "ipv4" => Format::Ipv4,
+            "ipv6" => Format::Ipv6,
+            "phone" => Format::Phone,
+            _ => return None,
+        })
+    }
+}
+
+/// What one column means.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pii: Option<Pii>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<Unit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<Format>,
+    /// Every value the column can take, when the source declares them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
+    /// The column this one points to: `schema.table.column` in source names
+    /// for databases, `table.column` for APIs. Destination names once planned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<String>,
+}
+
+/// Enum values longer than this stay out of warehouse comments.
+const MAX_VALUES_IN_COMMENT: usize = 8;
+
+impl ColumnMeta {
+    pub fn is_empty(&self) -> bool {
+        self == &ColumnMeta::default()
+    }
+
+    /// `self` with every field `over` sets taking its place.
+    pub fn overlay(mut self, over: &ColumnMeta) -> ColumnMeta {
+        if over.description.is_some() {
+            self.description = over.description.clone();
+        }
+        if over.pii.is_some() {
+            self.pii = over.pii;
+        }
+        if over.unit.is_some() {
+            self.unit = over.unit;
+        }
+        if over.format.is_some() {
+            self.format = over.format;
+        }
+        if !over.values.is_empty() {
+            self.values = over.values.clone();
+        }
+        if over.references.is_some() {
+            self.references = over.references.clone();
+        }
+        self
+    }
+
+    /// Personal data the column holds: set explicitly, or implied by an email,
+    /// phone or IP address format.
+    pub fn effective_pii(&self) -> Option<Pii> {
+        self.pii.or(match self.format {
+            Some(Format::Email) => Some(Pii::Email),
+            Some(Format::Phone) => Some(Pii::Phone),
+            Some(Format::Ipv4 | Format::Ipv6) => Some(Pii::IpAddress),
+            _ => None,
+        })
+    }
+
+    /// Text for a warehouse comment: the description, then the semantics a
+    /// person reading the column in a SQL tool should not miss.
+    pub fn comment(&self) -> Option<String> {
+        let mut notes = Vec::new();
+        if let Some(pii) = self.effective_pii() {
+            notes.push(format!("pii: {}", label(pii)));
+        }
+        if let Some(unit) = self.unit {
+            notes.push(format!("unit: {}", label(unit)));
+        }
+        if let Some(references) = &self.references {
+            notes.push(format!("references {references}"));
+        }
+        if !self.values.is_empty() && self.values.len() <= MAX_VALUES_IN_COMMENT {
+            notes.push(format!("one of {}", self.values.join(", ")));
+        }
+        let description = self.description.as_deref().map(str::trim).filter(|d| !d.is_empty());
+        match (description, notes.is_empty()) {
+            (None, true) => None,
+            (Some(d), true) => Some(d.to_string()),
+            (None, false) => Some(format!("[{}]", notes.join("; "))),
+            (Some(d), false) => Some(format!("{d} [{}]", notes.join("; "))),
+        }
+    }
+}
+
+/// The snake_case name serde gives a unit-only enum variant.
+fn label<T: Serialize>(value: T) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// Documentation for one table: what it holds and what its columns mean.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableDocs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub columns: IndexMap<String, ColumnMeta>,
+}
+
+impl TableDocs {
+    pub fn is_empty(&self) -> bool {
+        self.description.is_none() && self.columns.is_empty()
+    }
+
+    /// Lays these docs over a discovered table: a description replaces the
+    /// table's, column docs overlay the columns they name. Docs for columns
+    /// the table does not have yet are kept for when they land.
+    pub fn apply(&self, table: &mut TableSchema) {
+        if self.description.is_some() {
+            table.description = self.description.clone();
+        }
+        for (name, meta) in &self.columns {
+            match table.columns.iter_mut().find(|c| &c.name == name) {
+                Some(column) => column.meta = std::mem::take(&mut column.meta).overlay(meta),
+                None => {
+                    let late = table.late_column_docs.shift_remove(name).unwrap_or_default();
+                    table.late_column_docs.insert(name.clone(), late.overlay(meta));
+                }
+            }
+        }
+    }
+
+    /// `self` with `over` laid on top, field by field.
+    pub fn overlay(mut self, over: &TableDocs) -> TableDocs {
+        if over.description.is_some() {
+            self.description = over.description.clone();
+        }
+        for (name, meta) in &over.columns {
+            let merged = self.columns.shift_remove(name).unwrap_or_default().overlay(meta);
+            self.columns.insert(name.clone(), merged);
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::Column;
+    use crate::types::CanonicalType;
+
+    #[test]
+    fn overlay_keeps_what_the_top_layer_leaves_unset() {
+        let discovered = ColumnMeta {
+            description: Some("From the API docs.".into()),
+            format: Some(Format::Email),
+            ..Default::default()
+        };
+        let config = ColumnMeta {
+            unit: Some(Unit::Cents),
+            ..Default::default()
+        };
+        let merged = discovered.overlay(&config);
+        assert_eq!(merged.description.as_deref(), Some("From the API docs."));
+        assert_eq!(merged.unit, Some(Unit::Cents));
+        assert_eq!(merged.effective_pii(), Some(Pii::Email));
+    }
+
+    #[test]
+    fn comments_carry_semantics_people_should_not_miss() {
+        let meta = ColumnMeta {
+            description: Some("Primary email address.".into()),
+            format: Some(Format::Email),
+            ..Default::default()
+        };
+        assert_eq!(meta.comment().unwrap(), "Primary email address. [pii: email]");
+        let status = ColumnMeta {
+            values: vec!["active".into(), "past_due".into()],
+            references: Some("clerk.organizations.id".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            status.comment().unwrap(),
+            "[references clerk.organizations.id; one of active, past_due]"
+        );
+        assert_eq!(ColumnMeta::default().comment(), None);
+    }
+
+    #[test]
+    fn table_docs_apply_to_matching_columns_and_parse_from_yaml() {
+        let docs: TableDocs = serde_yaml::from_str(
+            "description: One row per user.\ncolumns:\n  email: { description: Primary email, format: email }\n  missing: { pii: name }\n",
+        )
+        .unwrap();
+        let mut table = TableSchema::new("", "users");
+        table.columns = vec![
+            Column::inferred("id", CanonicalType::String, 1),
+            Column::inferred("email", CanonicalType::String, 2),
+        ];
+        docs.apply(&mut table);
+        assert_eq!(table.description.as_deref(), Some("One row per user."));
+        assert!(table.columns[0].meta.is_empty());
+        assert_eq!(table.columns[1].meta.format, Some(Format::Email));
+        assert_eq!(table.late_column_docs["missing"].pii, Some(Pii::Name));
+        assert!(serde_yaml::from_str::<TableDocs>("columns: { a: { colour: red } }").is_err());
+    }
+}

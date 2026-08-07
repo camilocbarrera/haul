@@ -12,8 +12,8 @@ use haul_source_rest::{RestOptions, RestSource};
 
 pub fn build_source(config: &HaulConfig, name: &str) -> Result<Box<dyn Source>> {
     match config.source(name)? {
-        SourceConfig::Postgres { url } => Ok(Box::new(PostgresSource::new(&resolve_placeholders(url)?)?)),
-        SourceConfig::Rest { manifest } => Ok(Box::new(RestSource::open(
+        SourceConfig::Postgres { url, .. } => Ok(Box::new(PostgresSource::new(&resolve_placeholders(url)?)?)),
+        SourceConfig::Rest { manifest, .. } => Ok(Box::new(RestSource::open(
             &config.resolve_path(manifest),
             RestOptions::default(),
         )?)),

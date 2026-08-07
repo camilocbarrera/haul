@@ -109,10 +109,12 @@ pub(crate) async fn discover(client: &Client) -> Result<Catalog> {
             canonical: mapped.canonical,
             nullable: !not_null,
             position: position as i32,
+            meta: Default::default(),
         });
     }
 
     Ok(Catalog {
+        description: None,
         tables: tables.into_values().collect(),
         warnings: vec![],
     })

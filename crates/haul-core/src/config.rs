@@ -10,6 +10,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HaulError, Result};
+use crate::metadata::{ColumnMeta, TableDocs};
 use crate::naming::NamingStyle;
 use crate::sync::{Overrides, SyncMode, WriteMode};
 use crate::system_columns::Preset;
@@ -73,11 +74,17 @@ impl ModelsConfig {
 pub enum SourceConfig {
     Postgres {
         url: String,
+        /// What this source is. Wins over the database's own comment.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
     },
     /// A declarative REST connector.
     Rest {
         /// Path to the manifest YAML, relative to haul.yaml.
         manifest: String,
+        /// What this source is. Wins over the manifest's description.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
     },
 }
 
@@ -94,6 +101,15 @@ impl SourceConfig {
     /// Whether tables live in schemas, so a table is named `schema.table`.
     pub fn has_namespaces(&self) -> bool {
         matches!(self, SourceConfig::Postgres { .. })
+    }
+
+    /// The description set in haul.yaml, if any.
+    pub fn description(&self) -> Option<&str> {
+        match self {
+            SourceConfig::Postgres { description, .. } | SourceConfig::Rest { description, .. } => {
+                description.as_deref()
+            }
+        }
     }
 }
 
@@ -193,11 +209,25 @@ pub struct StreamConfig {
     /// at the source are soft-deleted. Only meaningful for cursor streams.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_refresh_every: Option<String>,
+    /// What the tables this pattern selects hold. Wins over the source's docs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// What columns mean, by source column name. Wins over the source's docs.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub columns: IndexMap<String, ColumnMeta>,
 }
 
 impl StreamConfig {
     const fn default_enabled() -> bool {
         true
+    }
+
+    /// The documentation this stream entry lays over discovered tables.
+    pub fn docs(&self) -> TableDocs {
+        TableDocs {
+            description: self.description.clone(),
+            columns: self.columns.clone(),
+        }
     }
 
     /// The overrides this stream applies on top of its resolved mode.
@@ -224,6 +254,8 @@ impl Default for StreamConfig {
             enabled: Self::default_enabled(),
             primary_key: None,
             full_refresh_every: None,
+            description: None,
+            columns: IndexMap::new(),
         }
     }
 }
@@ -433,13 +465,15 @@ pipelines:
         assert_eq!(
             cfg.sources["platform"],
             SourceConfig::Postgres {
-                url: "${env:HAUL_TEST_URL}".into()
+                url: "${env:HAUL_TEST_URL}".into(),
+                description: None,
             }
         );
         assert_eq!(
             cfg.sources["clerk"],
             SourceConfig::Rest {
-                manifest: "connectors/clerk.yaml".into()
+                manifest: "connectors/clerk.yaml".into(),
+                description: None,
             }
         );
         let p = cfg.pipeline("platform_to_local").unwrap();

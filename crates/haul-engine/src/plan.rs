@@ -335,6 +335,7 @@ mod tests {
 
     fn catalog(tables: Vec<TableSchema>) -> Catalog {
         Catalog {
+            description: None,
             tables,
             warnings: vec![],
         }

@@ -348,6 +348,7 @@ mod tests {
             canonical: CanonicalType::String,
             nullable: false,
             position: 1,
+            meta: Default::default(),
         });
         t.primary_key = pk.iter().map(|s| s.to_string()).collect();
         t.cursor_candidates = candidates
