@@ -41,4 +41,17 @@ SELECT 'org_' || (g % 7), 'ak_' || (g % 3), '/v1/endpoint_' || (g % 5), CASE WHE
 FROM generate_series(1, 250000) g;
 INSERT INTO terms_acceptances (organization_clerk_id, accepted_by_clerk_id, terms_version) SELECT 'org_' || g, 'user_' || g, 'v1' FROM generate_series(1, 20) g;
 INSERT INTO no_key_log (message, n) SELECT 'm' || g, g FROM generate_series(1, 100) g;
+-- What the database says about itself: comments, an enum and a foreign key,
+-- which discovery turns into table and column metadata.
+CREATE TABLE organizations (
+  clerk_id text PRIMARY KEY,
+  name text NOT NULL
+);
+INSERT INTO organizations (clerk_id, name) SELECT 'org_' || g, 'Org ' || g FROM generate_series(0, 20) g;
+ALTER TABLE terms_acceptances
+  ADD CONSTRAINT terms_acceptances_organization_fk FOREIGN KEY (organization_clerk_id) REFERENCES organizations (clerk_id);
+COMMENT ON DATABASE haul_test IS 'Fixture database for haul integration tests.';
+COMMENT ON TABLE requests IS 'One row per API call.';
+COMMENT ON COLUMN requests.duration_ms IS 'Time to answer, in milliseconds.';
+ANALYZE organizations;
 ANALYZE;

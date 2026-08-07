@@ -1,9 +1,13 @@
-//! Catalog discovery from `pg_catalog`. Three queries: columns, primary keys,
-//! leading index columns. Nothing about a specific database is assumed.
+//! Catalog discovery from `pg_catalog`: columns with their comments and enum
+//! values, primary keys, leading index columns, single-column foreign keys and
+//! the database's own comment. Nothing about a specific database is assumed;
+//! whatever the database documents about itself becomes table and column
+//! metadata.
 
 use std::collections::{BTreeMap, HashSet};
 
 use haul_core::error::{HaulError, Result};
+use haul_core::metadata::ColumnMeta;
 use haul_core::schema::{Catalog, Column, CursorCandidate, TableKind, TableSchema};
 use tokio_postgres::Client;
 
@@ -13,7 +17,12 @@ const COLUMNS_SQL: &str = r#"
 SELECT n.nspname, c.relname, c.relkind::text, c.reltuples::bigint,
        pg_relation_size(c.oid) AS main_bytes,
        a.attnum, a.attname, format_type(a.atttypid, a.atttypmod) AS type_name, a.attnotnull,
-       t.typtype::text, t.typcategory::text, bt.typname AS base_type
+       t.typtype::text, t.typcategory::text, bt.typname AS base_type,
+       obj_description(c.oid, 'pg_class') AS table_comment,
+       col_description(c.oid, a.attnum) AS column_comment,
+       CASE WHEN t.typtype = 'e' THEN
+           ARRAY(SELECT e.enumlabel::text FROM pg_enum e WHERE e.enumtypid = t.oid ORDER BY e.enumsortorder)
+       END AS enum_values
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
@@ -45,6 +54,21 @@ JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = i.indkey[0]
 WHERE i.indkey[0] > 0
 "#;
 
+const FOREIGN_KEYS_SQL: &str = r#"
+SELECT n.nspname, c.relname, a.attname, fn.nspname, fc.relname, fa.attname
+FROM pg_constraint k
+JOIN pg_class c ON c.oid = k.conrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_class fc ON fc.oid = k.confrelid
+JOIN pg_namespace fn ON fn.oid = fc.relnamespace
+JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = k.conkey[1]
+JOIN pg_attribute fa ON fa.attrelid = k.confrelid AND fa.attnum = k.confkey[1]
+WHERE k.contype = 'f' AND cardinality(k.conkey) = 1
+"#;
+
+const DATABASE_COMMENT_SQL: &str =
+    "SELECT shobj_description(d.oid, 'pg_database') FROM pg_database d WHERE d.datname = current_database()";
+
 pub(crate) async fn discover(client: &Client) -> Result<Catalog> {
     let column_rows = client.query(COLUMNS_SQL, &[]).await.map_err(discovery_error)?;
     let pk_rows = client.query(PRIMARY_KEYS_SQL, &[]).await.map_err(discovery_error)?;
@@ -52,6 +76,26 @@ pub(crate) async fn discover(client: &Client) -> Result<Catalog> {
         .query(LEADING_INDEX_COLUMNS_SQL, &[])
         .await
         .map_err(discovery_error)?;
+    let fk_rows = client.query(FOREIGN_KEYS_SQL, &[]).await.map_err(discovery_error)?;
+    let description: Option<String> = client
+        .query_opt(DATABASE_COMMENT_SQL, &[])
+        .await
+        .map_err(discovery_error)?
+        .and_then(|row| row.get(0));
+
+    // `schema.table.column` a column points to, keyed by the column.
+    let mut references: BTreeMap<(String, String, String), String> = BTreeMap::new();
+    for row in &fk_rows {
+        references.insert(
+            (row.get(0), row.get(1), row.get(2)),
+            format!(
+                "{}.{}.{}",
+                row.get::<_, String>(3),
+                row.get::<_, String>(4),
+                row.get::<_, String>(5)
+            ),
+        );
+    }
 
     let mut primary_keys: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for row in &pk_rows {
@@ -78,6 +122,9 @@ pub(crate) async fn discover(client: &Client) -> Result<Catalog> {
         let typtype: String = row.get(9);
         let typcategory: String = row.get(10);
         let base_type: Option<String> = row.get(11);
+        let table_comment: Option<String> = row.get(12);
+        let column_comment: Option<String> = row.get(13);
+        let enum_values: Option<Vec<String>> = row.get(14);
 
         let key = (namespace.clone(), name.clone());
         let table = tables.entry(key.clone()).or_insert_with(|| {
@@ -90,6 +137,7 @@ pub(crate) async fn discover(client: &Client) -> Result<Catalog> {
             t.primary_key = primary_keys.get(&key).cloned().unwrap_or_default();
             t.estimated_rows = (reltuples >= 0).then_some(reltuples);
             t.estimated_bytes = Some(main_bytes);
+            t.description = table_comment.clone();
             t
         });
 
@@ -103,18 +151,26 @@ pub(crate) async fn discover(client: &Client) -> Result<Catalog> {
                 indexed: leads_index || leads_pk,
             });
         }
+        let reference = references
+            .get(&(namespace.clone(), name.clone(), column_name.clone()))
+            .cloned();
         table.columns.push(Column {
             name: column_name,
             source_type: type_name,
             canonical: mapped.canonical,
             nullable: !not_null,
             position: position as i32,
-            meta: Default::default(),
+            meta: ColumnMeta {
+                references: reference,
+                description: column_comment,
+                values: enum_values.unwrap_or_default(),
+                ..Default::default()
+            },
         });
     }
 
     Ok(Catalog {
-        description: None,
+        description,
         tables: tables.into_values().collect(),
         warnings: vec![],
     })

@@ -54,6 +54,28 @@ async fn discover_finds_tables_keys_and_cursors() {
     );
     assert_eq!(by_name("created_at"), CanonicalType::LocalDateTime);
 
+    // What the database documents about itself.
+    assert_eq!(
+        catalog.description.as_deref(),
+        Some("Fixture database for haul integration tests.")
+    );
+    assert_eq!(requests.description.as_deref(), Some("One row per API call."));
+    assert_eq!(
+        requests.column("duration_ms").unwrap().meta.description.as_deref(),
+        Some("Time to answer, in milliseconds.")
+    );
+    assert_eq!(requests.column("kind").unwrap().meta.values, vec!["live", "dataset"]);
+    let terms = catalog.find("public", "terms_acceptances").expect("terms_acceptances");
+    assert_eq!(
+        terms
+            .column("organization_clerk_id")
+            .unwrap()
+            .meta
+            .references
+            .as_deref(),
+        Some("public.organizations.clerk_id")
+    );
+
     let no_key = catalog.find("public", "no_key_log").expect("no_key_log");
     assert!(no_key.primary_key.is_empty());
     assert_eq!(no_key.column("seen_at").unwrap().canonical, CanonicalType::Instant);
