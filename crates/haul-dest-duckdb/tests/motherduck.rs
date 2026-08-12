@@ -32,6 +32,10 @@ fn table(sys: &SystemColumns) -> DestinationTable {
     DestinationTable {
         namespace: "app_public".into(),
         name: "accounts".into(),
+        source_table: "public.accounts".into(),
+        description: None,
+        source_columns: vec!["id".into(), "name".into()],
+        late_column_meta: Default::default(),
         columns: vec![
             Column::inferred("id", CanonicalType::Long, 1),
             Column::inferred("name", CanonicalType::String, 2),

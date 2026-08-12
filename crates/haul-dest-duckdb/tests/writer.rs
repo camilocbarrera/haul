@@ -121,7 +121,11 @@ fn events_table(name: &str, with_key: bool, sys: &SystemColumns) -> DestinationT
     DestinationTable {
         namespace: "platform_public".into(),
         name: name.into(),
+        source_table: format!("public.{name}"),
+        description: None,
         columns,
+        source_columns: vec!["id".into(), "payload".into()],
+        late_column_meta: Default::default(),
         primary_key: if with_key { vec!["id".into()] } else { vec![] },
         system: sys.clone(),
         has_surrogate,

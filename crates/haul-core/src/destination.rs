@@ -8,6 +8,7 @@
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
@@ -24,8 +25,17 @@ use crate::system_columns::SystemColumns;
 pub struct DestinationTable {
     pub namespace: String,
     pub name: String,
-    /// Source columns with destination names.
+    /// Qualified source name of the table this one is written from.
+    pub source_table: String,
+    /// What the table holds.
+    pub description: Option<String>,
+    /// Source columns with destination names; metadata references use
+    /// destination names too.
     pub columns: Vec<Column>,
+    /// Source name of each column in `columns`, in the same order.
+    pub source_columns: Vec<String>,
+    /// Metadata for columns that may land later, by destination name.
+    pub late_column_meta: IndexMap<String, crate::metadata::ColumnMeta>,
     /// Destination-named primary key. Empty when the source has none.
     pub primary_key: Vec<String>,
     pub system: SystemColumns,

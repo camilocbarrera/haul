@@ -313,8 +313,17 @@ async fn load_plan(
     let catalog = source.discover().await?;
     let files = state_store(config_path);
     let state = haul_engine::state_backend(destination, &files).load(pipeline_name)?;
-    let naming = config.source(&pipeline.source)?.default_naming();
-    let plan = haul_engine::plan(pipeline_name, pipeline, &catalog, &state, naming)?;
+    let source_config = config.source(&pipeline.source)?;
+    let mut plan = haul_engine::plan(
+        pipeline_name,
+        pipeline,
+        &catalog,
+        &state,
+        source_config.default_naming(),
+    )?;
+    if let Some(description) = source_config.description() {
+        plan.source_description = Some(description.to_string());
+    }
     Ok((plan, source))
 }
 

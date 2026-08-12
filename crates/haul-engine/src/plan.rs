@@ -11,7 +11,7 @@ use haul_core::config::{PipelineConfig, StreamConfig};
 use haul_core::destination::DestinationTable;
 use haul_core::error::{HaulError, Result};
 use haul_core::mapping::ColumnMapper;
-use haul_core::naming::{destination_table_name, NamingStyle};
+use haul_core::naming::{destination_table_name, normalize, NamingStyle};
 use haul_core::schema::{Catalog, Column, TableKind, TableSchema};
 use haul_core::state::{CursorValue, PipelineState};
 use haul_core::sync::{self, Resolution, ResolvedSyncMode, WriteMode};
@@ -25,6 +25,11 @@ use serde::Serialize;
 pub struct TablePlan {
     pub source: String,
     pub destination: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Columns with a description or semantics.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub documented_columns: usize,
     pub columns: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub primary_key: Vec<String>,
@@ -38,6 +43,11 @@ pub struct TablePlan {
 pub struct StreamPlan {
     /// Qualified source name of the root table; also the state key.
     pub stream: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Columns with a description or semantics.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub documented_columns: usize,
     /// Config pattern that selected this table, or `*` when the pipeline lists
     /// no streams.
     pub matched_by: String,
@@ -68,6 +78,9 @@ pub struct StreamPlan {
 pub struct Plan {
     pub pipeline: String,
     pub source: String,
+    /// What the source is: haul.yaml's description, else the source's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_description: Option<String>,
     pub destination: String,
     pub naming: NamingStyle,
     pub system_columns: SystemColumns,
@@ -134,6 +147,7 @@ pub fn plan(
     Ok(Plan {
         pipeline: pipeline_name.to_string(),
         source: pipeline.source.clone(),
+        source_description: catalog.description.clone(),
         destination: pipeline.destination.clone(),
         naming,
         system_columns: system,
@@ -160,6 +174,7 @@ fn plan_stream(
     state: &PipelineState,
 ) -> Result<StreamPlan> {
     let mut table = table.clone();
+    stream_config.docs().apply(&mut table);
     if let Some(key) = &stream_config.primary_key {
         for column in key {
             if table.column(column).is_none() {
@@ -179,8 +194,13 @@ fn plan_stream(
 
     let mut children = Vec::new();
     for child in catalog.children_of(&table.qualified_name()) {
-        if child_enabled(child, patterns)? {
-            children.push(table_plan(ctx, child)?);
+        let config = child_config(child, patterns)?;
+        if config.is_none_or(|c| c.enabled) {
+            let mut child = child.clone();
+            if let Some(config) = config {
+                config.docs().apply(&mut child);
+            }
+            children.push(table_plan(ctx, &child)?);
         }
     }
 
@@ -203,6 +223,8 @@ fn plan_stream(
     let root = table_plan(ctx, &table)?;
     Ok(StreamPlan {
         stream: table.qualified_name(),
+        description: root.description.clone(),
+        documented_columns: root.documented_columns,
         matched_by: pattern.to_string(),
         destination: root.destination.clone(),
         sync: resolution.sync.clone(),
@@ -220,16 +242,36 @@ fn plan_stream(
     })
 }
 
-/// A child follows its root unless the first pattern that names it turns it
-/// off.
-fn child_enabled(child: &TableSchema, patterns: &IndexMap<String, StreamConfig>) -> Result<bool> {
+/// The first stream entry that names a child table. A child follows its root
+/// unless that entry turns it off, and takes that entry's docs.
+fn child_config<'a>(
+    child: &TableSchema,
+    patterns: &'a IndexMap<String, StreamConfig>,
+) -> Result<Option<&'a StreamConfig>> {
     let name = child.qualified_name();
     for (pattern, config) in patterns {
         if Catalog::pattern_matches(pattern, &name)? {
-            return Ok(config.enabled);
+            return Ok(Some(config));
         }
     }
-    Ok(true)
+    Ok(None)
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// A source-named reference (`schema.table.column` for databases,
+/// `table.column` otherwise) in destination names, so it can be joined on.
+fn destination_reference(reference: &str, namespaced: bool, ctx: &PlanContext<'_>) -> String {
+    let parts: Vec<&str> = reference.splitn(3, '.').collect();
+    let (namespace, table, column) = match (namespaced, parts.as_slice()) {
+        (true, [ns, table, column]) => (Some(*ns), *table, *column),
+        (false, [table, column]) => (None, *table, *column),
+        _ => return reference.to_string(),
+    };
+    let (dest_namespace, dest_table) = destination_table_name(ctx.connection, namespace, table, ctx.naming);
+    format!("{dest_namespace}.{dest_table}.{}", normalize(column, ctx.naming))
 }
 
 fn table_plan(ctx: &PlanContext<'_>, table: &TableSchema) -> Result<TablePlan> {
@@ -237,6 +279,8 @@ fn table_plan(ctx: &PlanContext<'_>, table: &TableSchema) -> Result<TablePlan> {
     Ok(TablePlan {
         source: table.qualified_name(),
         destination: destination_table.qualified_name(),
+        description: destination_table.description.clone(),
+        documented_columns: destination_table.columns.iter().filter(|c| !c.meta.is_empty()).count(),
         columns: table.columns.len(),
         primary_key: destination_table.primary_key.clone(),
         table: table.clone(),
@@ -261,12 +305,19 @@ fn destination_table(table: &TableSchema, ctx: &PlanContext<'_>) -> Result<Desti
     let qualified = format!("{namespace}.{name}");
 
     let mut mapper = ColumnMapper::new(&qualified, ctx.naming, ctx.system.clone());
+    let namespaced = !table.namespace.is_empty();
     let columns: Vec<Column> = table
         .columns
         .iter()
         .map(|c| {
+            let mut meta = c.meta.clone();
+            meta.references = meta
+                .references
+                .as_deref()
+                .map(|r| destination_reference(r, namespaced, ctx));
             Ok(Column {
                 name: mapper.destination_name(&c.name)?,
+                meta,
                 ..c.clone()
             })
         })
@@ -287,7 +338,15 @@ fn destination_table(table: &TableSchema, ctx: &PlanContext<'_>) -> Result<Desti
     Ok(DestinationTable {
         namespace,
         name,
+        source_table: table.qualified_name(),
+        description: table.description.clone(),
         columns,
+        source_columns: table.columns.iter().map(|c| c.name.clone()).collect(),
+        late_column_meta: table
+            .late_column_docs
+            .iter()
+            .map(|(name, meta)| (normalize(name, ctx.naming), meta.clone()))
+            .collect(),
         primary_key,
         system: ctx.system.clone(),
         has_surrogate,
@@ -472,5 +531,44 @@ mod tests {
             .columns
             .iter()
             .any(|c| c.name == "first_name"));
+    }
+
+    #[test]
+    fn docs_from_config_win_and_references_use_destination_names() {
+        let mut requests = table("public", "requests", &["_id"]);
+        requests.description = Some("From the database comment.".into());
+        requests.columns[0].meta = haul_core::metadata::ColumnMeta {
+            description: Some("Row id.".into()),
+            references: Some("public.api_keys.Id".into()),
+            ..Default::default()
+        };
+        let c = catalog(vec![requests]);
+        let p = pipeline(vec![(
+            "public.requests",
+            StreamConfig {
+                description: Some("One row per API call.".into()),
+                columns: [(
+                    "createdAt".to_string(),
+                    haul_core::metadata::ColumnMeta {
+                        description: Some("When the call arrived.".into()),
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+        )]);
+        let mut plan = plan("p", &p, &c, &PipelineState::default(), NamingStyle::Database).unwrap();
+        plan.source_description = Some("The app database.".into());
+        let table = &plan.streams[0].root.destination_table;
+        assert_eq!(table.description.as_deref(), Some("One row per API call."));
+        assert_eq!(table.source_table, "public.requests");
+        assert_eq!(table.source_columns, vec!["_id", "createdAt"]);
+        let id = &table.columns[0];
+        assert_eq!(id.meta.description.as_deref(), Some("Row id."));
+        assert_eq!(id.meta.references.as_deref(), Some("platform_public.api_keys.id"));
+        let created = table.columns.iter().find(|c| c.name == "createdat").unwrap();
+        assert_eq!(created.meta.description.as_deref(), Some("When the call arrived."));
     }
 }
