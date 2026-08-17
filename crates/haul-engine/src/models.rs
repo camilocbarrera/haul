@@ -8,11 +8,13 @@
 //!   sync rebuilds it.
 //! - `{{ ref('org_identity') }}` reads another model and sets the run order.
 //!
-//! A comment header configures a model:
+//! A comment header configures and documents a model. Descriptions become
+//! comments on the warehouse table and its columns:
 //!
 //! ```sql
 //! -- description: One row per organization.
 //! -- materialized: table
+//! -- column organization_id: The Clerk organization id.
 //! select ...
 //! ```
 
@@ -65,6 +67,9 @@ pub struct Model {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub materialized: Materialization,
+    /// Descriptions of output columns, from `-- column <name>: <text>` lines.
+    #[serde(skip_serializing_if = "IndexMap::is_empty")]
+    pub columns: IndexMap<String, String>,
     /// Models this one reads through `ref()`.
     pub depends_on: Vec<String>,
     /// Synced tables this one reads through `source()`.
@@ -315,6 +320,7 @@ pub fn parse(name: &str, path: &Path, text: &str) -> Result<Model> {
     }
     let mut description = None;
     let mut materialized = Materialization::Table;
+    let mut columns = IndexMap::new();
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -326,7 +332,17 @@ pub fn parse(name: &str, path: &Path, text: &str) -> Result<Model> {
         let Some((key, value)) = comment.split_once(':') else {
             continue;
         };
-        match key.trim() {
+        let key = key.trim();
+        if key == "column" || key.starts_with("column ") {
+            let column = key["column".len()..].trim();
+            if column.is_empty() || value.trim().is_empty() {
+                return Err(at("a column line needs a name and a description".into())
+                    .with_fix("Write `-- column organization_id: The Clerk organization id.`"));
+            }
+            columns.insert(column.to_string(), value.trim().to_string());
+            continue;
+        }
+        match key {
             "description" => description = Some(value.trim().to_string()),
             "materialized" => {
                 materialized = match value.trim() {
@@ -375,6 +391,7 @@ pub fn parse(name: &str, path: &Path, text: &str) -> Result<Model> {
         path: path.to_path_buf(),
         description,
         materialized,
+        columns,
         depends_on,
         sources,
         parts,
@@ -531,14 +548,13 @@ pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Resul
         } else {
             let started = Instant::now();
             let sql = set.compile(model);
-            let no_columns = IndexMap::new();
             let outcome = target.materialize(&ModelSpec {
                 schema: &set.schema,
                 name: &model.name,
                 sql: &sql,
                 view: model.materialized == Materialization::View,
                 description: model.description.as_deref(),
-                columns: &no_columns,
+                columns: &model.columns,
             });
             result.duration_ms = started.elapsed().as_millis();
             match outcome {
@@ -645,9 +661,11 @@ pipelines:
     fn headers_refs_sources_and_compilation() {
         let m = model(
             "org_overview",
-            "-- description: One row per org.\n-- materialized: view\nselect * from {{ ref('org_identity') }} i join {{ref(\"org_billing\")}} b using (id) join {{ source('platform', 'public.Requests') }} r using (id)",
+            "-- description: One row per org.\n-- materialized: view\n-- column id: The Clerk organization id: org_...\nselect * from {{ ref('org_identity') }} i join {{ref(\"org_billing\")}} b using (id) join {{ source('platform', 'public.Requests') }} r using (id)",
         );
         assert_eq!(m.description.as_deref(), Some("One row per org."));
+        assert_eq!(m.columns["id"], "The Clerk organization id: org_...");
+        assert!(parse("x", Path::new("x.sql"), "-- column : nothing\nselect 1").is_err());
         assert_eq!(m.materialized, Materialization::View);
         assert_eq!(m.depends_on, vec!["org_identity", "org_billing"]);
         assert_eq!(
