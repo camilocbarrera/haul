@@ -75,6 +75,21 @@ pub struct WriteSummary {
     pub columns_widened: Vec<String>,
 }
 
+/// Everything a destination needs to open one stream run.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamTarget<'a> {
+    pub pipeline: &'a str,
+    /// Source name in haul.yaml.
+    pub source: &'a str,
+    pub source_description: Option<&'a str>,
+    /// Qualified source name of the stream's root table.
+    pub stream: &'a str,
+    pub run_id: &'a str,
+    pub mode: WriteMode,
+    /// The root table, then its child tables.
+    pub tables: &'a [DestinationTable],
+}
+
 /// A stream's new state, committed together with its data.
 #[derive(Debug, Clone, Copy)]
 pub struct StateUpdate<'a> {
@@ -97,11 +112,34 @@ pub trait StreamWriter: Send {
     fn commit(self: Box<Self>, state: Option<StateUpdate<'_>>) -> Result<Vec<WriteSummary>>;
 }
 
+/// A SQL model to build, with its documentation.
+#[derive(Debug, Clone, Copy)]
+pub struct ModelSpec<'a> {
+    pub schema: &'a str,
+    pub name: &'a str,
+    /// One SELECT in the destination's dialect, references already compiled.
+    pub sql: &'a str,
+    pub view: bool,
+    pub description: Option<&'a str>,
+    /// Descriptions of output columns, by column name.
+    pub columns: &'a IndexMap<String, String>,
+}
+
+/// What building a model produced.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Materialized {
+    /// Row count, for tables.
+    pub rows: Option<u64>,
+    /// Problems that did not stop the build, such as a documented column the
+    /// model does not return.
+    pub warnings: Vec<String>,
+}
+
 /// Destinations that can run SQL models in their own dialect.
 pub trait ModelTarget: Send + Sync {
-    /// Replaces `schema.name` with the result of `sql`, as a table or a view.
-    /// Returns the row count for tables.
-    fn materialize(&self, schema: &str, name: &str, sql: &str, view: bool) -> Result<Option<u64>>;
+    /// Makes `schema.name` hold the result of the model's SQL, as a table or a
+    /// view, documented with the model's descriptions.
+    fn materialize(&self, model: &ModelSpec<'_>) -> Result<Materialized>;
 
     /// Tables and views that exist, as `(schema, name)`, so models can check
     /// what they read before running.
@@ -120,9 +158,9 @@ pub trait Destination: Send + Sync {
         None
     }
 
-    /// Prepares the tables of one stream (creating or evolving them) and
-    /// returns a writer for them.
-    fn begin(&self, tables: &[DestinationTable], mode: WriteMode, run_id: &str) -> Result<Box<dyn StreamWriter>>;
+    /// Prepares the tables of one stream (creating or evolving them, and
+    /// their documentation) and returns a writer for them.
+    fn begin(&self, target: &StreamTarget<'_>) -> Result<Box<dyn StreamWriter>>;
 
     /// Pipeline state kept in the destination itself, committed with the data.
     /// `None` means the engine keeps state in files instead.
