@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use haul_core::batch::{max_cursor, stamp_system_columns};
 use haul_core::config::PipelineConfig;
-use haul_core::destination::{Destination, DestinationTable, StateUpdate};
+use haul_core::destination::{Destination, DestinationTable, StateUpdate, StreamTarget};
 use haul_core::error::{HaulError, Result};
 use haul_core::mapping::ColumnMapper;
 use haul_core::source::{ReadRequest, Source};
@@ -219,8 +219,16 @@ impl StreamRun<'_> {
             });
         }
         let tables: Vec<DestinationTable> = sinks.iter().map(|s| s.plan.destination_table.clone()).collect();
-        let mut writer =
-            tokio::task::block_in_place(|| self.destination.begin(&tables, self.decision.write, self.run_id))?;
+        let target = StreamTarget {
+            pipeline: &self.plan.pipeline,
+            source: &self.plan.source,
+            source_description: self.plan.source_description.as_deref(),
+            stream: &self.stream.stream,
+            run_id: self.run_id,
+            mode: self.decision.write,
+            tables: &tables,
+        };
+        let mut writer = tokio::task::block_in_place(|| self.destination.begin(&target))?;
         let index: HashMap<String, usize> = sinks
             .iter()
             .enumerate()

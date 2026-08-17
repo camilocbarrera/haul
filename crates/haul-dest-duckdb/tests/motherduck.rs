@@ -10,7 +10,7 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use chrono::Utc;
 use haul_core::batch::stamp_system_columns;
-use haul_core::destination::{Destination, DestinationTable, StateUpdate};
+use haul_core::destination::{Destination, DestinationTable, ModelSpec, StateUpdate, StreamTarget, StreamWriter};
 use haul_core::schema::Column;
 use haul_core::state::{CursorValue, StreamState};
 use haul_core::sync::WriteMode;
@@ -33,7 +33,7 @@ fn table(sys: &SystemColumns) -> DestinationTable {
         namespace: "app_public".into(),
         name: "accounts".into(),
         source_table: "public.accounts".into(),
-        description: None,
+        description: Some("Accounts, one row each.".into()),
         source_columns: vec!["id".into(), "name".into()],
         late_column_meta: Default::default(),
         columns: vec![
@@ -67,6 +67,24 @@ fn batch(sys: &SystemColumns, fields: Vec<Field>, columns: Vec<arrow::array::Arr
     stamp_system_columns(&raw, sys, Utc::now(), false, false).unwrap()
 }
 
+fn open_stream(
+    dest: &DuckDbDestination,
+    tables: &[DestinationTable],
+    mode: WriteMode,
+    run_id: &str,
+) -> Box<dyn StreamWriter> {
+    dest.begin(&StreamTarget {
+        pipeline: "app_to_md",
+        source: "app",
+        source_description: None,
+        stream: "public.accounts",
+        run_id,
+        mode,
+        tables,
+    })
+    .unwrap()
+}
+
 #[test]
 fn motherduck_round_trip() {
     let Some(token) = token() else {
@@ -91,7 +109,7 @@ fn motherduck_round_trip() {
     // First run: 20,000 rows plus state, in one commit.
     let ids: Vec<i64> = (0..20_000).collect();
     let names: Vec<String> = ids.iter().map(|i| format!("account {i}")).collect();
-    let mut writer = dest.begin(tables, WriteMode::Merge, "run1").unwrap();
+    let mut writer = open_stream(&dest, tables, WriteMode::Merge, "run1");
     writer
         .write(
             0,
@@ -122,7 +140,7 @@ fn motherduck_round_trip() {
     assert_eq!(summary[0].rows_written, 20_000);
 
     // Second run: a new column and a type that widens, on MotherDuck tables.
-    let mut writer = dest.begin(tables, WriteMode::Merge, "run2").unwrap();
+    let mut writer = open_stream(&dest, tables, WriteMode::Merge, "run2");
     writer
         .write(
             0,
@@ -151,17 +169,22 @@ fn motherduck_round_trip() {
         Some(CursorValue::Integer(19_999))
     );
 
-    let rows = dest
+    let documented: indexmap::IndexMap<String, String> = [("tiered".to_string(), "Accounts with a tier.".to_string())]
+        .into_iter()
+        .collect();
+    let built = dest
         .model_target()
         .unwrap()
-        .materialize(
-            "analytics",
-            "tiered",
-            "select count(*) as accounts, count(tier) as tiered from app_public.accounts",
-            false,
-        )
+        .materialize(&ModelSpec {
+            schema: "analytics",
+            name: "tiered",
+            sql: "select count(*) as accounts, count(tier) as tiered from app_public.accounts",
+            view: false,
+            description: Some("Tier coverage."),
+            columns: &documented,
+        })
         .unwrap();
-    assert_eq!(rows, Some(1));
+    assert_eq!(built.rows, Some(1));
     let described = dest.describe().unwrap();
     let accounts = described.iter().find(|t| t.name == "accounts").unwrap();
     assert_eq!(accounts.rows, 20_001);

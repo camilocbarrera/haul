@@ -22,10 +22,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use haul_core::config::{HaulConfig, PipelineConfig};
-use haul_core::destination::ModelTarget;
+use haul_core::destination::{ModelSpec, ModelTarget};
 use haul_core::error::{HaulError, Result};
 use haul_core::naming::destination_table_name;
 use haul_core::suggest;
+use indexmap::IndexMap;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -460,6 +461,8 @@ pub struct ModelResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<u64>,
     pub duration_ms: u128,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<HaulError>,
 }
@@ -516,6 +519,7 @@ pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Resul
             status: "ok",
             rows: None,
             duration_ms: 0,
+            warnings: vec![],
             error: None,
         };
         if let Some(dep) = model.depends_on.iter().find(|d| failed.contains(*d)) {
@@ -526,15 +530,22 @@ pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Resul
             result.error = Some(error);
         } else {
             let started = Instant::now();
-            let outcome = target.materialize(
-                &set.schema,
-                &model.name,
-                &set.compile(model),
-                model.materialized == Materialization::View,
-            );
+            let sql = set.compile(model);
+            let no_columns = IndexMap::new();
+            let outcome = target.materialize(&ModelSpec {
+                schema: &set.schema,
+                name: &model.name,
+                sql: &sql,
+                view: model.materialized == Materialization::View,
+                description: model.description.as_deref(),
+                columns: &no_columns,
+            });
             result.duration_ms = started.elapsed().as_millis();
             match outcome {
-                Ok(rows) => result.rows = rows,
+                Ok(built) => {
+                    result.rows = built.rows;
+                    result.warnings = built.warnings;
+                }
                 Err(error) => {
                     result.status = "failed";
                     result.error = Some(error);
@@ -803,12 +814,15 @@ pipelines:
     }
 
     impl ModelTarget for Recorder {
-        fn materialize(&self, _schema: &str, name: &str, _sql: &str, _view: bool) -> Result<Option<u64>> {
-            self.calls.lock().unwrap().push(name.to_string());
-            if name == self.fail {
+        fn materialize(&self, model: &ModelSpec<'_>) -> Result<haul_core::destination::Materialized> {
+            self.calls.lock().unwrap().push(model.name.to_string());
+            if model.name == self.fail {
                 Err(HaulError::validation("boom"))
             } else {
-                Ok(Some(1))
+                Ok(haul_core::destination::Materialized {
+                    rows: Some(1),
+                    warnings: vec![],
+                })
             }
         }
 

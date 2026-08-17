@@ -1,26 +1,28 @@
 //! One stream, one run: create or evolve each target, stage batches through
 //! the Arrow appender, evolve again whenever a batch brings new columns or
-//! wider types, then apply every table and the stream's state in one
-//! transaction.
+//! wider types, then apply every table, the documentation that changed and the
+//! stream's state in one transaction.
 //!
 //! Target tables carry no key constraints. Merges are a delete of matching
 //! keys followed by an insert of the newest staged row per key, which is how
 //! warehouses without enforced keys behave and keeps every table alterable.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use duckdb::Connection;
 use haul_core::batch::align_to;
-use haul_core::destination::{DestinationTable, StateUpdate, StreamWriter, WriteSummary};
+use haul_core::destination::{DestinationTable, StateUpdate, StreamTarget, StreamWriter, WriteSummary};
 use haul_core::error::{HaulError, Result};
 use haul_core::sync::WriteMode;
 use haul_core::types::{self, CanonicalType};
 use indexmap::IndexMap;
 
-use crate::types::{canonical_from_duckdb, cast_expression, duckdb_type, staging_type};
-use crate::{quote, state, Layout, STAGING_SCHEMA};
+use crate::catalog::{ColumnEntry, TableEntry, WarehouseCatalog};
+use crate::types::{cast_expression, duckdb_type, staging_type};
+use crate::{literal, quote, state, Layout, STAGING_SCHEMA};
 
 /// Column added to uploaded stages so "newest staged row" survives the copy.
 const STAGE_ORDER: &str = "__haul_stage_row";
@@ -29,6 +31,10 @@ pub(crate) struct DuckDbStreamWriter {
     conn: Connection,
     layout: Layout,
     state_table: String,
+    catalog: Arc<WarehouseCatalog>,
+    pipeline: String,
+    source: String,
+    source_description: Option<String>,
     tables: Vec<TableStage>,
 }
 
@@ -37,19 +43,29 @@ impl DuckDbStreamWriter {
         conn: Connection,
         layout: Layout,
         state_table: String,
-        tables: &[DestinationTable],
-        mode: WriteMode,
-        run_id: &str,
+        catalog: Arc<WarehouseCatalog>,
+        target: &StreamTarget<'_>,
         json_supported: bool,
     ) -> Result<Self> {
-        let mut stages = Vec::with_capacity(tables.len());
-        for table in tables {
-            stages.push(TableStage::begin(&conn, &layout, table, mode, run_id, json_supported)?);
+        let mut stages = Vec::with_capacity(target.tables.len());
+        for table in target.tables {
+            stages.push(TableStage::begin(
+                &conn,
+                &layout,
+                table,
+                target.mode,
+                target.run_id,
+                json_supported,
+            )?);
         }
         Ok(Self {
             conn,
             layout,
             state_table,
+            catalog,
+            pipeline: target.pipeline.to_string(),
+            source: target.source.to_string(),
+            source_description: target.source_description.map(str::to_string),
             tables: stages,
         })
     }
@@ -80,10 +96,26 @@ impl StreamWriter for DuckDbStreamWriter {
             }
         }
 
+        // Documentation that changed rides along in the same transaction.
+        let mut catalog_updates = Vec::new();
+        if let Some(update) = self
+            .catalog
+            .source_statements(&self.source, self.source_description.as_deref())?
+        {
+            catalog_updates.push(update);
+        }
+        for table in &self.tables {
+            let entry = table.catalog_entry(&self.pipeline, &self.source);
+            if let Some(update) = self.catalog.table_statements(&entry)? {
+                catalog_updates.push(update);
+            }
+        }
+
         self.exec_batch("BEGIN TRANSACTION", "cannot start the commit")?;
         let applied: Result<Vec<WriteSummary>> = (|| {
             let mut summaries = Vec::with_capacity(self.tables.len());
             for table in &self.tables {
+                table.write_comments(&self.conn, &self.layout)?;
                 summaries.push(if table.is_noop() {
                     table.unchanged()
                 } else {
@@ -93,11 +125,18 @@ impl StreamWriter for DuckDbStreamWriter {
             if let Some(update) = &state {
                 state::upsert(&self.conn, &self.state_table, update)?;
             }
+            for (_, _, sql) in &catalog_updates {
+                self.exec_batch(sql, "cannot update the catalog")?;
+            }
             Ok(summaries)
         })();
         match applied {
             Ok(summaries) => match self.conn.execute_batch("COMMIT") {
-                Ok(()) => Ok(summaries),
+                Ok(()) => {
+                    self.catalog
+                        .remember(catalog_updates.into_iter().map(|(key, fp, _)| (key, fp)).collect());
+                    Ok(summaries)
+                }
                 Err(e) => {
                     let _ = self.conn.execute_batch("ROLLBACK");
                     Err(HaulError::load(format!("commit failed, nothing was applied: {e}")).with_source(e))
@@ -127,6 +166,9 @@ struct TableStage {
     json_supported: bool,
     /// Columns of the target and the stage, in stage order.
     columns: IndexMap<String, CanonicalType>,
+    /// Comments the warehouse holds now: the table's under `None`, columns by
+    /// name.
+    comments: HashMap<Option<String>, String>,
     staged_schema: SchemaRef,
     stage_created: bool,
     rows_staged: u64,
@@ -149,6 +191,7 @@ impl TableStage {
             stage: format!("{}__{}__{}", table.namespace, table.name, run_id),
             json_supported,
             columns: IndexMap::new(),
+            comments: HashMap::new(),
             staged_schema: Arc::new(Schema::empty()),
             stage_created: false,
             rows_staged: 0,
@@ -194,26 +237,6 @@ impl TableStage {
             .collect()
     }
 
-    fn existing_columns(&self, conn: &Connection, layout: &Layout) -> Result<Option<IndexMap<String, CanonicalType>>> {
-        let mut stmt = conn
-            .prepare(
-                "SELECT column_name, data_type FROM information_schema.columns \
-                 WHERE table_catalog = ? AND table_schema = ? AND table_name = ? ORDER BY ordinal_position",
-            )
-            .map_err(|e| self.load_error("cannot read existing columns", e))?;
-        let rows = stmt
-            .query_map([&layout.warehouse, &self.table.namespace, &self.table.name], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|e| self.load_error("cannot read existing columns", e))?;
-        let mut columns = IndexMap::new();
-        for row in rows {
-            let (name, data_type) = row.map_err(|e| self.load_error("cannot read existing columns", e))?;
-            columns.insert(name, canonical_from_duckdb(&data_type));
-        }
-        Ok((!columns.is_empty()).then_some(columns))
-    }
-
     fn prepare_target(&mut self, conn: &Connection, layout: &Layout) -> Result<()> {
         self.exec_batch(
             conn,
@@ -224,7 +247,12 @@ impl TableStage {
             ),
         )?;
         let planned = self.planned_columns();
-        match self.existing_columns(conn, layout)? {
+        let existing = crate::existing_relation(conn, &layout.warehouse, &self.table.namespace, &self.table.name)
+            .map_err(|e| self.load_error("cannot read existing columns", e))?;
+        if let Some(relation) = &existing {
+            self.comments = relation.comments();
+        }
+        match existing.map(|r| r.canonical_columns()) {
             None => {
                 let defs: Vec<String> = planned
                     .iter()
@@ -405,6 +433,87 @@ impl TableStage {
             )
         };
         format!("SELECT {} FROM {}{dedupe}", exprs.join(", "), self.merge_stage(layout))
+    }
+
+    /// Comments the table and its columns should carry: descriptions and
+    /// semantics from the plan, fixed text for system columns.
+    fn desired_comments(&self) -> Vec<(Option<String>, String)> {
+        let mut desired = Vec::new();
+        if let Some(description) = &self.table.description {
+            desired.push((None, description.clone()));
+        }
+        for name in self.columns.keys() {
+            let text = match self.table.columns.iter().find(|c| &c.name == name) {
+                Some(column) => column.meta.comment(),
+                None => match self.table.late_column_meta.get(name) {
+                    Some(meta) => meta.comment(),
+                    None => self.table.system.description(name).map(str::to_string),
+                },
+            };
+            if let Some(text) = text {
+                desired.push((Some(name.clone()), text));
+            }
+        }
+        desired
+    }
+
+    /// Sets the comments that differ from what the warehouse holds. Comments
+    /// haul did not write are only replaced where haul has something to say.
+    fn write_comments(&self, conn: &Connection, layout: &Layout) -> Result<()> {
+        let target = self.target(layout);
+        let statements: Vec<String> = self
+            .desired_comments()
+            .into_iter()
+            .filter(|(column, text)| self.comments.get(column) != Some(text))
+            .map(|(column, text)| match column {
+                None => format!("COMMENT ON TABLE {target} IS {};", literal(&text)),
+                Some(name) => format!("COMMENT ON COLUMN {target}.{} IS {};", quote(&name), literal(&text)),
+            })
+            .collect();
+        if statements.is_empty() {
+            return Ok(());
+        }
+        self.exec_batch(conn, &statements.join("\n"))
+    }
+
+    /// What the catalog tables should say about this table.
+    fn catalog_entry(&self, pipeline: &str, source: &str) -> TableEntry {
+        let columns = self
+            .columns
+            .iter()
+            .map(|(name, canonical)| {
+                let index = self.table.columns.iter().position(|c| &c.name == name);
+                let column = index.map(|i| &self.table.columns[i]);
+                let mut meta = column
+                    .map(|c| c.meta.clone())
+                    .or_else(|| self.table.late_column_meta.get(name).cloned())
+                    .unwrap_or_default();
+                if meta.description.is_none() {
+                    meta.description = self.table.system.description(name).map(str::to_string);
+                }
+                ColumnEntry {
+                    name: name.clone(),
+                    data_type: duckdb_type(canonical, self.json_supported),
+                    canonical_type: Some(canonical.name().to_string()),
+                    source_column: index.and_then(|i| self.table.source_columns.get(i).cloned()),
+                    source_type: column.map(|c| c.source_type.clone()),
+                    meta,
+                    is_primary_key: self.table.primary_key.contains(name),
+                    is_system: self.table.system.is_system(name),
+                }
+            })
+            .collect();
+        TableEntry {
+            schema: self.table.namespace.clone(),
+            name: self.table.name.clone(),
+            kind: "synced",
+            pipeline: Some(pipeline.to_string()),
+            source: Some(source.to_string()),
+            source_table: Some(self.table.source_table.clone()),
+            description: self.table.description.clone(),
+            primary_key: self.table.primary_key.clone(),
+            columns,
+        }
     }
 
     /// The summary of a table that had nothing to apply; schema changes made

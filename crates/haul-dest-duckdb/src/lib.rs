@@ -10,19 +10,23 @@
 //! destination types; staging tables mirror the Arrow schema exactly, so the
 //! cast between them is the only place types are translated.
 
+mod catalog;
 mod state;
 mod types;
 mod writer;
 
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use duckdb::{Config, Connection};
-use haul_core::destination::{Destination, DestinationTable, ModelTarget, StreamWriter};
+use haul_core::destination::{Destination, Materialized, ModelSpec, ModelTarget, StreamTarget, StreamWriter};
 use haul_core::error::{HaulError, Result};
+use haul_core::metadata::ColumnMeta;
 use haul_core::source::CheckReport;
 use haul_core::state::StateBackend;
-use haul_core::sync::WriteMode;
+use haul_core::types::CanonicalType;
+use indexmap::IndexMap;
 
 pub use state::STATE_SCHEMA;
 pub use types::{duckdb_type, staging_type};
@@ -70,6 +74,7 @@ pub struct DuckDbDestination {
     location: String,
     json_supported: bool,
     state: state::DuckDbState,
+    catalog: Arc<catalog::WarehouseCatalog>,
 }
 
 impl DuckDbDestination {
@@ -179,6 +184,7 @@ impl DuckDbDestination {
             .map_err(fail)?;
         }
         let state = state::DuckDbState::create(conn.try_clone().map_err(fail)?, &layout.warehouse, location.clone())?;
+        let catalog = Arc::new(catalog::WarehouseCatalog::create(&conn, &layout.warehouse)?);
         Ok(Self {
             conn: Mutex::new(conn),
             layout,
@@ -186,6 +192,7 @@ impl DuckDbDestination {
             location,
             json_supported,
             state,
+            catalog,
         })
     }
 
@@ -275,6 +282,74 @@ fn motherduck_error(database: &str, action: &str, e: duckdb::Error) -> HaulError
     error.with_source(e)
 }
 
+/// A table or view as the warehouse has it now.
+pub(crate) struct Relation {
+    /// `(name, DuckDB type, comment)` in column order.
+    pub columns: Vec<(String, String, Option<String>)>,
+    pub comment: Option<String>,
+    pub is_view: bool,
+}
+
+impl Relation {
+    /// Comments by column name, the relation's own under `None`.
+    pub fn comments(&self) -> HashMap<Option<String>, String> {
+        let mut comments: HashMap<Option<String>, String> = self
+            .columns
+            .iter()
+            .filter_map(|(name, _, comment)| comment.clone().map(|c| (Some(name.clone()), c)))
+            .collect();
+        if let Some(comment) = &self.comment {
+            comments.insert(None, comment.clone());
+        }
+        comments
+    }
+
+    pub fn canonical_columns(&self) -> IndexMap<String, CanonicalType> {
+        self.columns
+            .iter()
+            .map(|(name, data_type, _)| (name.clone(), types::canonical_from_duckdb(data_type)))
+            .collect()
+    }
+}
+
+/// Reads a table or view's columns, types and comments in one query.
+pub(crate) fn existing_relation(
+    conn: &Connection,
+    catalog: &str,
+    schema: &str,
+    name: &str,
+) -> std::result::Result<Option<Relation>, duckdb::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT c.column_name, c.data_type, c.comment, coalesce(t.comment, v.comment), v.view_name IS NOT NULL \
+         FROM duckdb_columns() c \
+         LEFT JOIN duckdb_tables() t ON t.database_name = c.database_name AND t.schema_name = c.schema_name AND t.table_name = c.table_name \
+         LEFT JOIN duckdb_views() v ON v.database_name = c.database_name AND v.schema_name = c.schema_name AND v.view_name = c.table_name \
+         WHERE c.database_name = ? AND c.schema_name = ? AND c.table_name = ? ORDER BY c.column_index",
+    )?;
+    let rows = stmt.query_map([catalog, schema, name], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, bool>(4)?,
+        ))
+    })?;
+    let mut relation: Option<Relation> = None;
+    for row in rows {
+        let (column, data_type, comment, relation_comment, is_view) = row?;
+        relation
+            .get_or_insert_with(|| Relation {
+                columns: vec![],
+                comment: relation_comment,
+                is_view,
+            })
+            .columns
+            .push((column, data_type, comment));
+    }
+    Ok(relation)
+}
+
 fn in_memory(config: Config) -> Result<Connection> {
     Connection::open_in_memory_with_flags(config)
         .map_err(|e| HaulError::internal(format!("cannot open an in-memory duckdb: {e}")).with_source(e))
@@ -306,14 +381,13 @@ impl Destination for DuckDbDestination {
         Some(self)
     }
 
-    fn begin(&self, tables: &[DestinationTable], mode: WriteMode, run_id: &str) -> Result<Box<dyn StreamWriter>> {
+    fn begin(&self, target: &StreamTarget<'_>) -> Result<Box<dyn StreamWriter>> {
         let writer = writer::DuckDbStreamWriter::begin(
             self.connection()?,
             self.layout.clone(),
             self.state.table().to_string(),
-            tables,
-            mode,
-            run_id,
+            self.catalog.clone(),
+            target,
             self.json_supported,
         )?;
         Ok(Box::new(writer))
@@ -325,10 +399,12 @@ impl Destination for DuckDbDestination {
 }
 
 impl ModelTarget for DuckDbDestination {
-    fn materialize(&self, schema: &str, name: &str, sql: &str, view: bool) -> Result<Option<u64>> {
+    fn materialize(&self, model: &ModelSpec<'_>) -> Result<Materialized> {
+        let (schema, name) = (model.schema, model.name);
+        let warehouse = &self.layout.warehouse;
         let conn = self.warehouse_connection()?;
-        let target = Layout::name(&self.layout.warehouse, schema, name);
-        let body = sql.trim().trim_end_matches(';').trim_end();
+        let target = Layout::name(warehouse, schema, name);
+        let body = model.sql.trim().trim_end_matches(';').trim_end();
         let fail = |e: duckdb::Error| {
             HaulError::validation(format!("model {schema}.{name} failed: {e}"))
                 .with_fix("Run the model's SELECT on its own against the warehouse to find the problem; read synced tables with {{ source('name', 'table') }} and other models with {{ ref('name') }}.")
@@ -336,21 +412,125 @@ impl ModelTarget for DuckDbDestination {
         };
         conn.execute_batch(&format!(
             "CREATE SCHEMA IF NOT EXISTS {}.{}",
-            quote(&self.layout.warehouse),
+            quote(warehouse),
             quote(schema)
         ))
         .map_err(fail)?;
-        if view {
-            conn.execute_batch(&format!("CREATE OR REPLACE VIEW {target} AS\n{body}"))
+
+        // What the query returns, without running it.
+        let output: Vec<(String, String)> = {
+            let mut stmt = conn.prepare(&format!("DESCRIBE {body}")).map_err(fail)?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
                 .map_err(fail)?;
-            return Ok(None);
+            rows.collect::<std::result::Result<_, _>>().map_err(fail)?
+        };
+        let warnings = model
+            .columns
+            .keys()
+            .filter(|c| !output.iter().any(|(n, _)| n == *c))
+            .map(|c| format!("column {c} is documented but the model does not return it"))
+            .collect();
+
+        let existing = existing_relation(&conn, warehouse, schema, name).map_err(fail)?;
+        let same_table = !model.view
+            && existing.as_ref().is_some_and(|r| {
+                !r.is_view
+                    && r.columns.len() == output.len()
+                    && r.columns
+                        .iter()
+                        .zip(&output)
+                        .all(|((n, t, _), (on, ot))| n == on && t == ot)
+            });
+        // Replacing an object drops its comments; reloading a table in place keeps them.
+        let kept = match (&existing, same_table) {
+            (Some(relation), true) => relation.comments(),
+            _ => HashMap::new(),
+        };
+        let keyword = if model.view { "VIEW" } else { "TABLE" };
+        let mut comments: Vec<String> = Vec::new();
+        if let Some(description) = model.description {
+            if kept.get(&None).map(String::as_str) != Some(description) {
+                comments.push(format!("COMMENT ON {keyword} {target} IS {};", literal(description)));
+            }
         }
-        conn.execute_batch(&format!("CREATE OR REPLACE TABLE {target} AS\n{body}"))
-            .map_err(fail)?;
-        let rows: i64 = conn
-            .query_row(&format!("SELECT count(*) FROM {target}"), [], |r| r.get(0))
-            .map_err(fail)?;
-        Ok(Some(rows as u64))
+        for (column, _) in &output {
+            if let Some(text) = model.columns.get(column) {
+                if kept.get(&Some(column.clone())) != Some(text) {
+                    comments.push(format!(
+                        "COMMENT ON COLUMN {target}.{} IS {};",
+                        quote(column),
+                        literal(text)
+                    ));
+                }
+            }
+        }
+        let entry = catalog::TableEntry {
+            schema: schema.to_string(),
+            name: name.to_string(),
+            kind: "model",
+            pipeline: None,
+            source: None,
+            source_table: None,
+            description: model.description.map(str::to_string),
+            primary_key: vec![],
+            columns: output
+                .iter()
+                .map(|(column, data_type)| catalog::ColumnEntry {
+                    name: column.clone(),
+                    data_type: data_type.clone(),
+                    canonical_type: None,
+                    source_column: None,
+                    source_type: None,
+                    meta: ColumnMeta {
+                        description: model.columns.get(column).cloned(),
+                        ..Default::default()
+                    },
+                    is_primary_key: false,
+                    is_system: false,
+                })
+                .collect(),
+        };
+        let catalog_update = self.catalog.table_statements(&entry)?;
+
+        // A model that switched between table and view drops the old object first.
+        if let Some(relation) = &existing {
+            if relation.is_view != model.view {
+                let old = if relation.is_view { "VIEW" } else { "TABLE" };
+                conn.execute_batch(&format!("DROP {old} IF EXISTS {target}"))
+                    .map_err(fail)?;
+            }
+        }
+        let build = if model.view {
+            format!("CREATE OR REPLACE VIEW {target} AS\n{body};")
+        } else if same_table {
+            format!("DELETE FROM {target};\nINSERT INTO {target}\n{body};")
+        } else {
+            format!("CREATE OR REPLACE TABLE {target} AS\n{body};")
+        };
+        let mut script = vec!["BEGIN TRANSACTION;".to_string(), build];
+        script.extend(comments);
+        if let Some((_, _, sql)) = &catalog_update {
+            script.push(sql.clone());
+        }
+        script.push("COMMIT;".to_string());
+        if let Err(e) = conn.execute_batch(&script.join("\n")) {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(fail(e));
+        }
+        if let Some((key, fingerprint, _)) = catalog_update {
+            self.catalog.remember(vec![(key, fingerprint)]);
+        }
+
+        let rows = if model.view {
+            None
+        } else {
+            let count: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM {target}"), [], |r| r.get(0))
+                .map_err(fail)?;
+            Some(count as u64)
+        };
+        Ok(Materialized { rows, warnings })
     }
 
     fn tables(&self) -> Result<Vec<(String, String)>> {

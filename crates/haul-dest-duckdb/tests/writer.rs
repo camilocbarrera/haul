@@ -11,13 +11,17 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use chrono::Utc;
 use haul_core::batch::stamp_system_columns;
-use haul_core::destination::{Destination, DestinationTable, ModelTarget, StateUpdate, WriteSummary};
+use haul_core::destination::{
+    Destination, DestinationTable, ModelSpec, ModelTarget, StateUpdate, StreamTarget, StreamWriter, WriteSummary,
+};
+use haul_core::metadata::{ColumnMeta, Format};
 use haul_core::schema::Column;
 use haul_core::state::{CursorValue, StreamState};
 use haul_core::sync::WriteMode;
 use haul_core::system_columns::SystemColumns;
 use haul_core::types::CanonicalType;
 use haul_dest_duckdb::DuckDbDestination;
+use indexmap::IndexMap;
 
 #[derive(Clone, Copy, Debug)]
 enum Staging {
@@ -76,7 +80,7 @@ impl Fixture {
     }
 
     fn write(&self, dest: &DuckDbDestination, mode: WriteMode, ids: &[i64]) -> WriteSummary {
-        let mut writer = dest.begin(std::slice::from_ref(&self.table), mode, "run1").unwrap();
+        let mut writer = open_stream(dest, std::slice::from_ref(&self.table), mode, "run1");
         writer.write(0, &self.batch(ids)).unwrap();
         writer.commit(None).unwrap().remove(0)
     }
@@ -84,6 +88,11 @@ impl Fixture {
     fn query(&self, sql: &str) -> i64 {
         let conn = duckdb::Connection::open(&self.path).unwrap();
         conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap()
+    }
+
+    fn text(&self, sql: &str) -> String {
+        let conn = duckdb::Connection::open(&self.path).unwrap();
+        conn.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap()
     }
 }
 
@@ -125,12 +134,30 @@ fn events_table(name: &str, with_key: bool, sys: &SystemColumns) -> DestinationT
         description: None,
         columns,
         source_columns: vec!["id".into(), "payload".into()],
-        late_column_meta: Default::default(),
+        late_column_meta: IndexMap::new(),
         primary_key: if with_key { vec!["id".into()] } else { vec![] },
         system: sys.clone(),
         has_surrogate,
         arrow_schema: Arc::new(Schema::new(fields)),
     }
+}
+
+fn open_stream(
+    dest: &DuckDbDestination,
+    tables: &[DestinationTable],
+    mode: WriteMode,
+    run_id: &str,
+) -> Box<dyn StreamWriter> {
+    dest.begin(&StreamTarget {
+        pipeline: "p",
+        source: "platform",
+        source_description: Some("The app database."),
+        stream: "public.events",
+        run_id,
+        mode,
+        tables,
+    })
+    .unwrap()
 }
 
 /// Runs each case once per staging layout.
@@ -158,7 +185,8 @@ in_both_layouts!(
     tables_and_state_commit_together,
     a_failed_commit_leaves_tables_and_state_untouched,
     an_empty_run_saves_state_without_touching_tables,
-    models_read_the_warehouse,
+    models_read_the_warehouse_and_keep_their_docs,
+    documentation_lands_as_comments_and_catalog_rows,
 );
 
 fn merge_upserts_by_primary_key(staging: Staging) {
@@ -252,9 +280,16 @@ fn columns_that_appear_mid_run_are_added(staging: Staging) {
     let f = Fixture::new("add-column", true, staging);
     {
         let dest = f.open();
-        let mut writer = dest
-            .begin(std::slice::from_ref(&f.table), WriteMode::Merge, "run1")
-            .unwrap();
+        // Docs for a column discovery never saw apply once it lands.
+        let mut table = f.table.clone();
+        table.late_column_meta.insert(
+            "note".into(),
+            ColumnMeta {
+                description: Some("Free text from the client.".into()),
+                ..Default::default()
+            },
+        );
+        let mut writer = open_stream(&dest, std::slice::from_ref(&table), WriteMode::Merge, "run1");
         writer.write(0, &f.batch(&[1, 2])).unwrap();
         let with_note = f.stamped(
             vec![
@@ -279,6 +314,10 @@ fn columns_that_appear_mid_run_are_added(staging: Staging) {
         f.query("select count(*) from platform_public.events where note is null"),
         2
     );
+    assert_eq!(
+        f.text("select comment from duckdb_columns() where table_name = 'events' and column_name = 'note'"),
+        "Free text from the client."
+    );
 }
 
 fn types_widen_within_and_across_runs(staging: Staging) {
@@ -286,7 +325,7 @@ fn types_widen_within_and_across_runs(staging: Staging) {
     {
         let dest = f.open();
         let tables = std::slice::from_ref(&f.table);
-        let mut writer = dest.begin(tables, WriteMode::Merge, "run1").unwrap();
+        let mut writer = open_stream(&dest, tables, WriteMode::Merge, "run1");
         let ints = f.stamped(
             vec![
                 Field::new("id", DataType::Int64, false),
@@ -300,7 +339,7 @@ fn types_widen_within_and_across_runs(staging: Staging) {
         writer.write(0, &ints).unwrap();
         writer.commit(None).unwrap();
 
-        let mut writer = dest.begin(tables, WriteMode::Merge, "run2").unwrap();
+        let mut writer = open_stream(&dest, tables, WriteMode::Merge, "run2");
         let text = f.stamped(
             vec![
                 Field::new("id", DataType::Int64, false),
@@ -329,9 +368,7 @@ fn merge_keeps_the_newest_staged_row_per_key(staging: Staging) {
     let f = Fixture::new("newest", true, staging);
     {
         let dest = f.open();
-        let mut writer = dest
-            .begin(std::slice::from_ref(&f.table), WriteMode::Merge, "run1")
-            .unwrap();
+        let mut writer = open_stream(&dest, std::slice::from_ref(&f.table), WriteMode::Merge, "run1");
         for version in 1..=3 {
             let batch = f.stamped(
                 vec![
@@ -369,7 +406,7 @@ fn tables_and_state_commit_together(staging: Staging) {
     let child = events_table("event_items", true, &f.sys);
     let dest = f.open();
     let tables = vec![f.table.clone(), child];
-    let mut writer = dest.begin(&tables, WriteMode::Merge, "run1").unwrap();
+    let mut writer = open_stream(&dest, &tables, WriteMode::Merge, "run1");
     writer.write(0, &f.batch(&[1, 2])).unwrap();
     writer.write(1, &f.batch(&[10, 11, 12])).unwrap();
     let state = stream_state(2);
@@ -417,7 +454,7 @@ fn a_failed_commit_leaves_tables_and_state_untouched(staging: Staging) {
     let tables = vec![f.table.clone(), child];
     f.write(&dest, WriteMode::Merge, &[1]);
 
-    let mut writer = dest.begin(&tables, WriteMode::Merge, "run2").unwrap();
+    let mut writer = open_stream(&dest, &tables, WriteMode::Merge, "run2");
     writer.write(0, &f.batch(&[2, 3])).unwrap();
     writer.write(1, &f.batch(&[10])).unwrap();
     let state = stream_state(3);
@@ -440,9 +477,7 @@ fn an_empty_run_saves_state_without_touching_tables(staging: Staging) {
     let f = Fixture::new("empty", true, staging);
     let dest = f.open();
     f.write(&dest, WriteMode::Merge, &[1, 2]);
-    let writer = dest
-        .begin(std::slice::from_ref(&f.table), WriteMode::Merge, "run2")
-        .unwrap();
+    let writer = open_stream(&dest, std::slice::from_ref(&f.table), WriteMode::Merge, "run2");
     let state = stream_state(2);
     let summary = writer
         .commit(Some(StateUpdate {
@@ -459,9 +494,7 @@ fn an_empty_run_saves_state_without_touching_tables(staging: Staging) {
     );
 
     // Replace still applies with no rows: an empty full read soft-deletes.
-    let writer = dest
-        .begin(std::slice::from_ref(&f.table), WriteMode::Replace, "run3")
-        .unwrap();
+    let writer = open_stream(&dest, std::slice::from_ref(&f.table), WriteMode::Replace, "run3");
     assert_eq!(writer.commit(None).unwrap()[0].rows_soft_deleted, 2);
     drop(dest);
     assert_eq!(
@@ -470,24 +503,125 @@ fn an_empty_run_saves_state_without_touching_tables(staging: Staging) {
     );
 }
 
-fn models_read_the_warehouse(staging: Staging) {
+fn models_read_the_warehouse_and_keep_their_docs(staging: Staging) {
     let f = Fixture::new("models", true, staging);
     let dest = f.open();
     f.write(&dest, WriteMode::Merge, &[1, 2, 3]);
     let target = dest.model_target().unwrap();
-    let rows = target
-        .materialize(
-            "analytics",
-            "event_count",
-            "select count(*) as n from platform_public.events",
-            false,
-        )
+    let documented: IndexMap<String, String> = [
+        ("n".to_string(), "Events that landed.".to_string()),
+        ("gone".to_string(), "Not returned.".to_string()),
+    ]
+    .into_iter()
+    .collect();
+    let undocumented = IndexMap::new();
+    let model = |sql: &'static str, docs: bool| ModelSpec {
+        schema: "analytics",
+        name: "event_count",
+        sql,
+        view: false,
+        description: docs.then_some("How many events the app's database sent."),
+        columns: if docs { &documented } else { &undocumented },
+    };
+
+    let built = target
+        .materialize(&model("select count(*) as n from platform_public.events", true))
         .unwrap();
-    assert_eq!(rows, Some(1));
-    assert!(dest
-        .tables()
-        .unwrap()
-        .contains(&("analytics".to_string(), "event_count".to_string())));
+    assert_eq!(built.rows, Some(1));
+    assert_eq!(
+        built.warnings,
+        vec!["column gone is documented but the model does not return it"]
+    );
+
+    // Same shape: the table is reloaded in place, so its comments stay even
+    // when this build brings no docs.
+    f.write(&dest, WriteMode::Merge, &[4]);
+    target
+        .materialize(&model("select count(*) as n from platform_public.events", false))
+        .unwrap();
     drop(dest);
-    assert_eq!(f.query("select n from analytics.event_count"), 3);
+    assert_eq!(f.query("select n from analytics.event_count"), 4);
+    assert_eq!(
+        f.text("select comment from duckdb_tables() where table_name = 'event_count'"),
+        "How many events the app's database sent."
+    );
+
+    // A new shape replaces the table and documents it again.
+    let dest = f.open();
+    dest.model_target()
+        .unwrap()
+        .materialize(&model(
+            "select count(*) as n, max(id) as top from platform_public.events",
+            true,
+        ))
+        .unwrap();
+    drop(dest);
+    assert_eq!(
+        f.text("select comment from duckdb_columns() where table_name = 'event_count' and column_name = 'n'"),
+        "Events that landed."
+    );
+    assert_eq!(
+        f.query("select count(*) from _haul.columns where table_name = 'event_count'"),
+        2
+    );
+}
+
+fn documentation_lands_as_comments_and_catalog_rows(staging: Staging) {
+    let f = Fixture::new("docs", true, staging);
+    let mut table = f.table.clone();
+    table.description = Some("Events from the app's database.".into());
+    table.columns[1].meta = ColumnMeta {
+        description: Some("What the client sent.".into()),
+        references: Some("platform_public.accounts.id".into()),
+        format: Some(Format::Email),
+        ..Default::default()
+    };
+    let sync = |table: &DestinationTable, run: &str| {
+        let dest = f.open();
+        let mut writer = open_stream(&dest, std::slice::from_ref(table), WriteMode::Merge, run);
+        writer.write(0, &f.batch(&[1, 2])).unwrap();
+        writer.commit(None).unwrap();
+    };
+
+    sync(&table, "run1");
+    assert_eq!(
+        f.text("select comment from duckdb_tables() where table_name = 'events'"),
+        "Events from the app's database."
+    );
+    assert_eq!(
+        f.text("select comment from duckdb_columns() where table_name = 'events' and column_name = 'payload'"),
+        "What the client sent. [pii: email; references platform_public.accounts.id]"
+    );
+    assert!(f
+        .text("select comment from duckdb_columns() where table_name = 'events' and column_name = '_haul_synced'")
+        .starts_with("When haul last wrote this row"));
+    assert_eq!(
+        f.text("select pii || ' ' || refers_to || ' ' || source_column || ' ' || source_type from _haul.columns where column_name = 'payload'"),
+        "email platform_public.accounts.id payload jsonb"
+    );
+    assert_eq!(
+        f.text("select pipeline || ' ' || source || ' ' || source_table from _haul.tables where table_name = 'events'"),
+        "p platform public.events"
+    );
+    assert_eq!(f.text("select description from _haul.sources"), "The app database.");
+    let first_update = f.text("select updated_at::varchar from _haul.tables where table_name = 'events'");
+
+    // Unchanged docs: the catalog is left alone, even from a fresh process.
+    sync(&table, "run2");
+    assert_eq!(
+        f.text("select updated_at::varchar from _haul.tables where table_name = 'events'"),
+        first_update
+    );
+
+    table.description = Some("Every event, one row each.".into());
+    sync(&table, "run3");
+    assert_eq!(
+        f.text("select comment from duckdb_tables() where table_name = 'events'"),
+        "Every event, one row each."
+    );
+    assert_eq!(
+        f.text("select description from _haul.tables where table_name = 'events'"),
+        "Every event, one row each."
+    );
+    assert_eq!(f.query("select count(*) from _haul.tables"), 1);
 }
