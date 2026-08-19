@@ -58,8 +58,14 @@ pub async fn discover(rt: Arc<Runtime>, now: DateTime<Utc>) -> Result<Catalog> {
                 }
             }
         }
-        catalog.tables.extend(tables_for(stream, &mut sampled));
+        for mut table in tables_for(stream, &mut sampled) {
+            if let Some(docs) = rt.connector.docs.tables.get(&table.name) {
+                docs.apply(&mut table);
+            }
+            catalog.tables.push(table);
+        }
     }
+    catalog.description = rt.connector.description.clone();
     Ok(catalog)
 }
 
@@ -67,6 +73,7 @@ pub async fn discover(rt: Arc<Runtime>, now: DateTime<Utc>) -> Result<Catalog> {
 /// the manifest guarantees: keys, derived columns, the cursor.
 pub fn tables_for(stream: &CompiledStream, sampled: &mut HashMap<String, Vec<Column>>) -> Vec<TableSchema> {
     let mut root = TableSchema::new("", &stream.name);
+    root.description = stream.description.clone();
     root.columns = sampled.remove(&stream.name).unwrap_or_default();
     root.primary_key = stream.primary_key.clone();
     for key in &stream.primary_key {

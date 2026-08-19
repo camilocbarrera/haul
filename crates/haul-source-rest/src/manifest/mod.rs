@@ -4,6 +4,7 @@
 //! prints, so the schema is the authoring guide.
 
 mod compile;
+pub mod docs;
 
 pub use compile::{compile, CompiledFlatten, CompiledStream, Connector, Incremental, Issue, Validation};
 

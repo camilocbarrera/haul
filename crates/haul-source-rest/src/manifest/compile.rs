@@ -35,7 +35,7 @@ pub struct Issue {
 }
 
 impl Issue {
-    fn new(pointer: impl Into<String>, message: impl Into<String>, fix: impl Into<String>) -> Self {
+    pub(crate) fn new(pointer: impl Into<String>, message: impl Into<String>, fix: impl Into<String>) -> Self {
         Self {
             pointer: pointer.into(),
             message: message.into(),
@@ -69,6 +69,7 @@ impl Validation {
 #[derive(Debug, Clone)]
 pub struct Connector {
     pub name: String,
+    pub description: Option<String>,
     pub base_url: String,
     pub auth: Option<Auth>,
     pub headers: Vec<(String, String)>,
@@ -78,6 +79,8 @@ pub struct Connector {
     /// Every secret the manifest references.
     pub secrets: Vec<String>,
     pub tests: TestSpec,
+    /// Table and column docs from `<name>.docs.yaml`, when present.
+    pub docs: super::docs::ConnectorDocs,
 }
 
 impl Connector {
@@ -130,6 +133,7 @@ pub struct CompiledFlatten {
 #[derive(Debug, Clone)]
 pub struct CompiledStream {
     pub name: String,
+    pub description: Option<String>,
     pub enabled: bool,
     pub path: String,
     pub method: HttpMethod,
@@ -569,6 +573,7 @@ pub fn compile(manifest: &Manifest) -> (Option<Connector>, Validation) {
             name.clone(),
             CompiledStream {
                 name: name.clone(),
+                description: spec.description.clone(),
                 enabled: spec.enabled,
                 path: spec.path.clone(),
                 method: spec.method.or(defaults.method).unwrap_or_default(),
@@ -634,6 +639,7 @@ pub fn compile(manifest: &Manifest) -> (Option<Connector>, Validation) {
     }
     let connector = Connector {
         name: manifest.name.clone(),
+        description: manifest.description.clone(),
         base_url: manifest.base_url.trim_end_matches('/').to_string(),
         auth: manifest.auth.clone(),
         headers,
@@ -642,6 +648,7 @@ pub fn compile(manifest: &Manifest) -> (Option<Connector>, Validation) {
         retry,
         secrets,
         tests,
+        docs: Default::default(),
     };
     (Some(connector), v)
 }

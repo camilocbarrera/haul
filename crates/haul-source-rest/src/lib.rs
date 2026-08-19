@@ -130,8 +130,19 @@ pub fn validate_manifest(path: &Path) -> Result<ValidationReport> {
             })
         }
     };
-    let (connector, validation) = compile(&manifest);
+    let (connector, mut validation) = compile(&manifest);
     let streams = connector.as_ref().map(summaries).unwrap_or_default();
+    match manifest::docs::ConnectorDocs::load(path) {
+        Ok(Some(docs)) => {
+            if let Some(connector) = &connector {
+                validation.warnings.extend(docs.issues(connector));
+            }
+        }
+        Ok(None) => {}
+        Err(e) => validation
+            .errors
+            .push(manifest::Issue::new("/docs", e.message, e.fix.unwrap_or_default())),
+    }
     let secrets = connector
         .as_ref()
         .map(|c| c.secrets.clone())
@@ -207,7 +218,8 @@ impl RestSource {
             )
         })?;
         let (connector, validation) = compile(&manifest);
-        let connector = connector.ok_or_else(|| invalid(manifest_path, &validation))?;
+        let mut connector = connector.ok_or_else(|| invalid(manifest_path, &validation))?;
+        connector.docs = manifest::docs::ConnectorDocs::load(manifest_path)?.unwrap_or_default();
 
         let scrub = Scrub {
             query_params: match &connector.auth {
