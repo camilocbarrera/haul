@@ -11,6 +11,7 @@ pub mod extract;
 pub mod http;
 pub mod manifest;
 pub mod metrics;
+pub mod openapi;
 pub mod paginate;
 pub mod path;
 pub mod records;

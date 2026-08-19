@@ -22,6 +22,25 @@ impl LiveTransport {
             .map_err(|e| HaulError::internal(format!("cannot build http client: {e}")))?;
         Ok(Self { client })
     }
+
+    /// GETs a document as text, such as an OpenAPI spec.
+    pub async fn fetch_text(&self, url: &str) -> Result<String> {
+        let response = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| HaulError::connection(format!("cannot fetch {url}: {e}")))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(HaulError::connection(format!("{url} answered {status}"))
+                .with_fix("Check the URL points at the raw file."));
+        }
+        response
+            .text()
+            .await
+            .map_err(|e| HaulError::connection(format!("cannot read {url}: {e}")))
+    }
 }
 
 #[async_trait]
