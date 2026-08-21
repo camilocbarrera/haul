@@ -12,6 +12,8 @@ use haul_core::state::{PipelineState, StateStore};
 use haul_core::system_columns::{Preset, SystemColumns};
 use haul_dest_duckdb::DuckDbDestination;
 use haul_engine::{RunOptions, RunReport};
+use haul_source_rest::manifest::docs::ConnectorDocs;
+use haul_source_rest::manifest::{compile, Manifest};
 use haul_source_rest::metrics::StreamMetrics;
 use haul_source_rest::{validate_manifest, HttpMode, RestOptions, RestSource, ValidationReport};
 use indexmap::IndexMap;
@@ -19,6 +21,69 @@ use serde::{Deserialize, Serialize};
 
 use crate::output::{table, Output};
 use crate::{HttpModeArg, TestArgs};
+
+pub async fn docs(output: &Output, manifest: &Path, openapi: &str, overwrite: bool) -> Result<u8> {
+    let (_, parsed) = Manifest::load(manifest)?;
+    let parsed = parsed.map_err(|issue| {
+        HaulError::validation(format!("manifest {} is invalid: {}", manifest.display(), issue.message))
+            .with_next_action(format!("haul connector validate {}", manifest.display()))
+    })?;
+    let (connector, _) = compile(&parsed);
+    let connector = connector.ok_or_else(|| {
+        HaulError::validation(format!("manifest {} does not compile", manifest.display()))
+            .with_next_action(format!("haul connector validate {}", manifest.display()))
+    })?;
+
+    let spec = haul_source_rest::openapi::load(openapi).await?;
+    let (generated, report) = haul_source_rest::openapi::import(&spec, &connector);
+    let existing = ConnectorDocs::load(manifest)?;
+    let kept_edits = existing.is_some() && !overwrite;
+    let merged = match existing {
+        Some(existing) if !overwrite => ConnectorDocs {
+            generated_from: generated.generated_from.clone(),
+            ..generated.overlay(&existing)
+        },
+        _ => generated,
+    };
+    let path = merged.save(manifest)?;
+
+    #[derive(Serialize)]
+    struct Doc<'a> {
+        ok: bool,
+        docs: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        generated_from: Option<&'a str>,
+        #[serde(flatten)]
+        report: &'a haul_source_rest::openapi::ImportReport,
+        kept_edits: bool,
+        next_actions: Vec<String>,
+    }
+    let doc = Doc {
+        ok: true,
+        docs: path.display().to_string(),
+        generated_from: merged.generated_from.as_deref(),
+        report: &report,
+        kept_edits,
+        next_actions: vec![
+            format!("haul connector validate {}", manifest.display()),
+            "haul plan <pipeline> to see descriptions on the planned tables".into(),
+        ],
+    };
+    output.emit(&doc, || {
+        let mut text = format!(
+            "wrote {}: {} tables, {} columns documented{}",
+            doc.docs,
+            report.tables,
+            report.columns,
+            if kept_edits { ", hand edits kept" } else { "" }
+        );
+        for unmatched in &report.unmatched {
+            text.push_str(&format!("\n  not in the spec: {unmatched}"));
+        }
+        text
+    });
+    Ok(0)
+}
 
 pub fn validate(output: &Output, manifest: &Path) -> Result<u8> {
     let report = validate_manifest(manifest)?;

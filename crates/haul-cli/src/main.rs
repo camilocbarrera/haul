@@ -124,6 +124,18 @@ enum ConnectorCommand {
     },
     /// Print the JSON Schema every manifest follows.
     Schema,
+    /// Describe a connector's tables and columns from the API's OpenAPI spec,
+    /// into <manifest>.docs.yaml next to the manifest. Hand edits are kept.
+    Docs {
+        /// Path to the manifest YAML.
+        manifest: PathBuf,
+        /// The OpenAPI 3 spec: a file path or an https URL, JSON or YAML.
+        #[arg(long)]
+        openapi: String,
+        /// Replace entries edited by hand instead of keeping them.
+        #[arg(long)]
+        overwrite: bool,
+    },
     /// Run a connector end to end into a scratch DuckDB and report readiness.
     Test(TestArgs),
 }
@@ -196,6 +208,11 @@ async fn main() -> ExitCode {
         Command::Connector { command } => match command {
             ConnectorCommand::Validate { manifest } => commands::connector::validate(&output, &manifest),
             ConnectorCommand::Schema => commands::connector::schema(&output),
+            ConnectorCommand::Docs {
+                manifest,
+                openapi,
+                overwrite,
+            } => commands::connector::docs(&output, &manifest, &openapi, overwrite).await,
             ConnectorCommand::Test(args) => commands::connector::test(&output, &args).await,
         },
     };
