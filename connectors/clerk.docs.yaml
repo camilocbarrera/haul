@@ -1,0 +1,187 @@
+# What the tables and columns of clerk.yaml mean. Discovery lays these docs over
+# the columns it infers; they become warehouse comments and _haul catalog rows.
+# Regenerate with `haul connector docs`: entries edited here are kept.
+generated_from: Clerk Backend API 2026-05-12 (OpenAPI)
+tables:
+  users:
+    description: One row per Clerk user, deleted users soft-deleted by the daily full read.
+    columns:
+      object:
+        description: String representing the object's type. Objects of the same type share the same value.
+        values:
+        - user
+      mfa_enabled_at:
+        description: Unix timestamp of when MFA was last enabled for this user. It should be noted that this field is not nullified if MFA is disabled.
+      mfa_disabled_at:
+        description: Unix timestamp of when MFA was last disabled for this user. It should be noted that this field is not nullified if MFA is enabled again.
+      password_last_updated_at:
+        description: Unix timestamp of when the user's password was last updated.
+      last_sign_in_at:
+        description: Unix timestamp of last sign-in.
+      banned:
+        description: Flag to denote whether user is banned or not.
+      locked:
+        description: Flag to denote whether user is currently locked, i.e. restricted from signing in or not.
+      deprovisioned:
+        description: Flag to denote whether user has been deprovisioned and is restricted from signing in.
+      lockout_expires_in_seconds:
+        description: The number of seconds remaining until the lockout period expires for a locked user. A null value for a locked user indicates that lockout never expires.
+      verification_attempts_remaining:
+        description: 'The number of verification attempts remaining until the user is locked. Null if account lockout is not enabled. Note: if a user is locked explicitly via the Backend API, they may still have verification attempts remaining.'
+      updated_at:
+        description: Unix timestamp of last update.
+      created_at:
+        description: Unix timestamp of creation.
+      delete_self_enabled:
+        description: If enabled, user can delete themselves via FAPI.
+      create_organization_enabled:
+        description: If enabled, user can create organizations via FAPI.
+      create_organizations_limit:
+        description: The maximum number of organizations the user can create. 0 means unlimited.
+      last_active_at:
+        description: Unix timestamp of the latest session activity, with day precision.
+      legal_accepted_at:
+        description: Unix timestamp of when the user accepted the legal requirements.
+      bypass_client_trust:
+        description: When set to `true`, the user will bypass Device Trust checks during sign-in.
+      first_name:
+        pii: name
+      last_name:
+        pii: name
+      username:
+        pii: name
+  user_email_addresses:
+    description: One row per email address on a Clerk user.
+    columns:
+      object:
+        description: String representing the object's type. Objects of the same type share the same value.
+        values:
+        - email_address
+      matches_sso_connection:
+        description: Indicates whether this email address domain matches an active enterprise connection.
+      created_at:
+        description: Unix timestamp of creation
+      updated_at:
+        description: Unix timestamp of creation
+      user_id:
+        description: The users row this row belongs to.
+        references: users.id
+      email_address:
+        pii: email
+  user_external_accounts:
+    description: One row per external sign-in account (Google, GitHub, ...) linked to a Clerk user.
+    columns:
+      object:
+        description: String representing the object's type. Objects of the same type share the same value.
+        values:
+        - external_account
+        - facebook_account
+        - google_account
+      provider_user_id:
+        description: The unique ID of the user in the external provider's system
+      email_address_verified:
+        description: Whether the email was verified by the OAuth provider at creation time. null = unknown (pre-migration data or custom OAuth providers), true = provider confirmed email was verified, false = provider confirmed email was NOT verified
+      avatar_url:
+        description: Please use `image_url` instead
+      created_at:
+        description: Unix timestamp of creation
+      updated_at:
+        description: Unix timestamp of creation
+      user_id:
+        description: The users row this row belongs to.
+        references: users.id
+      email_address:
+        pii: email
+      first_name:
+        pii: name
+      last_name:
+        pii: name
+      username:
+        pii: name
+  organizations:
+    description: One row per Clerk organization.
+    columns:
+      object:
+        values:
+        - organization
+      self_serve_sso_enabled:
+        description: Whether this organization can configure self-serve enterprise SSO.
+      created_at:
+        description: Unix timestamp of creation.
+      updated_at:
+        description: Unix timestamp of last update.
+      last_active_at:
+        description: Unix timestamp of last activity.
+      role_set_key:
+        description: The key of the [role set](https://clerk.com/docs/guides/organizations/control-access/role-sets) assigned to this organization.
+  organization_memberships:
+    description: A user's membership in an organization
+    columns:
+      object:
+        description: String representing the object's type. Objects of the same type share the same value.
+        values:
+        - organization_membership
+      public_metadata:
+        description: Metadata saved on the organization membership, accessible from both Frontend and Backend APIs
+      public_user_data:
+        description: An organization membership with public user data populated
+      created_at:
+        description: Unix timestamp of creation.
+      updated_at:
+        description: Unix timestamp of last update.
+  organization_invitations:
+    description: An organization invitation with public organization data populated
+    columns:
+      object:
+        description: String representing the object's type. Objects of the same type share the same value.
+        values:
+        - organization_invitation
+      public_inviter_data:
+        description: An organization inviter's public user data
+      expires_at:
+        description: Unix timestamp of expiration.
+      created_at:
+        description: Unix timestamp of creation.
+      updated_at:
+        description: Unix timestamp of last update.
+      email_address:
+        pii: email
+  api_keys:
+    description: One row per API key issued to an organization, revoked and expired included.
+    columns:
+      object:
+        values:
+        - api_key
+      expiration:
+        description: The timestamp for when the API key will expire, in milliseconds
+      last_used_at:
+        description: The timestamp for when the API key was last used, in milliseconds
+      created_at:
+        description: The timestamp for when the API key was created, in milliseconds
+      updated_at:
+        description: The timestamp for when the API key was last updated, in milliseconds
+  sessions:
+    description: One row per session of a user.
+    columns:
+      object:
+        description: String representing the object's type. Objects of the same type share the same value.
+        values:
+        - session
+      status:
+        values:
+        - active
+        - revoked
+        - ended
+        - expired
+        - removed
+        - abandoned
+        - replaced
+        - pending
+      expire_at:
+        description: Unix timestamp of expiration.
+      abandon_at:
+        description: Unix timestamp of abandonment.
+      updated_at:
+        description: Unix timestamp of last update.
+      created_at:
+        description: Unix timestamp of creation.

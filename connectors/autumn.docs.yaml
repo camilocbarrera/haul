@@ -1,0 +1,429 @@
+# What the tables and columns of autumn.yaml mean. Discovery lays these docs over
+# the columns it infers; they become warehouse comments and _haul catalog rows.
+# Regenerate with `haul connector docs`: entries edited here are kept.
+generated_from: Autumn API 2.4.0 (OpenAPI)
+tables:
+  customers:
+    columns:
+      id:
+        description: Your unique identifier for the customer.
+      name:
+        description: The name of the customer.
+        pii: name
+      email:
+        description: The email address of the customer.
+        pii: email
+      created_at:
+        description: Timestamp of customer creation in milliseconds since epoch.
+      fingerprint:
+        description: 'A unique identifier (eg. serial number) to de-duplicate customers across devices or browsers. For example: apple device ID.'
+      stripe_id:
+        description: Stripe customer ID.
+      env:
+        description: The environment this customer was created in.
+        values:
+        - sandbox
+        - live
+      metadata:
+        description: The metadata for the customer.
+      send_email_receipts:
+        description: Whether to send email receipts to the customer.
+      billing_controls:
+        description: Billing controls for the customer (auto top-ups, etc.)
+      licenses:
+        description: License seat pools granted by the customer's plans, with seat counts.
+      config:
+        description: Configuration for the customer.
+      processors:
+        description: Payment processors this customer is connected to (Stripe, Vercel, RevenueCat). Omitted entirely when the customer has not been created in any processor.
+  customer_subscriptions:
+    description: Active and scheduled recurring plans that this customer has attached.
+    columns:
+      id:
+        description: The unique identifier of this subscription. If a subscription_id was provided at attach time, it is used; otherwise, falls back to the internal ID.
+      plan:
+        description: The full plan object if expanded.
+      plan_id:
+        description: The unique identifier of the subscribed plan.
+      auto_enable:
+        description: Whether the plan was automatically enabled for the customer.
+      add_on:
+        description: Whether this is an add-on plan rather than a base subscription.
+      status:
+        description: Current status of the subscription.
+        values:
+        - active
+        - scheduled
+      past_due:
+        description: Whether the subscription has overdue payments.
+      canceled_at:
+        description: Timestamp when the subscription was canceled, or null if not canceled.
+      expires_at:
+        description: Timestamp when the subscription will expire, or null if no expiry set.
+      trial_ends_at:
+        description: Timestamp when the trial period ends, or null if not on trial.
+      started_at:
+        description: Timestamp when the subscription started.
+      current_period_start:
+        description: Start timestamp of the current billing period.
+      current_period_end:
+        description: End timestamp of the current billing period.
+      quantity:
+        description: Number of units of this subscription (for per-seat plans).
+      scope:
+        description: Whether this subscription is attached at the customer level or entity level.
+        values:
+        - customer
+        - entity
+      customer_id:
+        description: The customers row this row belongs to.
+        references: customers.id
+  customer_purchases:
+    description: One-time purchases made by the customer.
+    columns:
+      plan:
+        description: The full plan object if expanded.
+      plan_id:
+        description: The unique identifier of the purchased plan.
+      expires_at:
+        description: Timestamp when the purchase expires, or null for lifetime access.
+      started_at:
+        description: Timestamp when the purchase was made.
+      quantity:
+        description: Number of units purchased.
+      scope:
+        description: Whether this purchase is attached at the customer level or entity level.
+        values:
+        - customer
+        - entity
+      customer_id:
+        description: The customers row this row belongs to.
+        references: customers.id
+      index:
+        description: Position in the purchases list, from 0.
+  customer_balances:
+    description: Feature balances keyed by feature ID, showing usage limits and remaining amounts.
+    columns:
+      feature_id:
+        description: The feature ID this balance is for.
+      feature:
+        description: The full feature object if expanded.
+      granted:
+        description: Total balance granted (included + prepaid).
+      remaining:
+        description: Remaining balance available for use.
+      usage:
+        description: Total usage consumed in the current period.
+      unlimited:
+        description: Whether this feature has unlimited usage.
+      overage_allowed:
+        description: Whether usage beyond the granted balance is allowed (with overage charges).
+      max_purchase:
+        description: Maximum quantity that can be purchased as a top-up, or null for unlimited.
+      next_reset_at:
+        description: Timestamp when the balance will reset, or null for no reset.
+      breakdown:
+        description: Detailed breakdown of balance sources when stacking multiple plans or grants.
+      rollovers:
+        description: Rollover balances carried over from previous periods.
+      customer_id:
+        description: The customers row this row belongs to.
+        references: customers.id
+  customer_flags:
+    description: Boolean feature flags keyed by feature ID, showing enabled access for on/off features.
+    columns:
+      id:
+        description: The unique identifier for this flag.
+      plan_id:
+        description: The plan ID this flag originates from, or null for standalone flags.
+      expires_at:
+        description: Timestamp when this flag expires, or null for no expiration.
+      feature_id:
+        description: The feature ID this flag is for.
+      feature:
+        description: The full feature object if expanded.
+      customer_id:
+        description: The customers row this row belongs to.
+        references: customers.id
+  plans:
+    description: A plan defines features, pricing, entitlements, assignable licenses, and derived variants.
+    columns:
+      id:
+        description: Unique identifier for the plan.
+      name:
+        description: Display name of the plan.
+      description:
+        description: Optional description of the plan.
+      group:
+        description: Group identifier for organizing related plans. Plans in the same group are mutually exclusive.
+      version:
+        description: Version number of the plan. Incremented when plan configuration changes.
+      version_slug:
+        description: User-facing version identity. Defaults to v{n} when the version is minted.
+      active:
+        description: Whether this is the active version of the plan. At most one version is active.
+      add_on:
+        description: Whether this is an add-on plan that can be attached alongside a main plan.
+      auto_enable:
+        description: If true, this plan is automatically attached when a customer is created. Used for free plans.
+      price:
+        description: Base recurring price for the plan. Null for free plans or usage-only plans.
+      processors:
+        description: Payment processors this plan is connected to. Omitted when unset.
+      free_trial:
+        description: Free trial configuration. If set, new customers can try this plan before being charged.
+      created_at:
+        description: Unix timestamp (ms) when the plan was created.
+      env:
+        description: Environment this plan belongs to ('sandbox' or 'live').
+        values:
+        - sandbox
+        - live
+      archived:
+        description: Whether the plan is archived. Archived plans cannot be attached to new customers.
+      config:
+        description: Miscellaneous plan-level configuration flags.
+      billing_controls:
+        description: Plan-level billing controls used as customer defaults.
+      metadata:
+        description: Arbitrary key-value metadata defined by you for your own use. Shared across all versions of the plan.
+      base_variant_id:
+        description: Deprecated. Use variant_details.base_plan_id instead. If this is a variant, the ID of the base plan it was created from.
+      variant_details:
+        description: Details about how this variant relates to its latest base plan.
+      licenses:
+        description: Plans offered as assignable licenses under this plan. Omitted when the plan has none.
+      variants:
+        description: Variant plans derived from this base plan. Omitted when the plan has none.
+  plan_items:
+    description: Feature configurations included in this plan. Each item defines included units, pricing, and reset behavior for a feature.
+    columns:
+      threshold_billing:
+        description: Bills this many feature units when outstanding overage reaches it.
+      feature_id:
+        description: The ID of the feature this item configures.
+      feature:
+        description: The full feature object if expanded.
+      included:
+        description: Number of free units included. For consumable features, balance resets to this number each interval.
+      unlimited:
+        description: Whether the customer has unlimited access to this feature.
+      pooled:
+        description: Whether entity-level grants contribute to a shared customer balance.
+      reset:
+        description: Reset configuration for consumable features. Null for non-consumable features like seats where usage persists across billing cycles.
+      price:
+        description: Pricing configuration for usage beyond included units. Null if feature is entirely free.
+      display:
+        description: Display text for showing this item in pricing pages.
+      rollover:
+        description: Rollover configuration for unused units. If set, unused included units roll over to the next period.
+      feature_override:
+        description: Overrides fields of this item's feature for customers on this plan (e.g. a credit system's credit_schema).
+      plan_id:
+        description: The plans row this row belongs to.
+        references: plans.id
+      plan_version:
+        description: The plans row this row belongs to.
+        references: plans.version
+      index:
+        description: Position in the items list, from 0.
+  features:
+    columns:
+      id:
+        description: The unique identifier for this feature, used in /check and /track calls.
+      name:
+        description: Human-readable name displayed in the dashboard and billing UI.
+      type:
+        description: 'Feature type: ''boolean'' for on/off access, ''metered'' for usage-tracked features, ''credit_system'' for unified credit pools, ''ai_credit_system'' for model-based token pricing.'
+        values:
+        - boolean
+        - metered
+        - credit_system
+        - ai_credit_system
+      consumable:
+        description: 'For metered features: true if usage resets periodically (API calls, credits), false if allocated persistently (seats, storage).'
+      event_names:
+        description: Event names that trigger this feature's balance. Allows multiple features to respond to a single event.
+      credit_schema:
+        description: 'For classic credit systems: maps metered features to flat or graduated credit costs.'
+      model_markups:
+        description: Per-model markup overrides for AI credit systems.
+      default_markup:
+        description: Default percentage markup for AI credit systems. Use -100 to make usage free.
+      provider_markups:
+        description: Per-provider default markup percentages for AI credit systems.
+      display:
+        description: Display names for the feature in billing UI and customer-facing components.
+      archived:
+        description: Whether the feature is archived and hidden from the dashboard.
+      processors:
+        description: Processor mappings for this feature. Present when a Stripe product or meter is set.
+  invoices:
+    columns:
+      plan_ids:
+        description: Array of plan IDs included in this invoice
+      stripe_id:
+        description: The Stripe invoice ID
+      processor_type:
+        description: The billing processor that owns this invoice.
+        values:
+        - stripe
+        - revenuecat
+      status:
+        description: The status of the invoice
+      total:
+        description: The total amount of the invoice
+      currency:
+        description: The currency code for the invoice
+      created_at:
+        description: Timestamp when the invoice was created
+      hosted_invoice_url:
+        description: URL to the Stripe-hosted invoice page
+      id:
+        description: The Autumn invoice ID
+      customer_id:
+        description: The ID of the customer this invoice belongs to. Null for customers created without an ID.
+      entity_id:
+        description: The ID of the entity this invoice belongs to, if entity-scoped
+      amount_paid:
+        description: The amount paid on the invoice. Null on invoices recorded before amounts paid were tracked.
+      refunded_amount:
+        description: The total amount refunded on the invoice
+  invoice_line_items:
+    description: Line items on the invoice, one per line as shown in Stripe. Capped at 100. Empty for invoices recorded before line item storage.
+    columns:
+      description:
+        description: Description of the invoice line item
+      period_start:
+        description: Timestamp when the billing period starts
+      period_end:
+        description: Timestamp when the billing period ends
+      plan_id:
+        description: The plan this line item came from. Null for lines with no Autumn plan behind them.
+      feature_id:
+        description: The ID of the feature associated with this line item
+      feature_name:
+        description: The name of the feature associated with this line item
+      quantity:
+        description: Quantity actually charged on this line. Null on fixed-price lines.
+      amount:
+        description: Amount charged on this line, pre-discount and pre-tax. Negative for credits.
+      entities:
+        description: How this line splits by entity. Empty for customer-level lines. Only populated for invoices finalized after entity attribution shipped.
+      invoice_id:
+        description: The invoices row this row belongs to.
+        references: invoices.id
+      index:
+        description: Position in the items list, from 0.
+  events:
+    columns:
+      id:
+        description: Event ID (KSUID)
+      timestamp:
+        description: Event timestamp (epoch milliseconds)
+      feature_id:
+        description: ID of the feature that the event belongs to
+      customer_id:
+        description: Customer identifier
+      value:
+        description: Event value/count
+      properties:
+        description: Event properties (JSON)
+  event_deductions:
+    description: Per-balance breakdown of what this event deducted. Null for events ingested before deductions were tracked; an empty array means the event was accepted but no balance moved.
+    columns:
+      balance_id:
+        description: ID of the underlying balance row that was deducted from (customer_entitlement or rollover).
+      feature_id:
+        description: The feature this balance belongs to.
+      plan_id:
+        description: ID of the plan/product this balance belongs to. Null when the balance can't be attributed to a single plan (e.g. it spans multiple).
+      reset:
+        description: Reset configuration for the balance this deduction came from, or null if the balance doesn't reset.
+      value:
+        description: Amount deducted from this balance. Positive when usage was consumed, negative when credit was restored (e.g. a refund via negative track value).
+      event_id:
+        description: The events row this row belongs to.
+        references: events.id
+      index:
+        description: Position in the deductions list, from 0.
+  entities:
+    columns:
+      id:
+        description: The unique identifier of the entity
+      name:
+        description: The name of the entity
+      customer_id:
+        description: The customer ID this entity belongs to
+      feature_id:
+        description: The feature ID this entity belongs to
+      created_at:
+        description: Unix timestamp when the entity was created
+      env:
+        description: The environment (sandbox/live)
+        values:
+        - sandbox
+        - live
+      billing_controls:
+        description: Billing controls for the entity.
+      invoices:
+        description: Invoices for this entity (only included when expand=invoices)
+  coupons:
+    columns:
+      id:
+        description: The unique identifier for the coupon.
+      name:
+        description: A human-readable name for the coupon.
+      type:
+        description: 'The type of discount: percentage_discount, fixed_discount, or invoice_credits.'
+        values:
+        - percentage_discount
+        - fixed_discount
+        - invoice_credits
+      value:
+        description: The discount value. A percentage for percentage_discount, or an amount for fixed_discount / invoice_credits.
+      duration:
+        description: How long the coupon applies once redeemed.
+      plan_ids:
+        description: The plan IDs the coupon applies to, or null when it applies to all plans.
+      promo_codes:
+        description: The promo codes customers can use to redeem the coupon.
+      created_at:
+        description: The Unix timestamp (in milliseconds) when the coupon was created.
+  feature_grants:
+    columns:
+      id:
+        description: The unique identifier for the feature grant.
+      name:
+        description: A human-readable name for the feature grant.
+      grants:
+        description: The feature grants awarded when the grant is redeemed.
+      promo_codes:
+        description: The promo codes customers can use to redeem the feature grant.
+      created_at:
+        description: The Unix timestamp (in milliseconds) when the feature grant was created.
+  referral_programs:
+    columns:
+      id:
+        description: The unique identifier for the referral program.
+      reward_id:
+        description: The ID of the reward granted when a code is redeemed.
+      redeem_on:
+        description: 'When the reward is granted: on redemption, or when the redeemer checks out.'
+        values:
+        - customer_creation
+        - checkout
+      received_by:
+        description: 'Who receives the reward: the referrer only, or both parties.'
+        values:
+        - referrer
+        - all
+      max_redemptions:
+        description: The maximum number of times a referral code can be redeemed.
+      plan_ids:
+        description: The plans whose checkout triggers the reward. Only used when redeem_on is checkout.
+      exclude_trial:
+        description: Whether checkouts that start a trial should skip granting the reward.
+      created_at:
+        description: The Unix timestamp (in milliseconds) when the referral program was created.
