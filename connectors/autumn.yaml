@@ -24,6 +24,7 @@ defaults:
 
 streams:
   customers:
+    description: One row per Autumn customer.
     path: /customers.list
     primary_key: id
     flatten:
@@ -33,6 +34,7 @@ streams:
       flags:         { table: customer_flags, kind: map, key_column: feature_id, primary_key: [customer_id, feature_id], parent_key: customer_id }
 
   plans:
+    description: One row per plan version, archived versions included.
     path: /plans.list
     body: { all_versions: true, include_archived: true }
     paginator: none
@@ -41,17 +43,20 @@ streams:
       items: { table: plan_items, index_column: index, primary_key: [plan_id, plan_version, index], parent_key: [plan_id, plan_version] }
 
   features:
+    description: One row per feature that plans grant or meter.
     path: /features.list
     paginator: none
     primary_key: id
 
   invoices:
+    description: One row per invoice.
     path: /invoices.list
     primary_key: id
     flatten:
       items: { table: invoice_line_items, index_column: index, primary_key: [invoice_id, index], parent_key: invoice_id }
 
   events:
+    description: One row per usage event reported to Autumn.
     path: /events.list
     primary_key: id
     body: { custom_range: { start: "{incremental.start}", end: "{incremental.end}" } }
@@ -60,11 +65,13 @@ streams:
       deductions: { table: event_deductions, index_column: index, primary_key: [event_id, index], parent_key: event_id }
 
   entities:
+    description: One row per entity a customer has, such as a seat or a workspace.
     enabled: false
     path: /entities.list
     primary_key: [customer_id, id]
 
   coupons:
+    description: One row per coupon.
     enabled: false
     path: /rewards.list
     records: coupons
@@ -72,6 +79,7 @@ streams:
     primary_key: id
 
   feature_grants:
+    description: One row per feature grant reward.
     enabled: false
     path: /rewards.list
     records: feature_grants
@@ -79,6 +87,7 @@ streams:
     primary_key: id
 
   referral_programs:
+    description: One row per referral program.
     enabled: false
     path: /referral_programs.list
     paginator: none

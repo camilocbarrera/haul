@@ -23,6 +23,7 @@ defaults:
 
 streams:
   users:
+    description: One row per Clerk user, deleted users soft-deleted by the daily full read.
     path: /users
     records: $
     params: { order_by: "-updated_at" }
@@ -35,11 +36,13 @@ streams:
       external_accounts: { table: user_external_accounts, primary_key: id, parent_key: user_id }
 
   organizations:
+    description: One row per Clerk organization.
     path: /organizations
     params: { include_members_count: true }
     primary_key: id
 
   organization_memberships:
+    description: One row per user's membership in an organization, with their role.
     path: /organization_memberships
     primary_key: id
     derive:
@@ -47,12 +50,14 @@ streams:
       organization_id: organization.id
 
   organization_invitations:
+    description: One row per invitation to join an organization.
     path: /organization_invitations
     primary_key: id
     # Invitation URLs are credentials.
     block: [url]
 
   api_keys:
+    description: One row per API key issued to an organization, revoked and expired included.
     path: /api_keys
     parent: organizations
     params: { subject: "{parent.id}", include_invalid: "true" }
@@ -61,6 +66,7 @@ streams:
 
   # One call per user, and Clerk purges old sessions: off until needed.
   sessions:
+    description: One row per session of a user.
     enabled: false
     path: /sessions
     records: $
