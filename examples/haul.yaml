@@ -7,6 +7,7 @@ sources:
   platform:
     type: postgres
     url: ${env:PLATFORM_DATABASE_URL}     # port 5432 on PlanetScale, never the pooler
+    description: Croma platform database on PlanetScale Postgres, with the API request log and terms acceptances.
   clerk:
     type: rest
     manifest: connectors/clerk.yaml       # reads CLERK_SECRET_KEY
@@ -35,6 +36,19 @@ pipelines:
       public.requests:
         mode: incremental
         cursor: created_at
+        description: One row per API call to the Croma platform.
+        columns:
+          organization_clerk_id: { description: Clerk organization that made the call. }
+          api_key_clerk_id: { description: Clerk API key used for the call. }
+          endpoint: { description: API endpoint called. }
+          status: { description: HTTP status the API answered. }
+          cache_hit: { description: True when the answer came from cache. }
+          duration_ms: { description: Time to answer., unit: milliseconds }
+          created_at: { description: When the call arrived (UTC). }
+      public.terms_acceptances:
+        mode: auto
+        full_refresh_every: 24h
+        description: One row per terms version an organization accepted on the platform.
       "public.*":
         mode: auto
         full_refresh_every: 24h # catch rows deleted at the source
