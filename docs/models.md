@@ -81,6 +81,16 @@ so a failed run leaves the previous version in place.
 | `org_usage_daily` | organization, day, endpoint | platform request log |
 | `org_billing` | Autumn customer | subscriptions, credits balance, 30-day usage events, invoices |
 | `org_overview` | organization | the three above, plus an `attention` flag |
+| `team_users` (view) | user | Clerk users with a verified team email, plus members of listed team organizations |
+| `team_orgs` (view) | organization | organizations whose members are all team users |
+| `api_calls` (view) | API call | platform request log, with channel (api or mcp), auth, market, data source and error kind |
+| `org_profiles` | organization | identity, billing and `api_calls`: first call, usage, errors, day-one signals, `stage` and `recency` |
+| `org_active_weeks` | organization, basis, week offset | `org_profiles` and `api_calls`: calls per week since signup or first call |
+| `org_retention_weekly` | basis, cohort week, week offset | `org_active_weeks`, team excluded |
+| `error_groups` | status, error code, endpoint | `api_calls`: volume, 24 h and 7 day trend, affected orgs, latest request ids |
 
 Autumn customers are keyed by the Clerk organization id, which is what makes
-the cross-source join exact.
+the cross-source join exact. Error kinds: `upstream` (a government source down
+or busy), `limit` (429, 402), `platform` (other 5xx) and `request` (other 4xx).
+Croma BI (`apps/bi` in the Croma monorepo) reads these models, so a column rename
+here is a change there too.
