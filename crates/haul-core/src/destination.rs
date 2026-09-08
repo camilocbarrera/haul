@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use crate::context::{SqlInspection, WarehouseContext};
 use crate::error::Result;
 use crate::schema::Column;
 use crate::source::CheckReport;
@@ -123,6 +124,8 @@ pub struct ModelSpec<'a> {
     pub description: Option<&'a str>,
     /// Descriptions of output columns, by column name.
     pub columns: &'a IndexMap<String, String>,
+    /// Tables and models the SQL reads, as `schema.name`, recorded as lineage.
+    pub reads: &'a [String],
 }
 
 /// What building a model produced.
@@ -144,6 +147,17 @@ pub trait ModelTarget: Send + Sync {
     /// Tables and views that exist, as `(schema, name)`, so models can check
     /// what they read before running.
     fn tables(&self) -> Result<Vec<(String, String)>>;
+}
+
+/// What haul documented about a warehouse, read without writing to it, for
+/// `haul context`.
+pub trait ContextSource: Send + Sync {
+    /// Every documented table and model with its columns, origin, freshness
+    /// and lineage.
+    fn context(&self) -> Result<WarehouseContext>;
+
+    /// Parses one query and plans it against the warehouse, without running it.
+    fn inspect(&self, sql: &str) -> Result<SqlInspection>;
 }
 
 #[async_trait]
