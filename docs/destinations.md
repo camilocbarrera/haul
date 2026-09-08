@@ -24,9 +24,10 @@ destinations:
    local memory for `motherduck`. New columns and wider types evolve the
    target as they arrive.
 3. `motherduck` uploads each staged table once.
-4. One transaction applies every table under its write mode and writes the
-   stream's new cursor to `_haul.state`. If anything fails, nothing is
-   applied and the cursor does not move.
+4. One transaction applies every table under its write mode, the comments and
+   `_haul` catalog rows that changed, and the stream's new cursor in
+   `_haul.state`. If anything fails, nothing is applied and the cursor does
+   not move.
 
 Tables with no staged rows are skipped, except under `replace`, where an empty
 full read still soft-deletes what the source no longer has.
@@ -46,8 +47,9 @@ data it describes.
 
 haul writes only to schemas it owns: one per source (`platform_public`,
 `clerk`, ...), `analytics` for models, `haul_stage` for staging and `_haul` for
-state. Other schemas and tables in the database are left alone, so an existing
-DuckDB file or MotherDuck database works as a destination. An existing table
+state and the catalog (`sources`, `tables`, `columns`; see
+`docs/metadata.md`). Other schemas and tables in the database are left alone,
+so an existing DuckDB file or MotherDuck database works as a destination. An existing table
 with a synced table's name is evolved, never dropped.
 
 For MotherDuck, an existing database is attached as is, so a token that can

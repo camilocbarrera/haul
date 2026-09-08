@@ -101,6 +101,12 @@ Timestamps: numbers in `timestamps.fields` are epoch values in `unit`; RFC 3339
 strings in those fields and in the incremental cursor are parsed. Types widen
 across records and runs and never narrow.
 
+## Docs
+
+Each stream takes a one-line `description`. Column docs live next to the
+manifest in `<name>.docs.yaml`, usually generated with `haul connector docs
+<manifest> --openapi <spec>` and then edited by hand. See `docs/metadata.md`.
+
 ## Tests
 
 ```yaml

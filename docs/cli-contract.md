@@ -52,6 +52,7 @@ haul models list
 haul models run [--select model ...]
 haul connector validate <manifest>
 haul connector schema
+haul connector docs <manifest> --openapi <file|url> [--overwrite]
 haul connector test <manifest> [--http live|record|replay] [--cassette path] [--limit N] [--stream name ...] [--update-snapshot]
 ```
 

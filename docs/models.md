@@ -23,12 +23,17 @@ its tables through `source()`, plus every model downstream of them through
 ```sql
 -- description: One row per organization across identity, usage and billing.
 -- materialized: table            -- or view
+-- column calls: API calls in the last 30 days.
 select o.id, count(r.id) as calls
 from {{ source('clerk', 'organizations') }} o
 left join {{ source('platform', 'public.requests') }} r on r.organization_clerk_id = o.id
 left join {{ ref('org_billing') }} b on b.customer_id = o.id
 group by o.id
 ```
+
+`-- column <name>: <text>` lines describe output columns. Descriptions become
+comments on the warehouse table and its columns, and rows in `_haul.columns`;
+see `docs/metadata.md`.
 
 Two template calls, and only these two:
 
