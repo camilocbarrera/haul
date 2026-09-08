@@ -15,6 +15,8 @@ Working name. Private, nothing published.
 - **Merge, replace and append**, with soft deletes; each stream's tables and
   cursor commit in one transaction, and state lives in the warehouse.
 - **SQL models** with `source()` and `ref()`, rebuilt after the syncs they read.
+- **Metadata**: descriptions and semantics from Postgres comments, OpenAPI specs,
+  haul.yaml and models, as warehouse comments and `_haul` catalog tables.
 - **`_haul_*` system columns**, or the `fivetran` preset for migrations.
 
 ## Quickstart
