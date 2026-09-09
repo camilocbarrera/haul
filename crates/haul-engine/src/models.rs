@@ -246,6 +246,20 @@ impl ModelSet {
             .collect()
     }
 
+    /// The tables and models a model reads, as `schema.name`: its `ref()`s,
+    /// then its `source()`s.
+    pub fn reads(&self, model: &Model) -> Vec<String> {
+        model
+            .depends_on
+            .iter()
+            .map(|name| format!("{}.{name}", self.schema))
+            .chain(model.sources.iter().map(|reference| {
+                let table = self.source_table(reference);
+                format!("{}.{}", table.schema, table.name)
+            }))
+            .collect()
+    }
+
     /// What a sync of `pipeline` makes stale: models reading its tables, and
     /// every model downstream of them, in run order.
     pub fn affected_by(&self, pipeline: &str) -> Vec<String> {
@@ -398,6 +412,24 @@ pub fn parse(name: &str, path: &Path, text: &str) -> Result<Model> {
     })
 }
 
+/// SQL written like a model, such as a query to check, with its template calls
+/// replaced. Unlike a model run, `ref()` names are not checked against the
+/// models directory; the warehouse reports what does not exist.
+pub fn compile_text(path: &Path, text: &str, schema: &str, sources: &Sources<'_>) -> Result<String> {
+    let model = parse("query", path, text)?;
+    model
+        .parts
+        .iter()
+        .map(|part| {
+            Ok(match part {
+                Part::Sql(sql) => sql.clone(),
+                Part::Ref(name) => format!("{}.{}", quote(schema), quote(name)),
+                Part::Source(reference) => sources.resolve(reference)?.quoted(),
+            })
+        })
+        .collect()
+}
+
 /// Loads every `.sql` file in `dir`, orders the models by dependency and
 /// resolves their sources.
 pub fn load(dir: &Path, schema: &str, sources: &Sources<'_>) -> Result<ModelSet> {
@@ -548,6 +580,7 @@ pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Resul
         } else {
             let started = Instant::now();
             let sql = set.compile(model);
+            let reads = set.reads(model);
             let outcome = target.materialize(&ModelSpec {
                 schema: &set.schema,
                 name: &model.name,
@@ -555,6 +588,7 @@ pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Resul
                 view: model.materialized == Materialization::View,
                 description: model.description.as_deref(),
                 columns: &model.columns,
+                reads: &reads,
             });
             result.duration_ms = started.elapsed().as_millis();
             match outcome {
@@ -658,6 +692,30 @@ pipelines:
     }
 
     #[test]
+    fn standalone_queries_compile_without_the_models_directory() {
+        let config = config();
+        let sources = Sources::new(&config, "local");
+        let compiled = compile_text(
+            Path::new("panel.sql"),
+            "select count(*) from {{ ref('not_a_model_yet') }} join {{ source('clerk', 'users') }} using (id)",
+            "analytics",
+            &sources,
+        )
+        .unwrap();
+        assert_eq!(
+            compiled,
+            r#"select count(*) from "analytics"."not_a_model_yet" join "identity"."users" using (id)"#
+        );
+        let unknown = compile_text(
+            Path::new("panel.sql"),
+            "select * from {{ source('stripe', 'charges') }}",
+            "analytics",
+            &sources,
+        );
+        assert!(unknown.unwrap_err().message.contains("no source named stripe"));
+    }
+
+    #[test]
     fn headers_refs_sources_and_compilation() {
         let m = model(
             "org_overview",
@@ -683,6 +741,14 @@ pipelines:
         )
         .unwrap();
         let overview = set.models.iter().find(|m| m.name == "org_overview").unwrap();
+        assert_eq!(
+            set.reads(overview),
+            vec![
+                "analytics.org_identity",
+                "analytics.org_billing",
+                "platform_public.requests"
+            ]
+        );
         assert_eq!(
             set.compile(overview).lines().last().unwrap(),
             r#"select * from "analytics"."org_identity" i join "analytics"."org_billing" b using (id) join "platform_public"."requests" r using (id)"#
