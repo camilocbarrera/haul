@@ -27,6 +27,8 @@ pub(crate) struct TableEntry {
     pub source_table: Option<String>,
     pub description: Option<String>,
     pub primary_key: Vec<String>,
+    /// For models, the tables and models they read, as `schema.name`.
+    pub reads: Vec<String>,
     pub columns: Vec<ColumnEntry>,
 }
 
@@ -83,8 +85,10 @@ impl WarehouseCatalog {
                  description VARCHAR,
                  primary_key VARCHAR,
                  fingerprint VARCHAR NOT NULL,
-                 updated_at TIMESTAMP WITH TIME ZONE NOT NULL
+                 updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                 reads VARCHAR
              );
+             ALTER TABLE {tables} ADD COLUMN IF NOT EXISTS reads VARCHAR;
              CREATE TABLE IF NOT EXISTS {columns} (
                  schema_name VARCHAR NOT NULL,
                  table_name VARCHAR NOT NULL,
@@ -147,7 +151,8 @@ impl WarehouseCatalog {
         let mut sql = format!(
             "DELETE FROM {tables} WHERE schema_name = {schema} AND table_name = {name};
              DELETE FROM {columns} WHERE schema_name = {schema} AND table_name = {name};
-             INSERT INTO {tables} VALUES ({schema}, {name}, {kind}, {pipeline}, {source}, {source_table}, {description}, {primary_key}, {fp}, now());",
+             INSERT INTO {tables} (schema_name, table_name, kind, pipeline, source, source_table, description, primary_key, fingerprint, updated_at, reads)
+             VALUES ({schema}, {name}, {kind}, {pipeline}, {source}, {source_table}, {description}, {primary_key}, {fp}, now(), {reads});",
             tables = self.tables,
             columns = self.columns,
             kind = literal(entry.kind),
@@ -157,6 +162,11 @@ impl WarehouseCatalog {
             description = nullable(entry.description.as_deref()),
             primary_key = nullable((!entry.primary_key.is_empty()).then(|| entry.primary_key.join(", ")).as_deref()),
             fp = literal(&fingerprint),
+            reads = nullable(
+                (!entry.reads.is_empty())
+                    .then(|| serde_json::to_string(&entry.reads).unwrap_or_default())
+                    .as_deref()
+            ),
         );
         if !entry.columns.is_empty() {
             let rows: Vec<String> = entry

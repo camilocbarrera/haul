@@ -18,6 +18,7 @@ fn model<'a>(name: &'a str, sql: &'a str, view: bool, columns: &'a IndexMap<Stri
         view,
         description: None,
         columns,
+        reads: &[],
     }
 }
 

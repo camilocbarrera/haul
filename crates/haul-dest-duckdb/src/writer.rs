@@ -512,6 +512,7 @@ impl TableStage {
             source_table: Some(self.table.source_table.clone()),
             description: self.table.description.clone(),
             primary_key: self.table.primary_key.clone(),
+            reads: vec![],
             columns,
         }
     }

@@ -11,6 +11,7 @@
 //! cast between them is the only place types are translated.
 
 mod catalog;
+mod reader;
 mod state;
 mod types;
 mod writer;
@@ -28,6 +29,7 @@ use haul_core::state::StateBackend;
 use haul_core::types::CanonicalType;
 use indexmap::IndexMap;
 
+pub use reader::WarehouseReader;
 pub use state::STATE_SCHEMA;
 pub use types::{duckdb_type, staging_type};
 
@@ -123,44 +125,7 @@ impl DuckDbDestination {
     /// the MotherDuck extension on this connection only and never appears in
     /// errors or output.
     pub fn motherduck(database: &str, token: &str) -> Result<Self> {
-        if database.is_empty()
-            || !database
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-            || database.starts_with(|c: char| c.is_ascii_digit())
-        {
-            return Err(
-                HaulError::config(format!("{database:?} is not a usable MotherDuck database name"))
-                    .with_fix("Use letters, digits, `_` or `-`, starting with a letter, for example `croma`."),
-            );
-        }
-        let user_agent = format!("haul/{}", env!("CARGO_PKG_VERSION"));
-        let config = Config::default()
-            .with("custom_user_agent", &user_agent)
-            .map_err(|e| HaulError::internal(format!("cannot configure duckdb: {e}")).with_source(e))?;
-        let conn = in_memory(config)?;
-        conn.execute_batch("INSTALL motherduck; LOAD motherduck;").map_err(|e| {
-            HaulError::connection(format!("cannot load the MotherDuck extension: {e}"))
-                .with_fix("The extension downloads on first use; check the network, or preinstall it for this DuckDB version.")
-                .with_source(e)
-        })?;
-        // Never attach the driver error here: it could echo the statement.
-        conn.execute_batch(&format!("SET motherduck_token = {}", literal(token)))
-            .map_err(|_| {
-                HaulError::auth("cannot set the MotherDuck token")
-                    .with_fix("Check MOTHERDUCK_TOKEN holds a read_write token from MotherDuck settings.")
-            })?;
-        // An existing database is attached as is, so a token that may write to
-        // it but not create databases works. Only a missing one is created.
-        let attach = format!("ATTACH IF NOT EXISTS {}", literal(&format!("md:{database}")));
-        if let Err(e) = conn.execute_batch(&attach) {
-            let text = e.to_string();
-            if !text.contains("no database/share named") {
-                return Err(motherduck_error(database, "open", e));
-            }
-            conn.execute_batch(&format!("CREATE DATABASE IF NOT EXISTS {}; {attach};", quote(database)))
-                .map_err(|e| motherduck_error(database, "create", e))?;
-        }
+        let conn = motherduck_connection(database, token, true)?;
         let layout = Layout {
             warehouse: database.to_string(),
             stage: "memory".to_string(),
@@ -267,6 +232,49 @@ impl DuckDbDestination {
         }
         Ok(conn)
     }
+}
+
+/// An in-memory DuckDB with the MotherDuck database attached. An existing
+/// database is attached as is, so a token that may write to it but not create
+/// databases works; a missing one is created only when `create_missing`.
+pub(crate) fn motherduck_connection(database: &str, token: &str, create_missing: bool) -> Result<Connection> {
+    if database.is_empty()
+        || !database
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        || database.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return Err(
+            HaulError::config(format!("{database:?} is not a usable MotherDuck database name"))
+                .with_fix("Use letters, digits, `_` or `-`, starting with a letter, for example `croma`."),
+        );
+    }
+    let user_agent = format!("haul/{}", env!("CARGO_PKG_VERSION"));
+    let config = Config::default()
+        .with("custom_user_agent", &user_agent)
+        .map_err(|e| HaulError::internal(format!("cannot configure duckdb: {e}")).with_source(e))?;
+    let conn = in_memory(config)?;
+    conn.execute_batch("INSTALL motherduck; LOAD motherduck;").map_err(|e| {
+        HaulError::connection(format!("cannot load the MotherDuck extension: {e}"))
+            .with_fix("The extension downloads on first use; check the network, or preinstall it for this DuckDB version.")
+            .with_source(e)
+    })?;
+    // Never attach the driver error here: it could echo the statement.
+    conn.execute_batch(&format!("SET motherduck_token = {}", literal(token)))
+        .map_err(|_| {
+            HaulError::auth("cannot set the MotherDuck token")
+                .with_fix("Check MOTHERDUCK_TOKEN holds a token from MotherDuck settings.")
+        })?;
+    let attach = format!("ATTACH IF NOT EXISTS {}", literal(&format!("md:{database}")));
+    if let Err(e) = conn.execute_batch(&attach) {
+        let text = e.to_string();
+        if !create_missing || !text.contains("no database/share named") {
+            return Err(motherduck_error(database, "open", e));
+        }
+        conn.execute_batch(&format!("CREATE DATABASE IF NOT EXISTS {}; {attach};", quote(database)))
+            .map_err(|e| motherduck_error(database, "create", e))?;
+    }
+    Ok(conn)
 }
 
 /// Maps a MotherDuck failure to an auth error when the token was the problem.
@@ -474,6 +482,7 @@ impl ModelTarget for DuckDbDestination {
             source_table: None,
             description: model.description.map(str::to_string),
             primary_key: vec![],
+            reads: model.reads.to_vec(),
             columns: output
                 .iter()
                 .map(|(column, data_type)| catalog::ColumnEntry {

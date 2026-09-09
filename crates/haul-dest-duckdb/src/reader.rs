@@ -1,0 +1,411 @@
+//! Reads what haul documented about a warehouse, for `haul context`, and
+//! writes nothing: a DuckDB file opens read-only and a MotherDuck database is
+//! attached as it is, so a read-only token is enough. A query to check is
+//! parsed by DuckDB into JSON and planned with DESCRIBE, never run.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use duckdb::{AccessMode, Config, Connection};
+use haul_core::context::{
+    Binding, ColumnContext, ColumnRef, SqlInspection, SqlShape, TableContext, TableKind, TableRef, WarehouseContext,
+};
+use haul_core::destination::ContextSource;
+use haul_core::error::{HaulError, Result};
+use serde_json::Value;
+
+use crate::{motherduck_connection, quote, STAGING_SCHEMA, STATE_SCHEMA};
+
+/// A read-only view of one warehouse's tables and haul's catalog.
+pub struct WarehouseReader {
+    conn: Mutex<Connection>,
+    warehouse: String,
+    location: String,
+}
+
+impl WarehouseReader {
+    /// A local DuckDB file, opened read-only.
+    pub fn open(path: &str) -> Result<Self> {
+        if path.starts_with("md:") {
+            return Err(HaulError::config(format!("{path} is a MotherDuck database"))
+                .with_fix("Use WarehouseReader::motherduck, or `--warehouse md:<database>` on the command line."));
+        }
+        if !Path::new(path).exists() {
+            return Err(HaulError::config(format!("no DuckDB database at {path}"))
+                .with_fix("Check the path, or run a pipeline into it first."));
+        }
+        let config = Config::default()
+            .access_mode(AccessMode::ReadOnly)
+            .map_err(|e| HaulError::internal(format!("cannot configure duckdb: {e}")).with_source(e))?;
+        let conn = Connection::open_with_flags(path, config).map_err(|e| {
+            HaulError::connection(format!("cannot open duckdb database {path} read-only: {e}"))
+                .with_fix("Another process may hold the file open for writing, such as a running `haul run` or a SQL tool; close it and retry.")
+                .with_source(e)
+        })?;
+        let warehouse: String = conn
+            .query_row("SELECT current_database()", [], |r| r.get(0))
+            .map_err(|e| HaulError::connection(format!("cannot read the database name: {e}")).with_source(e))?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            warehouse,
+            location: format!("duckdb file {path}"),
+        })
+    }
+
+    /// A MotherDuck database, which must already exist. The token never
+    /// appears in errors or output.
+    pub fn motherduck(database: &str, token: &str) -> Result<Self> {
+        let conn = motherduck_connection(database, token, false)?;
+        conn.execute_batch(&format!("USE {}", quote(database))).map_err(|e| {
+            HaulError::connection(format!("cannot select MotherDuck database {database}: {e}")).with_source(e)
+        })?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            warehouse: database.to_string(),
+            location: format!("motherduck database {database}"),
+        })
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| HaulError::internal("duckdb connection mutex poisoned"))
+    }
+
+    fn catalog_table(&self, table: &str) -> String {
+        format!("{}.{}.{}", quote(&self.warehouse), quote(STATE_SCHEMA), quote(table))
+    }
+
+    fn fail(&self, e: duckdb::Error) -> HaulError {
+        HaulError::load(format!("cannot read the haul catalog in {}: {e}", self.location)).with_source(e)
+    }
+}
+
+impl ContextSource for WarehouseReader {
+    fn context(&self) -> Result<WarehouseContext> {
+        let conn = self.lock()?;
+        let fail = |e| self.fail(e);
+
+        let catalog_tables: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT table_name FROM duckdb_tables() WHERE database_name = ? AND schema_name = ?")
+                .map_err(fail)?;
+            let rows = stmt
+                .query_map([&self.warehouse, STATE_SCHEMA], |r| r.get::<_, String>(0))
+                .map_err(fail)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(fail)?
+        };
+        let has = |name: &str| catalog_tables.iter().any(|t| t == name);
+        if !(has("tables") && has("columns") && has("sources")) {
+            return Err(HaulError::discovery(format!("{} has no haul catalog yet", self.location)).with_fix(
+                "Run a pipeline into it (haul run <pipeline>) or build models (haul models run); haul describes tables as it writes them.",
+            ));
+        }
+        let has_reads: bool = conn
+            .query_row(
+                "SELECT count(*) > 0 FROM duckdb_columns() WHERE database_name = ? AND schema_name = ? \
+                 AND table_name = 'tables' AND column_name = 'reads'",
+                [&self.warehouse, STATE_SCHEMA],
+                |r| r.get(0),
+            )
+            .map_err(fail)?;
+
+        let mut relations: BTreeMap<String, bool> = BTreeMap::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT schema_name, table_name, false FROM duckdb_tables() \
+                     WHERE database_name = ? AND NOT internal \
+                     UNION ALL SELECT schema_name, view_name, true FROM duckdb_views() \
+                     WHERE database_name = ? AND NOT internal",
+                )
+                .map_err(fail)?;
+            let rows = stmt
+                .query_map([&self.warehouse, &self.warehouse], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
+                })
+                .map_err(fail)?;
+            for row in rows {
+                let (schema, name, view) = row.map_err(fail)?;
+                if ["information_schema", "pg_catalog", STAGING_SCHEMA, STATE_SCHEMA].contains(&schema.as_str()) {
+                    continue;
+                }
+                relations.insert(format!("{schema}.{name}"), view);
+            }
+        }
+
+        let mut by_stream: HashMap<(String, String), String> = HashMap::new();
+        let mut by_pipeline: HashMap<String, String> = HashMap::new();
+        if has("state") {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT pipeline, stream, strftime(timezone('UTC', updated_at), '%Y-%m-%dT%H:%M:%SZ') FROM {}",
+                    self.catalog_table("state")
+                ))
+                .map_err(fail)?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                })
+                .map_err(fail)?;
+            for row in rows {
+                let (pipeline, stream, at) = row.map_err(fail)?;
+                let latest = by_pipeline.entry(pipeline.clone()).or_default();
+                if at > *latest {
+                    *latest = at.clone();
+                }
+                by_stream.insert((pipeline, stream), at);
+            }
+        }
+
+        let mut columns: HashMap<String, Vec<ColumnContext>> = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT schema_name, table_name, column_name, data_type, description, pii, unit, format, \
+                     allowed_values, refers_to, is_primary_key, is_system FROM {} \
+                     ORDER BY schema_name, table_name, position",
+                    self.catalog_table("columns")
+                ))
+                .map_err(fail)?;
+            let rows = stmt
+                .query_map([], |r| {
+                    let values: Option<String> = r.get(8)?;
+                    Ok((
+                        format!("{}.{}", r.get::<_, String>(0)?, r.get::<_, String>(1)?),
+                        ColumnContext {
+                            name: r.get(2)?,
+                            data_type: r.get(3)?,
+                            description: r.get(4)?,
+                            pii: r.get(5)?,
+                            unit: r.get(6)?,
+                            format: r.get(7)?,
+                            values: values
+                                .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+                                .unwrap_or_default(),
+                            refers_to: r.get(9)?,
+                            primary_key: r.get(10)?,
+                            system: r.get(11)?,
+                        },
+                    ))
+                })
+                .map_err(fail)?;
+            for row in rows {
+                let (table, column) = row.map_err(fail)?;
+                columns.entry(table).or_default().push(column);
+            }
+        }
+
+        let mut tables = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT t.schema_name, t.table_name, t.kind, t.pipeline, t.source, t.source_table, t.description, \
+                     t.primary_key, s.description, {reads} FROM {tables} t LEFT JOIN {sources} s ON s.source = t.source \
+                     ORDER BY t.schema_name, t.table_name",
+                    reads = if has_reads { "t.reads" } else { "NULL" },
+                    tables = self.catalog_table("tables"),
+                    sources = self.catalog_table("sources"),
+                ))
+                .map_err(fail)?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, Option<String>>(9)?,
+                    ))
+                })
+                .map_err(fail)?;
+            for row in rows {
+                let (schema, name, kind, pipeline, source, source_table, description, key, source_description, reads) =
+                    row.map_err(fail)?;
+                let qualified = format!("{schema}.{name}");
+                // A catalog row for a table dropped since is stale; leave it out.
+                let Some(view) = relations.get(&qualified).copied() else {
+                    continue;
+                };
+                let kind = if kind == "model" {
+                    TableKind::Model
+                } else {
+                    TableKind::Synced
+                };
+                let last_synced_at = match (&kind, &pipeline) {
+                    (TableKind::Synced, Some(p)) => source_table
+                        .as_ref()
+                        .and_then(|t| by_stream.get(&(p.clone(), t.clone())))
+                        .or_else(|| by_pipeline.get(p))
+                        .cloned(),
+                    _ => None,
+                };
+                tables.push(TableContext {
+                    schema,
+                    name,
+                    kind,
+                    view,
+                    description,
+                    pipeline,
+                    source,
+                    source_description,
+                    source_table,
+                    primary_key: key
+                        .map(|k| {
+                            k.split(',')
+                                .map(|c| c.trim().to_string())
+                                .filter(|c| !c.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    last_synced_at,
+                    data_as_of: None,
+                    reads: reads
+                        .and_then(|r| serde_json::from_str::<Vec<String>>(&r).ok())
+                        .unwrap_or_default(),
+                    read_by: vec![],
+                    columns: columns.remove(&qualified).unwrap_or_default(),
+                });
+            }
+        }
+        Ok(WarehouseContext::new(
+            self.location.clone(),
+            tables,
+            relations.into_keys().collect(),
+        ))
+    }
+
+    fn inspect(&self, sql: &str) -> Result<SqlInspection> {
+        let conn = self.lock()?;
+        let body = sql.trim().trim_end_matches(';').trim_end();
+        let serialized: String = conn
+            .query_row("SELECT json_serialize_sql(CAST(? AS VARCHAR))", [body], |r| r.get(0))
+            .map_err(|e| {
+                HaulError::unsupported(format!("this DuckDB cannot parse SQL to JSON: {e}"))
+                    .with_fix("Use a DuckDB build with the json extension, which the prebuilt library includes.")
+                    .with_source(e)
+            })?;
+        let shape = shape_of(&serialized)?;
+        let binding = match &shape {
+            Err(_) => Binding::Skipped("it does not parse".into()),
+            Ok(s) if s.statements > 1 => Binding::Skipped("the text holds more than one statement".into()),
+            Ok(s) if s.parameters => Binding::Skipped("it has parameters such as $1, which need values to plan".into()),
+            Ok(_) => plan(&conn, body),
+        };
+        Ok(SqlInspection { shape, binding })
+    }
+}
+
+/// What the query returns, from DESCRIBE, which plans without running.
+fn plan(conn: &Connection, body: &str) -> Binding {
+    let described = conn.prepare(&format!("DESCRIBE {body}")).and_then(|mut stmt| {
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+    });
+    match described {
+        Ok(columns) => Binding::Columns(columns),
+        Err(e) => Binding::Failed(first_paragraph(&e.to_string())),
+    }
+}
+
+/// A DuckDB error up to its first blank line, on one line.
+fn first_paragraph(text: &str) -> String {
+    text.lines()
+        .take_while(|l| !l.trim().is_empty())
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Reads DuckDB's JSON rendering of parsed SQL: `Ok(Err(message))` when the
+/// text does not parse as SELECT statements.
+fn shape_of(serialized: &str) -> Result<std::result::Result<SqlShape, String>> {
+    let value: Value = serde_json::from_str(serialized)
+        .map_err(|e| HaulError::internal(format!("unexpected output from json_serialize_sql: {e}")))?;
+    if value.get("error").and_then(Value::as_bool) == Some(true) {
+        let message = value
+            .get("error_message")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown parser error");
+        return Ok(Err(message.to_string()));
+    }
+    let statements = value.get("statements").and_then(Value::as_array).map_or(0, Vec::len);
+    if statements == 0 {
+        return Ok(Err("the text holds no statement".into()));
+    }
+    let mut shape = SqlShape {
+        statements,
+        ..Default::default()
+    };
+    if let Some(node) = value.get("statements") {
+        walk(node, &mut shape);
+    }
+    shape.tables.dedup();
+    shape.ctes.sort();
+    shape.ctes.dedup();
+    Ok(Ok(shape))
+}
+
+fn walk(node: &Value, shape: &mut SqlShape) {
+    match node {
+        Value::Object(map) => {
+            let text = |key: &str| {
+                map.get(key)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_lowercase)
+            };
+            if map.get("type").and_then(Value::as_str) == Some("BASE_TABLE") {
+                if let Some(name) = text("table_name") {
+                    shape.tables.push(TableRef {
+                        catalog: text("catalog_name"),
+                        schema: text("schema_name"),
+                        name,
+                        alias: text("alias"),
+                    });
+                }
+            }
+            match map.get("class").and_then(Value::as_str) {
+                Some("COLUMN_REF") => {
+                    let names: Vec<String> = map
+                        .get("column_names")
+                        .and_then(Value::as_array)
+                        .map(|names| names.iter().filter_map(Value::as_str).map(str::to_lowercase).collect())
+                        .unwrap_or_default();
+                    if let Some((name, qualifiers)) = names.split_last() {
+                        shape.columns.push(ColumnRef {
+                            qualifier: qualifiers.last().cloned(),
+                            name: name.clone(),
+                        });
+                    }
+                }
+                Some("STAR") => shape.stars.push(text("relation_name")),
+                Some("PARAMETER") => shape.parameters = true,
+                _ => {}
+            }
+            if let Some(entries) = map.get("cte_map").and_then(|c| c.get("map")).and_then(Value::as_array) {
+                shape.ctes.extend(
+                    entries
+                        .iter()
+                        .filter_map(|e| e.get("key").and_then(Value::as_str))
+                        .map(str::to_lowercase),
+                );
+            }
+            for child in map.values() {
+                walk(child, shape);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                walk(item, shape);
+            }
+        }
+        _ => {}
+    }
+}

@@ -11,8 +11,10 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use chrono::Utc;
 use haul_core::batch::stamp_system_columns;
+use haul_core::context::{self, Binding, TableKind};
 use haul_core::destination::{
-    Destination, DestinationTable, ModelSpec, ModelTarget, StateUpdate, StreamTarget, StreamWriter, WriteSummary,
+    ContextSource, Destination, DestinationTable, ModelSpec, ModelTarget, StateUpdate, StreamTarget, StreamWriter,
+    WriteSummary,
 };
 use haul_core::metadata::{ColumnMeta, Format};
 use haul_core::schema::Column;
@@ -20,7 +22,7 @@ use haul_core::state::{CursorValue, StreamState};
 use haul_core::sync::WriteMode;
 use haul_core::system_columns::SystemColumns;
 use haul_core::types::CanonicalType;
-use haul_dest_duckdb::DuckDbDestination;
+use haul_dest_duckdb::{DuckDbDestination, WarehouseReader};
 use indexmap::IndexMap;
 
 #[derive(Clone, Copy, Debug)]
@@ -187,6 +189,7 @@ in_both_layouts!(
     an_empty_run_saves_state_without_touching_tables,
     models_read_the_warehouse_and_keep_their_docs,
     documentation_lands_as_comments_and_catalog_rows,
+    context_reads_documentation_lineage_and_freshness,
 );
 
 fn merge_upserts_by_primary_key(staging: Staging) {
@@ -522,6 +525,7 @@ fn models_read_the_warehouse_and_keep_their_docs(staging: Staging) {
         view: false,
         description: docs.then_some("How many events the app's database sent."),
         columns: if docs { &documented } else { &undocumented },
+        reads: &[],
     };
 
     let built = target
@@ -624,4 +628,164 @@ fn documentation_lands_as_comments_and_catalog_rows(staging: Staging) {
         "Every event, one row each."
     );
     assert_eq!(f.query("select count(*) from _haul.tables"), 1);
+}
+
+fn context_reads_documentation_lineage_and_freshness(staging: Staging) {
+    let f = Fixture::new("context", true, staging);
+    {
+        let dest = f.open();
+        let mut table = f.table.clone();
+        table.description = Some("Events from the app's database.".into());
+        table.columns[1].meta = ColumnMeta {
+            description: Some("What the client sent.".into()),
+            format: Some(Format::Email),
+            ..Default::default()
+        };
+        let mut writer = open_stream(&dest, std::slice::from_ref(&table), WriteMode::Merge, "run1");
+        writer.write(0, &f.batch(&[1, 2, 3])).unwrap();
+        writer
+            .commit(Some(StateUpdate {
+                pipeline: "p",
+                stream: "public.events",
+                state: &stream_state(3),
+            }))
+            .unwrap();
+        let none = IndexMap::new();
+        let target = dest.model_target().unwrap();
+        let reads_events = vec!["platform_public.events".to_string()];
+        target
+            .materialize(&ModelSpec {
+                schema: "analytics",
+                name: "event_count",
+                sql: "select count(*) as n from platform_public.events where _haul_deleted is not true",
+                view: false,
+                description: Some("How many events landed."),
+                columns: &none,
+                reads: &reads_events,
+            })
+            .unwrap();
+        let reads_count = vec!["analytics.event_count".to_string()];
+        target
+            .materialize(&ModelSpec {
+                schema: "analytics",
+                name: "event_total",
+                sql: "select n from analytics.event_count",
+                view: true,
+                description: None,
+                columns: &none,
+                reads: &reads_count,
+            })
+            .unwrap();
+    }
+
+    let reader = WarehouseReader::open(&f.path).unwrap();
+    let warehouse = reader.context().unwrap();
+    let events = warehouse.get("platform_public.events").unwrap();
+    assert_eq!(events.kind, TableKind::Synced);
+    assert_eq!(events.description.as_deref(), Some("Events from the app's database."));
+    assert_eq!(events.source_description.as_deref(), Some("The app database."));
+    assert_eq!(
+        (events.pipeline.as_deref(), events.source_table.as_deref()),
+        (Some("p"), Some("public.events"))
+    );
+    assert_eq!(events.primary_key, vec!["id"]);
+    assert_eq!(events.read_by, vec!["analytics.event_count"]);
+    let synced_at = events.last_synced_at.clone().expect("the stream committed state");
+    assert!(synced_at.ends_with('Z'));
+    let payload = events.columns.iter().find(|c| c.name == "payload").unwrap();
+    assert_eq!(payload.pii.as_deref(), Some("email"));
+    assert!(events.deleted_column().is_some());
+
+    let count = warehouse.get("analytics.event_count").unwrap();
+    assert_eq!((count.kind, count.view), (TableKind::Model, false));
+    assert_eq!(count.read_by, vec!["analytics.event_total"]);
+    let total = warehouse.get("analytics.event_total").unwrap();
+    assert!(total.view);
+    assert_eq!(total.data_as_of.as_deref(), Some(synced_at.as_str()));
+
+    let raw = reader
+        .inspect(
+            "with recent as (select e.id, e.payload from platform_public.events e) select id, payload from recent;",
+        )
+        .unwrap();
+    let Binding::Columns(columns) = &raw.binding else {
+        panic!("the query plans: {:?}", raw.binding);
+    };
+    let names: Vec<(&str, &str)> = columns.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+    assert_eq!(names[0], ("id", "BIGINT"));
+    assert_eq!(names[1].0, "payload");
+    let shape = raw.shape.as_ref().unwrap();
+    assert_eq!(shape.ctes, vec!["recent"]);
+    assert!(shape
+        .tables
+        .iter()
+        .any(|t| t.name == "events" && t.alias.as_deref() == Some("e")));
+    let review = context::review(&warehouse, &raw, None);
+    let rules: Vec<&str> = review.findings.iter().map(|f| f.rule).collect();
+    assert_eq!(rules, vec!["model_exists", "deleted_rows_included", "personal_data"]);
+    assert!(review.ok);
+
+    let typo = reader.inspect("select nope from platform_public.events").unwrap();
+    assert!(matches!(&typo.binding, Binding::Failed(message) if message.contains("nope")));
+    let parameters = reader
+        .inspect("select n from analytics.event_count where n > $1")
+        .unwrap();
+    assert!(matches!(parameters.binding, Binding::Skipped(_)));
+    let write = reader.inspect("delete from platform_public.events").unwrap();
+    assert!(
+        write.shape.is_err(),
+        "only SELECT statements are parsed, and nothing else is planned"
+    );
+    drop(reader);
+    assert_eq!(f.query("select count(*) from platform_public.events"), 3);
+}
+
+#[test]
+fn context_needs_a_catalog_and_old_catalogs_gain_lineage() {
+    let path = std::env::temp_dir()
+        .join(format!("haul-context-catalog-{}.duckdb", std::process::id()))
+        .display()
+        .to_string();
+    let _ = std::fs::remove_file(&path);
+    {
+        let conn = duckdb::Connection::open(&path).unwrap();
+        conn.execute_batch("create table things as select 1 as id").unwrap();
+    }
+    let error = WarehouseReader::open(&path).unwrap().context().unwrap_err();
+    assert!(error.message.contains("no haul catalog"));
+
+    // A catalog written before lineage existed gains the column on open.
+    {
+        let conn = duckdb::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "create schema _haul;
+             create table _haul.tables (schema_name varchar not null, table_name varchar not null, kind varchar not null,
+                 pipeline varchar, source varchar, source_table varchar, description varchar, primary_key varchar,
+                 fingerprint varchar not null, updated_at timestamp with time zone not null);",
+        )
+        .unwrap();
+    }
+    {
+        let dest = DuckDbDestination::open(&path).unwrap();
+        let reads = vec!["main.things".to_string()];
+        dest.model_target()
+            .unwrap()
+            .materialize(&ModelSpec {
+                schema: "analytics",
+                name: "thing_count",
+                sql: "select count(*) as n from main.things",
+                view: false,
+                description: None,
+                columns: &IndexMap::new(),
+                reads: &reads,
+            })
+            .unwrap();
+    }
+    let warehouse = WarehouseReader::open(&path).unwrap().context().unwrap();
+    assert_eq!(
+        warehouse.get("analytics.thing_count").unwrap().reads,
+        vec!["main.things"]
+    );
+    assert!(warehouse.relations.contains(&"main.things".to_string()));
+    let _ = std::fs::remove_file(&path);
 }

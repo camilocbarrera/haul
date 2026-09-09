@@ -182,6 +182,7 @@ fn motherduck_round_trip() {
             view: false,
             description: Some("Tier coverage."),
             columns: &documented,
+            reads: &[],
         })
         .unwrap();
     assert_eq!(built.rows, Some(1));
