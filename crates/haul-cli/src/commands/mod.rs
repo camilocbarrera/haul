@@ -1,6 +1,7 @@
 //! One module per command group. Every command returns the process exit code.
 
 pub mod connector;
+pub mod context;
 pub mod models;
 pub mod pipeline;
 

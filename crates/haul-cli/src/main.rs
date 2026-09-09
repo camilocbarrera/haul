@@ -85,6 +85,58 @@ enum Command {
         #[command(subcommand)]
         command: ModelsCommand,
     },
+    /// What the warehouse holds and means, for agents and people building on
+    /// it: search, describe tables, and check queries before they ship.
+    Context {
+        #[command(subcommand)]
+        command: ContextCommand,
+    },
+}
+
+/// Which warehouse a context command reads.
+#[derive(Args)]
+pub struct ContextTarget {
+    /// Destination in haul.yaml to read. Defaults to the one models run in,
+    /// or the only one.
+    #[arg(long)]
+    pub destination: Option<String>,
+    /// Read a warehouse without haul.yaml: `md:<database>`, with the token
+    /// from MOTHERDUCK_TOKEN, or a DuckDB file path. Opens read-only.
+    #[arg(long, conflicts_with = "destination")]
+    pub warehouse: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum ContextCommand {
+    /// Find the tables and columns that answer a question, models first.
+    Search {
+        /// The question or keywords, for example `mcp calls per organization`.
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        /// How many tables to return.
+        #[arg(long, default_value_t = 8)]
+        limit: usize,
+        #[command(flatten)]
+        target: ContextTarget,
+    },
+    /// Everything known about one table or model: meaning, columns, origin,
+    /// freshness and lineage.
+    Describe {
+        /// `schema.table`, or a name only one table has.
+        table: String,
+        #[command(flatten)]
+        target: ContextTarget,
+    },
+    /// Review one SELECT before it ships: whether it plans, reads models
+    /// rather than raw tables, filters deleted rows, and uses personal data.
+    /// Exits 1 when the query has errors.
+    Check {
+        /// A .sql file, or `-` for stdin. `{{ ref() }}` and `{{ source() }}`
+        /// resolve through haul.yaml.
+        file: String,
+        #[command(flatten)]
+        target: ContextTarget,
+    },
 }
 
 #[derive(Subcommand)]
@@ -204,6 +256,15 @@ async fn main() -> ExitCode {
         Command::Models { command } => match command {
             ModelsCommand::List => commands::models::list(&output, &cli.config),
             ModelsCommand::Run { select } => commands::models::run(&output, &cli.config, &select),
+        },
+        Command::Context { command } => match command {
+            ContextCommand::Search { query, limit, target } => {
+                commands::context::search(&output, &cli.config, &target, &query, limit)
+            }
+            ContextCommand::Describe { table, target } => {
+                commands::context::describe(&output, &cli.config, &target, &table)
+            }
+            ContextCommand::Check { file, target } => commands::context::check(&output, &cli.config, &target, &file),
         },
         Command::Connector { command } => match command {
             ConnectorCommand::Validate { manifest } => commands::connector::validate(&output, &manifest),
