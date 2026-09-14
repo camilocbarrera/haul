@@ -15,13 +15,13 @@ use serde::Serialize;
 use crate::output::{table, Output};
 use crate::ContextTarget;
 
-struct Opened {
-    source: Box<dyn ContextSource>,
-    config: Option<HaulConfig>,
-    destination: Option<String>,
+pub(crate) struct Opened {
+    pub(crate) source: Box<dyn ContextSource>,
+    pub(crate) config: Option<HaulConfig>,
+    pub(crate) destination: Option<String>,
 }
 
-fn open(config_path: &Path, target: &ContextTarget) -> Result<Opened> {
+pub(crate) fn open(config_path: &Path, target: &ContextTarget) -> Result<Opened> {
     let config = if config_path.exists() {
         Some(HaulConfig::load(config_path)?)
     } else {
@@ -163,7 +163,7 @@ pub fn check(output: &Output, config_path: &Path, target: &ContextTarget, file: 
 }
 
 /// Resolves `ref()` and `source()` the way a model run would.
-fn compile(opened: &Opened, file: &str, text: &str) -> Result<String> {
+pub(crate) fn compile(opened: &Opened, file: &str, text: &str) -> Result<String> {
     let (Some(config), Some(destination)) = (&opened.config, &opened.destination) else {
         return Err(
             HaulError::config("the query uses {{ }} templates, which resolve through haul.yaml").with_fix(

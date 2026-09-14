@@ -19,7 +19,8 @@ Working name. Private, nothing published.
   haul.yaml and models, as warehouse comments and `_haul` catalog tables.
 - **Context for agents**: `haul context search`, `describe` and `check` answer
   what a table means, where it comes from and whether a query reads it well,
-  from any repo with a read-only token.
+  from any repo with a read-only token, as commands or as MCP tools
+  (`haul mcp`).
 - **Scheduled runs** on Trigger.dev (`cloud/trigger`): hourly refreshes of a
   project's pipelines, with the Linux build from CI.
 - **`_haul_*` system columns**, or the `fivetran` preset for migrations.

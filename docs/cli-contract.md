@@ -53,6 +53,7 @@ haul models run [--select model ...]
 haul context search <words ...> [--limit N] [--destination d | --warehouse md:<db>|file]
 haul context describe <table> [--destination d | --warehouse md:<db>|file]
 haul context check <file.sql|-> [--destination d | --warehouse md:<db>|file]
+haul mcp [--destination d | --warehouse md:<db>|file]
 haul connector validate <manifest>
 haul connector schema
 haul connector docs <manifest> --openapi <file|url> [--overwrite]
@@ -72,6 +73,9 @@ there (`_haul.state`, see `docs/destinations.md`). `state get` reports it as
 `context` commands open the warehouse read-only and write nothing, so a
 read-only token works; `--warehouse` needs no haul.yaml. `context check` exits 1
 when the query has an error finding. See `docs/context.md`.
+
+`mcp` serves those same three answers as MCP tools over stdio, so stdout
+carries protocol messages only. See `docs/mcp.md`.
 
 `connector test` writes to `.haul/test/<connector>/` (wiped each run) and to
 `<manifest dir>/tests/snapshots/<connector>.schema.json`.

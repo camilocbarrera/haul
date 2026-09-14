@@ -105,7 +105,10 @@ next time haul writes to it; run `haul models run` once to fill it in.
 
 ## For agents in another repo
 
-Put this in the repo's agent instructions:
+Register it as an MCP server and the agent gets the same three answers as
+tools, with instructions to use them in order: see `docs/mcp.md`.
+
+Without MCP, put this in the repo's agent instructions:
 
 ```
 Before writing SQL against the warehouse:

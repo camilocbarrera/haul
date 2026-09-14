@@ -8,7 +8,7 @@ Fast, agent-operated data movement. A single Rust binary that discovers a source
 - **Primitives over one-offs.** New behavior lands as a reusable type in `haul-core` or as a trait implementation in a source or destination crate. Tests live next to the primitive.
 - **System columns are a preset, not a constant.** `SystemColumns::preset(Preset::Haul)` gives `_haul_synced`, `_haul_deleted`, `_haul_id`, `_haul_index`. `Preset::Fivetran` swaps the prefix so models from a Fivetran migration run unchanged. Never write a prefixed column name inline.
 - **Models stay small: `source()` and `ref()`, nothing more.** No macros, no Jinja, no test framework. When a project needs those it needs dbt, and haul should hand off to dbt rather than grow into it.
-- **Context is read back, never guessed.** `haul context` (search, describe, check) reads the `_haul` catalog through `WarehouseReader`, which writes nothing; ranking and query review are pure functions in `haul_core::context`. New checks are rules there with a stable `rule` name.
+- **Context is read back, never guessed.** `haul context` (search, describe, check) reads the `_haul` catalog through `WarehouseReader`, which writes nothing; ranking and query review are pure functions in `haul_core::context`. New checks are rules there with a stable `rule` name, and `haul mcp` serves the same three answers as MCP tools over stdio with no second implementation.
 - **Metadata travels with the data.** Descriptions and semantics (`ColumnMeta`: pii, unit, format, values, references) come from the source, connector docs and haul.yaml, and land as warehouse comments and `_haul` catalog rows. Semantics are a closed set; add a variant rather than free text.
 - **Errors carry a fix.** `HaulError { code, message, fix, next_actions }`. Exit codes: 0 ok, 1 error, 2 auth, 3 validation, 4 confirmation required. JSON on stdout whenever it is not a TTY or `--json` is passed.
 - **Secrets never enter code, config files or output.** Config and manifests reference them as `${env:NAME}` or `${secret:NAME}`; values come from the shell, then `.env` next to `haul.yaml` (gitignored, `.env.example` lists the names). `haul_core::env::lookup` is the only way to read them. Never print a value, never ask for one in chat.
@@ -26,12 +26,12 @@ crates/
                          merge / replace / append per stream in one transaction, state in _haul.state;
                          WarehouseReader, the read-only side `haul context` uses
   haul-engine/           plan and run a pipeline: match streams and child tables, decide each run, move batches, advance state
-  haul-cli/              the `haul` binary: pipeline, model, connector and context commands
+  haul-cli/              the `haul` binary: pipeline, model, connector and context commands, and the MCP server over stdio
 cloud/trigger/           Trigger.dev runner (TypeScript): one task per pipeline, named from the project config, plus the hourly haul-refresh; runs the Linux haul build bundled into the image
 connectors/              REST manifests (clerk.yaml, autumn.yaml), their docs (clerk.docs.yaml, from OpenAPI) and tests/cassettes, tests/snapshots
 examples/croma/          Croma's production project: haul.yaml (warehouse pipelines) and models/, run by the cloud runner
 examples/croma/models/   the pilot's SQL models: org_identity, org_usage_daily, org_billing, org_overview
-docs/                    manifest reference, sync modes, destinations, metadata, context, system columns and naming, CLI contract, manifest requirements
+docs/                    manifest reference, sync modes, destinations, metadata, context, mcp, system columns and naming, CLI contract, manifest requirements
 examples/                haul.yaml to copy
 scripts/                 fetch-libduckdb.sh, seed-test-db.sql
 ```

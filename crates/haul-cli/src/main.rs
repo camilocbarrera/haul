@@ -91,6 +91,11 @@ enum Command {
         #[command(subcommand)]
         command: ContextCommand,
     },
+    /// Serve the context commands to an agent as MCP tools, over stdio.
+    Mcp {
+        #[command(flatten)]
+        target: ContextTarget,
+    },
 }
 
 /// Which warehouse a context command reads.
@@ -266,6 +271,7 @@ async fn main() -> ExitCode {
             }
             ContextCommand::Check { file, target } => commands::context::check(&output, &cli.config, &target, &file),
         },
+        Command::Mcp { target } => commands::mcp::serve(&cli.config, &target),
         Command::Connector { command } => match command {
             ConnectorCommand::Validate { manifest } => commands::connector::validate(&output, &manifest),
             ConnectorCommand::Schema => commands::connector::schema(&output),
