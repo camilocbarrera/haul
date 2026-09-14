@@ -97,7 +97,7 @@ the same transaction as the data.
 | Table | One row per | Holds |
 |---|---|---|
 | `_haul.sources` | source | description |
-| `_haul.tables` | synced table or model | kind, pipeline, source, source table, description, primary key |
+| `_haul.tables` | synced table or model | kind, pipeline, source, source table, description, primary key, and for models what they read (`reads`, a JSON array) |
 | `_haul.columns` | column | position, destination and canonical type, source column and type, description, pii, unit, format, allowed values, `refers_to`, primary key and system flags |
 
 Rows are rewritten only when a table's metadata fingerprint changes, so a
@@ -113,3 +113,6 @@ from _haul.columns where pii is not null;
 change is reloaded in place, and only a changed shape replaces the table and
 documents it again. A documented column the model does not return is reported
 as a warning.
+
+`haul context` reads all of this back for agents and people: search, describe
+and query checks, see `docs/context.md`.

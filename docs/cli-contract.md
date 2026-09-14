@@ -50,6 +50,9 @@ haul state get <pipeline>
 haul state reset <pipeline> [--stream s] --confirm
 haul models list
 haul models run [--select model ...]
+haul context search <words ...> [--limit N] [--destination d | --warehouse md:<db>|file]
+haul context describe <table> [--destination d | --warehouse md:<db>|file]
+haul context check <file.sql|-> [--destination d | --warehouse md:<db>|file]
 haul connector validate <manifest>
 haul connector schema
 haul connector docs <manifest> --openapi <file|url> [--overwrite]
@@ -65,6 +68,10 @@ replace degrades to merge, and the report carries `state_saved: false`.
 `plan`, `run` and `state` open the pipeline's destination, because state lives
 there (`_haul.state`, see `docs/destinations.md`). `state get` reports it as
 `location`.
+
+`context` commands open the warehouse read-only and write nothing, so a
+read-only token works; `--warehouse` needs no haul.yaml. `context check` exits 1
+when the query has an error finding. See `docs/context.md`.
 
 `connector test` writes to `.haul/test/<connector>/` (wiped each run) and to
 `<manifest dir>/tests/snapshots/<connector>.schema.json`.

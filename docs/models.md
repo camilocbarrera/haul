@@ -69,6 +69,9 @@ haul models run                         # everything
 haul models run --select org_overview   # only this one
 ```
 
+Each build records what the model reads in `_haul.tables.reads`, so
+`haul context describe` shows lineage from any repo (`docs/context.md`).
+
 A failing model reports the database error with its file; models that depend
 on it are skipped, independent ones still run. Tables are replaced atomically,
 so a failed run leaves the previous version in place.
