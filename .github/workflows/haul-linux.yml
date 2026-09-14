@@ -1,0 +1,67 @@
+# Builds haul for Linux x86_64, the platform the cloud runner deploys to
+# (Trigger.dev's node-24 image is Debian bookworm, glibc 2.36; ubuntu-22.04
+# builds against 2.35). The artifact holds bin/haul and lib/libduckdb.so; the
+# binary finds the library through an rpath of $ORIGIN/../lib.
+name: haul linux
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "scripts/fetch-libduckdb.sh"
+      - "cloud/trigger/**"
+      - ".github/workflows/haul-linux.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Fetch the prebuilt DuckDB library
+        run: scripts/fetch-libduckdb.sh
+      - name: Test
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/vendor/libduckdb
+        run: cargo test --workspace --locked
+      - name: Build the release binary
+        env:
+          RUSTFLAGS: "-C link-arg=-Wl,-rpath,$ORIGIN/../lib"
+        run: cargo build --release --locked -p haul-cli
+      - name: Package
+        run: |
+          dir=dist/haul-linux-x64
+          mkdir -p "$dir/bin" "$dir/lib"
+          cp target/release/haul "$dir/bin/"
+          cp vendor/libduckdb/libduckdb.so "$dir/lib/"
+          echo "$GITHUB_SHA" > "$dir/COMMIT"
+          "$dir/bin/haul" --version
+          tar -czf haul-linux-x64.tar.gz -C dist haul-linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: haul-linux-x64
+          path: haul-linux-x64.tar.gz
+          retention-days: 30
+
+  cloud-trigger:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: cloud/trigger
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: cloud/trigger/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
