@@ -1,0 +1,98 @@
+# Publishes a haul release: one tarball per platform, each carrying the binary
+# and the DuckDB library it links against, so installing is unpacking. Tag a
+# commit `v<version>` and push the tag, or run this by hand with the tag.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to release, for example v0.1.0
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: linux-x64
+            library: libduckdb.so
+            rpath: $ORIGIN/../lib
+          - os: macos-14
+            target: macos-arm64
+            library: libduckdb.dylib
+            rpath: "@loader_path/../lib"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Fetch the prebuilt DuckDB library
+        run: scripts/fetch-libduckdb.sh
+      - name: Test
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/vendor/libduckdb
+          DYLD_LIBRARY_PATH: ${{ github.workspace }}/vendor/libduckdb
+        run: cargo test --workspace --locked
+      - name: Build
+        env:
+          RUSTFLAGS: "-C link-arg=-Wl,-rpath,${{ matrix.rpath }}"
+        run: cargo build --release --locked -p haul-cli
+      - name: Package
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.tag || github.ref_name }}"
+          name="haul-$tag-${{ matrix.target }}"
+          dir="dist/$name"
+          mkdir -p "$dir/bin" "$dir/lib"
+          cp target/release/haul "$dir/bin/"
+          cp "vendor/libduckdb/${{ matrix.library }}" "$dir/lib/"
+          echo "$GITHUB_SHA" > "$dir/COMMIT"
+          # Proves the binary finds its library through the rpath, unpacked.
+          "$dir/bin/haul" --version
+          tar -czf "$name.tar.gz" -C dist "$name"
+          if command -v sha256sum >/dev/null; then
+            sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          else
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            *.tar.gz
+            *.tar.gz.sha256
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.tag || github.ref_name }}"
+          ls -la artifacts
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" artifacts/* --clobber
+          else
+            gh release create "$tag" artifacts/* --title "haul $tag" --generate-notes
+          fi

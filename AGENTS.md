@@ -31,9 +31,9 @@ cloud/trigger/           Trigger.dev runner (TypeScript): one task per pipeline,
 connectors/              REST manifests (clerk.yaml, autumn.yaml), their docs (clerk.docs.yaml, from OpenAPI) and tests/cassettes, tests/snapshots
 examples/croma/          Croma's production project: haul.yaml (warehouse pipelines) and models/, run by the cloud runner
 examples/croma/models/   the pilot's SQL models: org_identity, org_usage_daily, org_billing, org_overview
-docs/                    manifest reference, sync modes, destinations, metadata, context, mcp, system columns and naming, CLI contract, manifest requirements
+docs/                    manifest reference, sync modes, destinations, metadata, context, mcp, install, system columns and naming, CLI contract, manifest requirements
 examples/                haul.yaml to copy
-scripts/                 fetch-libduckdb.sh, seed-test-db.sql
+scripts/                 fetch-libduckdb.sh, install.sh (from a release), seed-test-db.sql
 ```
 
 ## Working on it

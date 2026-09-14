@@ -25,7 +25,18 @@ Working name. Private, nothing published.
   project's pipelines, with the Linux build from CI.
 - **`_haul_*` system columns**, or the `fivetran` preset for migrations.
 
+## Install
+
+```sh
+scripts/install.sh              # the latest release, macOS arm64 or Linux x64
+```
+
+It unpacks the binary and its DuckDB library into `~/.haul` and links
+`~/.local/bin/haul`. See `docs/install.md`.
+
 ## Quickstart
+
+From source instead:
 
 ```sh
 scripts/fetch-libduckdb.sh      # once per machine
