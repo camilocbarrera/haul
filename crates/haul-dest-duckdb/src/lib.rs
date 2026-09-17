@@ -253,6 +253,7 @@ pub(crate) fn motherduck_connection(database: &str, token: &str, create_missing:
     let config = Config::default()
         .with("custom_user_agent", &user_agent)
         .map_err(|e| HaulError::internal(format!("cannot configure duckdb: {e}")).with_source(e))?;
+    pin_motherduck_host();
     let conn = in_memory(config)?;
     conn.execute_batch("INSTALL motherduck; LOAD motherduck;").map_err(|e| {
         HaulError::connection(format!("cannot load the MotherDuck extension: {e}"))
@@ -275,6 +276,37 @@ pub(crate) fn motherduck_connection(database: &str, token: &str, create_missing:
             .map_err(|e| motherduck_error(database, "create", e))?;
     }
     Ok(conn)
+}
+
+/// Decides which MotherDuck endpoint the extension talks to, before it looks.
+///
+/// The extension reads `MOTHERDUCK_HOST` from the environment and prefers it
+/// over `SET motherduck_host`. A repo that also reaches MotherDuck over its
+/// Postgres endpoint sets that same variable to the Postgres host, and the
+/// attach then never finishes and never fails: it spins at full CPU. So haul
+/// clears a host it did not ask for and says so, and `HAUL_MOTHERDUCK_HOST`
+/// names another endpoint deliberately.
+fn pin_motherduck_host() {
+    let ambient = std::env::var("MOTHERDUCK_HOST").ok().filter(|host| !host.is_empty());
+    let asked = std::env::var("HAUL_MOTHERDUCK_HOST").ok().filter(|host| !host.is_empty());
+    match asked {
+        Some(host) => {
+            if ambient.as_deref() != Some(host.as_str()) {
+                tracing::info!("talking to MotherDuck at {host}, from HAUL_MOTHERDUCK_HOST");
+            }
+            std::env::set_var("MOTHERDUCK_HOST", host);
+        }
+        None => {
+            if let Some(ambient) = ambient {
+                tracing::warn!(
+                    "ignoring MOTHERDUCK_HOST={ambient}: DuckDB reads it as MotherDuck's API host, \
+                     and another endpoint (the Postgres one, say) never answers. \
+                     Set HAUL_MOTHERDUCK_HOST to point haul somewhere else on purpose."
+                );
+                std::env::remove_var("MOTHERDUCK_HOST");
+            }
+        }
+    }
 }
 
 /// Maps a MotherDuck failure to an auth error when the token was the problem.
@@ -567,4 +599,28 @@ pub(crate) fn quote(identifier: &str) -> String {
 /// A SQL string literal.
 pub(crate) fn literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pin_motherduck_host;
+
+    /// One test, because it moves process-wide environment variables.
+    #[test]
+    fn haul_decides_which_motherduck_endpoint_the_extension_sees() {
+        std::env::remove_var("HAUL_MOTHERDUCK_HOST");
+        std::env::set_var("MOTHERDUCK_HOST", "pg.us-east-1-aws.motherduck.com");
+        pin_motherduck_host();
+        assert!(
+            std::env::var("MOTHERDUCK_HOST").is_err(),
+            "a host haul did not ask for is cleared, so the extension uses its own"
+        );
+
+        std::env::set_var("HAUL_MOTHERDUCK_HOST", "api.staging.example");
+        pin_motherduck_host();
+        assert_eq!(std::env::var("MOTHERDUCK_HOST").as_deref(), Ok("api.staging.example"));
+
+        std::env::remove_var("HAUL_MOTHERDUCK_HOST");
+        std::env::remove_var("MOTHERDUCK_HOST");
+    }
 }

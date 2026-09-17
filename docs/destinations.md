@@ -64,6 +64,12 @@ write to it but not create databases is enough. A missing database is created.
 - **Extension.** DuckDB downloads the MotherDuck extension on first use (about
   6 s) and caches it under `~/.duckdb/extensions`; later runs load it in under
   a second.
+- **`MOTHERDUCK_HOST` in the environment is ignored.** The extension reads it as
+  the MotherDuck API host and prefers it over any setting. An app that also
+  reaches MotherDuck over its Postgres endpoint sets that variable to the
+  Postgres host, and the attach then never answers and never fails: it spins at
+  full CPU. haul clears a host it was not asked for and warns. To point it
+  somewhere else on purpose, set `HAUL_MOTHERDUCK_HOST`.
 - **Versions.** haul links DuckDB 1.5.5, which MotherDuck supports until May
   2027. Upgrade DuckDB only after MotherDuck lists the new version.
 - **Measured on the Croma pilot.** 63,884 rows landed in 9 s. An incremental run
