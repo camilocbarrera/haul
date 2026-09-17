@@ -1,7 +1,9 @@
-# Builds haul for Linux x86_64, the platform the cloud runner deploys to
-# (Trigger.dev's node-24 image is Debian bookworm, glibc 2.36; ubuntu-22.04
-# builds against 2.35). The artifact holds bin/haul and lib/libduckdb.so; the
-# binary finds the library through an rpath of $ORIGIN/../lib.
+# Tests haul on Linux and builds it for x86_64, the platform runners deploy to
+# (a Debian bookworm image is glibc 2.36; ubuntu-22.04 builds against 2.35).
+# The artifact holds bin/haul and lib/libduckdb.so, and the binary finds the
+# library through an rpath of $ORIGIN/../lib. A scheduled runner should install
+# a release instead (docs/install.md); this artifact is for testing a commit
+# that has no release yet.
 name: haul linux
 
 on:
@@ -13,7 +15,6 @@ on:
       - "Cargo.lock"
       - ".cargo/**"
       - "scripts/fetch-libduckdb.sh"
-      - "cloud/trigger/**"
       - ".github/workflows/haul-linux.yml"
 
 jobs:
@@ -47,21 +48,3 @@ jobs:
           name: haul-linux-x64
           path: haul-linux-x64.tar.gz
           retention-days: 30
-
-  cloud-trigger:
-    runs-on: ubuntu-22.04
-    defaults:
-      run:
-        working-directory: cloud/trigger
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: cloud/trigger/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck

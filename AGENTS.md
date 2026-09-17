@@ -27,13 +27,11 @@ crates/
                          WarehouseReader, the read-only side `haul context` uses
   haul-engine/           plan and run a pipeline: match streams and child tables, decide each run, move batches, advance state
   haul-cli/              the `haul` binary: pipeline, model, connector and context commands, and the MCP server over stdio
-cloud/trigger/           Trigger.dev runner (TypeScript): one task per pipeline, named from the project config, plus the hourly haul-refresh; runs the Linux haul build bundled into the image
 connectors/              REST manifests (clerk.yaml, autumn.yaml), their docs (clerk.docs.yaml, from OpenAPI) and tests/cassettes, tests/snapshots
-examples/croma/          Croma's production project: haul.yaml (warehouse pipelines) and models/, run by the cloud runner
-examples/croma/models/   the pilot's SQL models: org_identity, org_usage_daily, org_billing, org_overview
 docs/                    manifest reference, sync modes, destinations, metadata, context, mcp, install, system columns and naming, CLI contract, manifest requirements
-examples/                haul.yaml to copy
+examples/                haul.yaml and a model to copy
 scripts/                 fetch-libduckdb.sh, install.sh (from a release), seed-test-db.sql
+.github/workflows/       haul linux (the build the runners use), release (tarballs per platform)
 ```
 
 ## Working on it

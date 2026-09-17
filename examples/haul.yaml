@@ -7,7 +7,7 @@ sources:
   platform:
     type: postgres
     url: ${env:PLATFORM_DATABASE_URL}     # port 5432 on PlanetScale, never the pooler
-    description: Croma platform database on PlanetScale Postgres, with the API request log and terms acceptances.
+    description: The application database, with the API request log and terms acceptances.
   clerk:
     type: rest
     manifest: connectors/clerk.yaml       # reads CLERK_SECRET_KEY
@@ -21,7 +21,7 @@ destinations:
     path: ./haul.duckdb
   # warehouse:
   #   type: motherduck
-  #   database: croma                   # used as is if it exists, created if not
+  #   database: warehouse               # used as is if it exists, created if not
   #   token: ${secret:MOTHERDUCK_TOKEN}
 
 pipelines:
@@ -36,7 +36,7 @@ pipelines:
       public.requests:
         mode: incremental
         cursor: created_at
-        description: One row per API call to the Croma platform.
+        description: One row per API call to the platform.
         columns:
           organization_clerk_id: { description: Clerk organization that made the call. }
           api_key_clerk_id: { description: Clerk API key used for the call. }
@@ -48,7 +48,7 @@ pipelines:
       public.terms_acceptances:
         mode: auto
         full_refresh_every: 24h
-        description: One row per terms version an organization accepted on the platform.
+        description: One row per terms version an organization accepted.
       "public.*":
         mode: auto
         full_refresh_every: 24h # catch rows deleted at the source
@@ -67,6 +67,6 @@ pipelines:
 # a sync rebuilds the models that read its tables.
 models:
   destination: local
-  path: examples/croma/models
+  path: models                # relative to this file
   schema: analytics
   rebuild: after_sync           # after_sync | manual

@@ -21,8 +21,8 @@ Working name. Private, nothing published.
   what a table means, where it comes from and whether a query reads it well,
   from any repo with a read-only token, as commands or as MCP tools
   (`haul mcp`).
-- **Scheduled runs** on Trigger.dev (`cloud/trigger`): hourly refreshes of a
-  project's pipelines, with the Linux build from CI.
+- **Releases** for macOS and Linux, each carrying its DuckDB library, so a
+  project runs haul from a pinned version (`docs/install.md`).
 - **`_haul_*` system columns**, or the `fivetran` preset for migrations.
 
 ## Install

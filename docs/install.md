@@ -28,6 +28,13 @@ place, so `ln -sfn ~/.haul/versions/v0.0.1 ~/.haul/current` rolls back.
 private, so the script uses the GitHub CLI and whatever account `gh auth
 status` reports.
 
+## In a project that runs haul on a schedule
+
+A runner installs a release rather than building haul: the tarball carries the
+binary and its library, so an image can unpack it and run it. Pin the release
+in the project and take a new one deliberately, the way Croma's warehouse app
+does in `apps/data-wh/haul.version`.
+
 ## In another repo
 
 An agent working in a dashboard repo needs `haul` on PATH and a read-only

@@ -8,7 +8,7 @@ file's name.
 # haul.yaml
 models:
   destination: local
-  path: examples/croma/models     # directory of .sql files, relative to haul.yaml
+  path: models                    # directory of .sql files, relative to haul.yaml
   schema: analytics               # where models land
   rebuild: after_sync             # after_sync (default) | manual
 ```
