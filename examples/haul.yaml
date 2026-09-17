@@ -10,10 +10,10 @@ sources:
     description: The application database, with the API request log and terms acceptances.
   clerk:
     type: rest
-    manifest: connectors/clerk.yaml       # reads CLERK_SECRET_KEY
+    connector: clerk                      # ships with haul, reads CLERK_SECRET_KEY
   autumn:
     type: rest
-    manifest: connectors/autumn.yaml      # reads AUTUMN_SECRET_KEY
+    connector: autumn                     # ships with haul, reads AUTUMN_SECRET_KEY
 
 destinations:
   local:

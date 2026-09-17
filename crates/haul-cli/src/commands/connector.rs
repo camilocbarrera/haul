@@ -15,6 +15,8 @@ use haul_engine::{RunOptions, RunReport};
 use haul_source_rest::manifest::docs::ConnectorDocs;
 use haul_source_rest::manifest::{compile, Manifest};
 use haul_source_rest::metrics::StreamMetrics;
+
+use super::config_dir;
 use haul_source_rest::{validate_manifest, HttpMode, RestOptions, RestSource, ValidationReport};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -145,6 +147,82 @@ fn pointer(p: &str) -> &str {
     }
 }
 
+/// The connectors haul ships, with what each one reads.
+pub fn list(output: &Output) -> Result<u8> {
+    #[derive(Serialize)]
+    struct Listed {
+        connector: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        streams: Vec<String>,
+        secrets: Vec<String>,
+    }
+    let mut connectors = Vec::new();
+    for builtin in haul_source_rest::builtin::all() {
+        let manifest = builtin.parsed()?;
+        connectors.push(Listed {
+            connector: builtin.name.to_string(),
+            description: manifest.description.clone(),
+            streams: manifest.streams.keys().cloned().collect(),
+            secrets: builtin.secrets(),
+        });
+    }
+    let doc = serde_json::json!({ "ok": true, "connectors": connectors });
+    output.emit(&doc, || {
+        let rows: Vec<Vec<String>> = connectors
+            .iter()
+            .map(|c| {
+                vec![
+                    c.connector.clone(),
+                    c.secrets.join(", "),
+                    format!("{} streams", c.streams.len()),
+                    c.description.clone().unwrap_or_default(),
+                ]
+            })
+            .collect();
+        format!(
+            "{}\n\nUse one with `connector: <name>` under a `type: rest` source, or add it to a new project with `haul init --connector <name>`.",
+            table(&["connector", "reads", "tables", "what it is"], &rows)
+        )
+    });
+    Ok(0)
+}
+
+/// Writes a built-in manifest into the project, for a connector that needs a
+/// change. The source then points at the file instead of the name.
+pub fn eject(output: &Output, config_path: &Path, name: &str, into: Option<&Path>) -> Result<u8> {
+    let builtin = haul_source_rest::builtin::get(name)?;
+    let dir = into.map(Path::to_path_buf).unwrap_or_else(|| config_dir(config_path).join("connectors"));
+    std::fs::create_dir_all(&dir)?;
+    let manifest = dir.join(format!("{}.yaml", builtin.name));
+    if manifest.exists() {
+        return Err(HaulError::config(format!("{} already exists", manifest.display()))
+            .with_fix("Delete it first, or pass --into <directory> to write somewhere else."));
+    }
+    std::fs::write(&manifest, builtin.manifest)?;
+    let mut written = vec![manifest.display().to_string()];
+    if let Some(docs) = builtin.docs {
+        let path = dir.join(format!("{}.docs.yaml", builtin.name));
+        std::fs::write(&path, docs)?;
+        written.push(path.display().to_string());
+    }
+    let doc = serde_json::json!({
+        "ok": true,
+        "connector": builtin.name,
+        "written": written,
+        "next_actions": [format!("point the source at it: manifest: {}", manifest.display())],
+    });
+    output.emit(&doc, || {
+        format!(
+            "wrote {}\n\nnext:\n  replace `connector: {}` with `manifest: {}` in haul.yaml",
+            written.join("\n      "),
+            builtin.name,
+            manifest.display()
+        )
+    });
+    Ok(0)
+}
+
 pub fn schema(output: &Output) -> Result<u8> {
     let schema = haul_source_rest::manifest::json_schema();
     output.emit(&schema, || serde_json::to_string_pretty(&schema).unwrap_or_default());
@@ -265,7 +343,8 @@ pub async fn test(output: &Output, args: &TestArgs) -> Result<u8> {
         &catalog,
         &PipelineState::default(),
         SourceConfig::Rest {
-            manifest: args.manifest.display().to_string(),
+            connector: None,
+            manifest: Some(args.manifest.display().to_string()),
             description: None,
         }
         .default_naming(),

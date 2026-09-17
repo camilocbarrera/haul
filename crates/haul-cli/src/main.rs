@@ -36,6 +36,9 @@ struct Cli {
 enum Command {
     /// Create haul.yaml and the .haul state directory in the current folder.
     Init {
+        /// Also add a connector haul ships, by name. Repeatable.
+        #[arg(long = "connector")]
+        connectors: Vec<String>,
         /// Overwrite an existing haul.yaml.
         #[arg(long)]
         force: bool,
@@ -179,6 +182,16 @@ enum ConnectorCommand {
         /// Path to the manifest YAML.
         manifest: PathBuf,
     },
+    /// The connectors haul ships, ready to use by name.
+    List,
+    /// Write a connector haul ships into the project, to change it.
+    Eject {
+        /// The connector name, from `haul connector list`.
+        connector: String,
+        /// Directory for the manifest. Defaults to `connectors/`.
+        #[arg(long)]
+        into: Option<PathBuf>,
+    },
     /// Print the JSON Schema every manifest follows.
     Schema,
     /// Describe a connector's tables and columns from the API's OpenAPI spec,
@@ -238,7 +251,7 @@ async fn main() -> ExitCode {
     }
 
     let result = match cli.command {
-        Command::Init { force } => commands::pipeline::init(&output, &cli.config, force),
+        Command::Init { connectors, force } => commands::pipeline::init(&output, &cli.config, force, &connectors),
         Command::Doctor => commands::pipeline::doctor(&output, &cli.config).await,
         Command::Discover { source, pattern } => {
             commands::pipeline::discover(&output, &cli.config, &source, pattern.as_deref()).await
@@ -274,6 +287,10 @@ async fn main() -> ExitCode {
         Command::Mcp { target } => commands::mcp::serve(&cli.config, &target),
         Command::Connector { command } => match command {
             ConnectorCommand::Validate { manifest } => commands::connector::validate(&output, &manifest),
+            ConnectorCommand::List => commands::connector::list(&output),
+            ConnectorCommand::Eject { connector, into } => {
+                commands::connector::eject(&output, &cli.config, &connector, into.as_deref())
+            }
             ConnectorCommand::Schema => commands::connector::schema(&output),
             ConnectorCommand::Docs {
                 manifest,

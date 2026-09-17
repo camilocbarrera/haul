@@ -3,6 +3,23 @@
 A connector is one YAML file. `haul connector schema` prints the full JSON
 Schema; this page is the short version plus the loop for writing one.
 
+## The ones haul ships
+
+`haul connector list` shows them. A source uses one by name, and the project
+needs no file:
+
+```yaml
+sources:
+  clerk:
+    type: rest
+    connector: clerk      # reads CLERK_SECRET_KEY
+```
+
+They are compiled into the binary, so an installed haul already has them and a
+release pins them. To change one, `haul connector eject clerk` writes it into
+`connectors/` and the source points at `manifest:` from then on. Everything
+below is how to write your own.
+
 ## The loop
 
 ```

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use haul_core::config::{yaml_placeholder_names, HaulConfig, SourceConfig};
+use haul_core::config::{yaml_placeholder_names, HaulConfig, RestManifest, SourceConfig};
 use haul_core::destination::Destination;
 use haul_core::error::{HaulError, Result};
 use haul_core::source::Source;
@@ -13,14 +13,80 @@ use serde::Serialize;
 use super::{config_dir, state_store};
 use crate::output::{table, Output};
 
-const EXAMPLE_CONFIG: &str = include_str!("../../../../examples/haul.yaml");
+/// The config `haul init` writes: one database, one local warehouse, one
+/// pipeline. Everything it names exists, so `haul doctor` passes as soon as
+/// the one credential is filled in.
+const STARTER_CONFIG: &str = r#"# haul moves data from sources into a warehouse and builds SQL models on top.
+# Secrets are referenced by name, never written here: ${env:NAME} resolves from
+# the shell first, then from .env next to this file.
+version: 1
 
-pub fn init(output: &Output, config_path: &Path, force: bool) -> Result<u8> {
+sources:
+  app:
+    type: postgres
+    url: ${env:APP_DATABASE_URL}
+    description: The application database.
+
+destinations:
+  local:
+    type: duckdb
+    path: ./haul.duckdb
+
+pipelines:
+  app_to_local:
+    source: app
+    destination: local
+    streams:
+      "public.*":
+        mode: auto              # incremental where a cursor exists, else full
+"#;
+
+/// Added by `--connector <name>`, for a connector haul ships.
+fn connector_section(name: &str, secrets: &[String]) -> String {
+    let reads = if secrets.is_empty() {
+        String::new()
+    } else {
+        format!("    # reads {}\n", secrets.join(", "))
+    };
+    format!(
+        "\n  {name}:\n    type: rest\n    connector: {name}\n{reads}",
+    )
+}
+
+fn connector_pipeline(name: &str) -> String {
+    format!("\n  {name}_to_local:\n    source: {name}\n    destination: local\n")
+}
+
+/// The commented hints at the end of a starter config.
+const STARTER_HINTS: &str = r#"
+# Connectors haul ships need no files: `haul connector list` shows them, and
+# `type: rest` with `connector: <name>` is the whole source.
+#
+# SQL models read what lands, one .sql file per table:
+# models:
+#   destination: local
+#   path: models
+#   schema: analytics
+#   rebuild: after_sync
+"#;
+
+pub fn init(output: &Output, config_path: &Path, force: bool, connectors: &[String]) -> Result<u8> {
     if config_path.exists() && !force {
         return Err(HaulError::config(format!("{} already exists", config_path.display()))
             .with_fix("Pass --force to overwrite it, or edit the existing file."));
     }
-    std::fs::write(config_path, EXAMPLE_CONFIG)?;
+    let mut text = String::from(STARTER_CONFIG);
+    let mut pipelines = vec!["app_to_local".to_string()];
+    for name in connectors {
+        let builtin = haul_source_rest::builtin::get(name)?;
+        let sources_end = text.find("\ndestinations:").expect("the starter config has destinations");
+        text.insert_str(sources_end, &connector_section(builtin.name, &builtin.secrets()));
+        text.push_str(&connector_pipeline(builtin.name));
+        pipelines.push(format!("{}_to_local", builtin.name));
+    }
+    text.push_str(STARTER_HINTS);
+    std::fs::write(config_path, text)?;
+
     let dir = config_dir(config_path);
     append_gitignore(dir)?;
     let env_example = dir.join(".env.example");
@@ -35,6 +101,7 @@ pub fn init(output: &Output, config_path: &Path, force: bool) -> Result<u8> {
         config: String,
         env_example: String,
         variables: Vec<String>,
+        pipelines: Vec<String>,
         next_actions: Vec<String>,
     }
     let doc = Created {
@@ -43,10 +110,11 @@ pub fn init(output: &Output, config_path: &Path, force: bool) -> Result<u8> {
         env_example: env_example.display().to_string(),
         variables,
         next_actions: vec![
-            "cp .env.example .env and fill in the values".into(),
+            "cp .env.example .env, and fill in the values".into(),
             "haul doctor".into(),
-            "haul plan platform_to_local".into(),
+            format!("haul run {}", pipelines[0]),
         ],
+        pipelines,
     };
     output.emit(&doc, || {
         let mut text = format!("created {}\ncreated {}\n\nnext:", doc.config, doc.env_example);
@@ -63,14 +131,17 @@ fn referenced_variables(config_path: &Path) -> Result<Vec<String>> {
     let raw = std::fs::read_to_string(config_path)?;
     let mut names = yaml_placeholder_names(&raw)?;
     let config = HaulConfig::load(config_path)?;
-    for source in config.sources.values() {
-        if let SourceConfig::Rest { manifest, .. } = source {
-            if let Ok(text) = std::fs::read_to_string(config.resolve_path(manifest)) {
-                for name in yaml_placeholder_names(&text).unwrap_or_default() {
-                    if !names.contains(&name) {
-                        names.push(name);
-                    }
-                }
+    for (source_name, source) in &config.sources {
+        if !matches!(source, SourceConfig::Rest { .. }) {
+            continue;
+        }
+        let text = match source.rest_manifest(source_name)? {
+            RestManifest::Builtin(connector) => haul_source_rest::builtin::get(connector)?.manifest.to_string(),
+            RestManifest::File(path) => std::fs::read_to_string(config.resolve_path(path)).unwrap_or_default(),
+        };
+        for name in yaml_placeholder_names(&text).unwrap_or_default() {
+            if !names.contains(&name) {
+                names.push(name);
             }
         }
     }

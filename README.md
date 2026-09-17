@@ -8,8 +8,8 @@ Working name. Private, nothing published.
 ## What works
 
 - **Postgres**, any schema: parallel initial loads, cursor incremental.
-- **REST APIs from YAML manifests** (Clerk and Autumn included), tested offline
-  with record/replay.
+- **REST APIs from YAML manifests**, tested offline with record/replay. Clerk
+  and Autumn ship inside the binary: `connector: clerk`, no file to copy.
 - **DuckDB and MotherDuck** destinations whose tables evolve as sources change;
   existing databases work as is.
 - **Merge, replace and append**, with soft deletes; each stream's tables and
@@ -36,18 +36,22 @@ It unpacks the binary and its DuckDB library into `~/.haul` and links
 
 ## Quickstart
 
-From source instead:
+```sh
+haul init --connector clerk     # haul.yaml, .env.example, .gitignore
+cp .env.example .env            # fill in the credentials, never commit them
+haul doctor                     # every source and destination
+haul run app_to_local
+haul models run
+```
+
+`haul connector list` shows the connectors that need no file.
+
+## From source
 
 ```sh
 scripts/fetch-libduckdb.sh      # once per machine
 cargo build --release
 export PATH="$PWD/target/release:$PATH"
-
-cp examples/haul.yaml haul.yaml
-cp .env.example .env            # fill in credentials, never commit
-haul doctor
-haul run platform_to_local
-haul models run
 ```
 
 Docs are in `docs/`. Working on haul: `AGENTS.md`.

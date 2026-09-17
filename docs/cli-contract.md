@@ -41,7 +41,6 @@ request headers.
 ## Commands
 
 ```
-haul init [--force]
 haul doctor
 haul discover <source> [--pattern glob]
 haul plan <pipeline>
@@ -54,6 +53,9 @@ haul context search <words ...> [--limit N] [--destination d | --warehouse md:<d
 haul context describe <table> [--destination d | --warehouse md:<db>|file]
 haul context check <file.sql|-> [--destination d | --warehouse md:<db>|file]
 haul mcp [--destination d | --warehouse md:<db>|file]
+haul init [--connector <name> ...] [--force]
+haul connector list
+haul connector eject <name> [--into <dir>]
 haul connector validate <manifest>
 haul connector schema
 haul connector docs <manifest> --openapi <file|url> [--overwrite]
@@ -76,6 +78,10 @@ when the query has an error finding. See `docs/context.md`.
 
 `mcp` serves those same three answers as MCP tools over stdio, so stdout
 carries protocol messages only. See `docs/mcp.md`.
+
+`connector list` prints the connectors haul ships, which a source uses by name
+(`connector: clerk`) with no file in the project. `connector eject` writes one
+into the project for a change, and the source then points at `manifest:`.
 
 `connector test` writes to `.haul/test/<connector>/` (wiped each run) and to
 `<manifest dir>/tests/snapshots/<connector>.schema.json`.

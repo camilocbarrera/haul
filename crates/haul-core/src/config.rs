@@ -78,17 +78,51 @@ pub enum SourceConfig {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
     },
-    /// A declarative REST connector.
+    /// A declarative REST connector: one haul ships, or a manifest of your own.
     Rest {
-        /// Path to the manifest YAML, relative to haul.yaml.
-        manifest: String,
+        /// A connector haul ships, by name. `haul connector list` has them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connector: Option<String>,
+        /// Path to a manifest YAML, relative to haul.yaml.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        manifest: Option<String>,
         /// What this source is. Wins over the manifest's description.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
     },
 }
 
+/// Where a REST source's manifest comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestManifest<'a> {
+    /// A connector haul ships, by name.
+    Builtin(&'a str),
+    /// A manifest file in the project, as written in haul.yaml.
+    File(&'a str),
+}
+
 impl SourceConfig {
+    /// Which manifest a REST source runs, and an error when the config names
+    /// both or neither.
+    pub fn rest_manifest(&self, source: &str) -> Result<RestManifest<'_>> {
+        let SourceConfig::Rest {
+            connector, manifest, ..
+        } = self
+        else {
+            return Err(HaulError::config(format!("source {source} is not a REST connector")));
+        };
+        match (connector.as_deref(), manifest.as_deref()) {
+            (Some(name), None) => Ok(RestManifest::Builtin(name)),
+            (None, Some(path)) => Ok(RestManifest::File(path)),
+            (Some(_), Some(_)) => Err(HaulError::config(format!(
+                "source {source} names both a built-in connector and a manifest file"
+            ))
+            .with_fix("Keep one: `connector: <name>` for a connector haul ships, or `manifest: <path>` for your own.")),
+            (None, None) => Err(HaulError::config(format!("source {source} has no connector or manifest"))
+                .with_fix("Add `connector: clerk` (haul connector list) or `manifest: connectors/<name>.yaml`.")),
+        }
+    }
+
     /// How this kind of source names destination tables unless a pipeline
     /// sets `naming`: database style for databases, application style for APIs.
     pub fn default_naming(&self) -> NamingStyle {
@@ -431,6 +465,46 @@ pub fn placeholder_names(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_rest_source_names_a_built_in_connector_or_a_manifest_file() {
+        let text = r#"
+version: 1
+sources:
+  clerk:
+    type: rest
+    connector: clerk
+  mine:
+    type: rest
+    manifest: connectors/mine.yaml
+  both:
+    type: rest
+    connector: clerk
+    manifest: connectors/mine.yaml
+  neither:
+    type: rest
+destinations:
+  local:
+    type: duckdb
+    path: ./haul.duckdb
+pipelines: {}
+"#;
+        let config: HaulConfig = serde_yaml::from_str(text).expect("parses");
+        assert_eq!(
+            config.sources["clerk"].rest_manifest("clerk").unwrap(),
+            RestManifest::Builtin("clerk")
+        );
+        assert_eq!(
+            config.sources["mine"].rest_manifest("mine").unwrap(),
+            RestManifest::File("connectors/mine.yaml")
+        );
+        let both = config.sources["both"].rest_manifest("both").expect_err("one or the other");
+        assert!(both.message.contains("both"), "{}", both.message);
+        let neither = config.sources["neither"]
+            .rest_manifest("neither")
+            .expect_err("one is needed");
+        assert!(neither.fix.unwrap_or_default().contains("connector: clerk"));
+    }
+
     const SAMPLE: &str = r#"
 version: 1
 sources:
@@ -472,7 +546,8 @@ pipelines:
         assert_eq!(
             cfg.sources["clerk"],
             SourceConfig::Rest {
-                manifest: "connectors/clerk.yaml".into(),
+                connector: None,
+                manifest: Some("connectors/clerk.yaml".into()),
                 description: None,
             }
         );
