@@ -6,6 +6,7 @@
 //! of each stream; reads fan out over parent records, walk pages, stop
 //! incremental walks at the saved cursor, and emit root and child tables.
 
+pub mod builtin;
 pub mod discover;
 pub mod extract;
 pub mod http;
@@ -218,9 +219,27 @@ impl RestSource {
                 },
             )
         })?;
+        let docs = manifest::docs::ConnectorDocs::load(manifest_path)?.unwrap_or_default();
+        Self::from_manifest(manifest, docs, manifest_path, options)
+    }
+
+    /// A connector haul ships, by name. Nothing is read from disk.
+    pub fn builtin(name: &str, options: RestOptions) -> Result<Self> {
+        let builtin = builtin::get(name)?;
+        let manifest = builtin.parsed()?;
+        let docs = builtin.parsed_docs()?;
+        Self::from_manifest(manifest, docs, Path::new(builtin.name), options)
+    }
+
+    fn from_manifest(
+        manifest: Manifest,
+        docs: manifest::docs::ConnectorDocs,
+        manifest_path: &Path,
+        options: RestOptions,
+    ) -> Result<Self> {
         let (connector, validation) = compile(&manifest);
         let mut connector = connector.ok_or_else(|| invalid(manifest_path, &validation))?;
-        connector.docs = manifest::docs::ConnectorDocs::load(manifest_path)?.unwrap_or_default();
+        connector.docs = docs;
 
         let scrub = Scrub {
             query_params: match &connector.auth {

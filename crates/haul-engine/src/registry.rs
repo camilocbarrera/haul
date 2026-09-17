@@ -2,7 +2,7 @@
 //! connector means adding one arm here and one crate. Secrets are resolved
 //! here, at build time, and only for what is built.
 
-use haul_core::config::{resolve_placeholders, DestinationConfig, HaulConfig, SourceConfig};
+use haul_core::config::{resolve_placeholders, DestinationConfig, HaulConfig, RestManifest, SourceConfig};
 use haul_core::destination::{ContextSource, Destination};
 use haul_core::error::{HaulError, Result};
 use haul_core::source::Source;
@@ -13,10 +13,13 @@ use haul_source_rest::{RestOptions, RestSource};
 pub fn build_source(config: &HaulConfig, name: &str) -> Result<Box<dyn Source>> {
     match config.source(name)? {
         SourceConfig::Postgres { url, .. } => Ok(Box::new(PostgresSource::new(&resolve_placeholders(url)?)?)),
-        SourceConfig::Rest { manifest, .. } => Ok(Box::new(RestSource::open(
-            &config.resolve_path(manifest),
-            RestOptions::default(),
-        )?)),
+        rest @ SourceConfig::Rest { .. } => Ok(match rest.rest_manifest(name)? {
+            RestManifest::Builtin(connector) => Box::new(RestSource::builtin(connector, RestOptions::default())?),
+            RestManifest::File(manifest) => Box::new(RestSource::open(
+                &config.resolve_path(manifest),
+                RestOptions::default(),
+            )?),
+        }),
     }
 }
 
