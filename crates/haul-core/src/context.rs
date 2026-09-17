@@ -403,6 +403,12 @@ pub fn search(context: &WarehouseContext, query: &str, limit: usize) -> Vec<Sear
     hits
 }
 
+/// The schema haul keeps its own bookkeeping in. Its tables are real and
+/// readable, a freshness panel reads `_haul.state`, but they are not data and
+/// they carry no descriptions, so a query that reads them is neither unknown
+/// nor undocumented.
+pub const HAUL_SCHEMA: &str = "_haul";
+
 /// A table a query reads, as written.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableRef {
@@ -570,6 +576,17 @@ pub fn review(context: &WarehouseContext, inspection: &SqlInspection, itself: Op
             continue;
         }
         let qualified = format!("{}.{}", reference.schema.as_deref().unwrap_or("main"), reference.name);
+        if reference.schema.as_deref() == Some(HAUL_SCHEMA) {
+            if !reads.iter().any(|r| r.table == qualified) {
+                reads.push(ReadTable {
+                    table: qualified,
+                    kind: "haul",
+                    description: Some("haul's own bookkeeping: every stream's cursor, when it last synced, and what each table means".into()),
+                    freshness: None,
+                });
+            }
+            continue;
+        }
         if let Some(table) = context.get(&qualified) {
             known.push((reference, table));
             if !reads.iter().any(|r| r.table == qualified) {
@@ -907,6 +924,25 @@ mod tests {
 
     fn review_of(context: &WarehouseContext, inspection: &SqlInspection, itself: Option<&str>) -> Review {
         review(context, inspection, itself)
+    }
+
+    #[test]
+    fn a_freshness_query_against_hauls_own_tables_is_not_a_finding() {
+        let context = croma();
+        let inspection = inspection(SqlShape {
+            statements: 1,
+            tables: vec![TableRef {
+                schema: Some("_haul".into()),
+                name: "state".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let review = review_of(&context, &inspection, None);
+        assert_eq!(rules(&review), Vec::<&str>::new());
+        assert_eq!(review.reads[0].table, "_haul.state");
+        assert_eq!(review.reads[0].kind, "haul");
+        assert!(review.ok);
     }
 
     #[test]

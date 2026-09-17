@@ -87,6 +87,10 @@ haul.yaml, so a model file can be checked as it is. Pass `-` to read stdin.
 | `undocumented_table` | info | It reads a table haul did not write, so there is no meaning or lineage |
 | `not_planned` | info | It has parameters such as `$1`, so it was parsed but not planned |
 
+A query may read `_haul` itself, as a freshness panel reads `_haul.state`. Those
+tables are real but hold bookkeeping rather than data, so they are reported as
+read with kind `haul` and raise nothing.
+
 The JSON has `ok`, the tables it `reads` (with kind and freshness), the
 `output_columns` it returns, and the `findings`. The command exits 1 when any
 finding is an error, so an agent loop or CI can stop on it.
