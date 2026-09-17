@@ -16,13 +16,13 @@ Anything else builds from source: `scripts/fetch-libduckdb.sh && cargo build
 
 ```sh
 scripts/install.sh              # the latest release
-scripts/install.sh v0.1.0       # one release
+scripts/install.sh v0.0.1       # one release
 ```
 
 It downloads the tarball for this platform, checks it against its `sha256`,
 unpacks it into `~/.haul/versions/<tag>`, points `~/.haul/current` at it and
 links `~/.local/bin/haul`. Installing another version leaves the old one in
-place, so `ln -sfn ~/.haul/versions/v0.1.0 ~/.haul/current` rolls back.
+place, so `ln -sfn ~/.haul/versions/v0.0.1 ~/.haul/current` rolls back.
 
 `HAUL_HOME` and `HAUL_BIN_DIR` change where it lands. The repository is
 private, so the script uses the GitHub CLI and whatever account `gh auth
@@ -41,7 +41,7 @@ claude mcp add haul -- haul mcp --warehouse md:croma --env-file .env.local
 ## Cutting a release
 
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.0.1 && git push origin v0.0.1
 ```
 
 The `release` workflow builds both platforms from that tag, runs the test
