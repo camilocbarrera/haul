@@ -1,0 +1,7 @@
+# The toolchain for development, CI and releases, so formatting and lints are
+# the same everywhere. Bump it deliberately; rust-version in Cargo.toml is the
+# oldest supported compiler and has its own CI job.
+[toolchain]
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -1,5 +1,6 @@
 [workspace]
-resolver = "2"
+# Resolver 3 prefers dependency versions that support `rust-version`.
+resolver = "3"
 members = [
     "crates/haul-core",
     "crates/haul-source-postgres",
@@ -11,10 +12,40 @@ members = [
 
 [workspace.package]
 version = "0.0.4"
-edition = "2021"
+edition = "2024"
 license = "Apache-2.0"
-rust-version = "1.85"
+# The oldest Rust that builds haul, checked in CI. Development and releases
+# use the toolchain pinned in rust-toolchain.toml.
+rust-version = "1.88"
 repository = "https://github.com/crafter-station/haul"
+# Private: nothing is published to crates.io. Releases are GitHub tarballs.
+publish = false
+
+# One lint policy for every crate; each opts in with `[lints] workspace = true`.
+# Exceptions are `#[expect(lint, reason = "...")]` at the site, never `#[allow]`.
+# Next to adopt, once the backlog is cleared: clippy::indexing_slicing (about
+# 170 sites) and clippy::expect_used.
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_qualifications = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_sign_loss = "warn"
+dbg_macro = "warn"
+exit = "warn"
+mem_forget = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
 
 [workspace.dependencies]
 haul-core = { path = "crates/haul-core" }
@@ -29,11 +60,15 @@ arrow = "58"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "signal"] }
 futures = "0.3"
 async-trait = "0.1"
+tokio-stream = "0.1"
 
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1"] }
 tokio-postgres-rustls = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+url = "2"
+httpdate = "1"
 
 # Links a prebuilt libduckdb by default (see .cargo/config.toml and
 # scripts/fetch-libduckdb.sh). The `bundled` feature of haul-dest-duckdb
@@ -43,17 +78,28 @@ duckdb = { version = "1.10505", features = ["appender-arrow"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
+serde_path_to_error = "0.1"
+schemars = { version = "1", features = ["indexmap2", "preserve_order"] }
 indexmap = { version = "2", features = ["serde"] }
-chrono = { version = "0.4", features = ["serde"] }
+chrono = { version = "0.4.42", features = ["serde"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4.6"
+clap_mangen = "0.3"
+signal-hook = "0.4"
 deunicode = "1"
 globset = "0.4"
-sha2 = "0.10"
+sha2 = "0.11"
 hex = "0.4"
 uuid = { version = "1", features = ["v4"] }
+
+# Tests only.
+assert_cmd = "2.2"
+predicates = "3"
+tempfile = "3"
+wiremock = "0.6"
 
 # Lean debug artifacts: this machine is tight on disk and the bundled DuckDB
 # build is large. Line tables keep backtraces useful.

@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 haul-core = { workspace = true }
@@ -13,19 +17,19 @@ async-trait = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
 hex = { workspace = true }
-httpdate = "1"
+httpdate = { workspace = true }
 indexmap = { workspace = true }
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
-schemars = { version = "1", features = ["indexmap2", "preserve_order"] }
+reqwest = { workspace = true }
+schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_path_to_error = "0.1"
+serde_path_to_error = { workspace = true }
 serde_yaml = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true }
-tokio-stream = "0.1"
+tokio-stream = { workspace = true }
 tracing = { workspace = true }
-url = "2"
+url = { workspace = true }
 
 [dev-dependencies]
-wiremock = "0.6"
+wiremock = { workspace = true }
