@@ -15,6 +15,9 @@ Working name. Private, nothing published.
 - **Merge, replace and append**, with soft deletes; each stream's tables and
   cursor commit in one transaction, and state lives in the warehouse.
 - **SQL models** with `source()` and `ref()`, rebuilt after the syncs they read.
+- **Schedules** written on the pipeline (`schedule: hourly`). Pipelines sharing
+  a cadence run as one group, and `haul schedule list` tells a host what timers
+  to register (`docs/schedules.md`).
 - **Metadata**: descriptions and semantics from Postgres comments, OpenAPI specs,
   haul.yaml and models, as warehouse comments and `_haul` catalog tables.
 - **Context for agents**: `haul context search`, `describe` and `check` answer
@@ -42,6 +45,13 @@ cp .env.example .env            # fill in the credentials, never commit them
 haul doctor                     # every source and destination
 haul run app_to_local
 haul models run
+```
+
+Once pipelines carry a `schedule:`, one command runs a whole cadence:
+
+```sh
+haul schedule list              # what runs when, and which models follow
+haul run --schedule hourly      # those pipelines, then their models
 ```
 
 `haul connector list` shows the connectors that need no file.

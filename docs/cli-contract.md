@@ -45,6 +45,9 @@ haul doctor
 haul discover <source> [--pattern glob]
 haul plan <pipeline>
 haul run <pipeline> [--limit N] [--dry-run] [--stream name ...]
+haul run --schedule <name|cron> [--limit N] [--dry-run]
+haul run --all [--limit N] [--dry-run]
+haul schedule list
 haul state get <pipeline>
 haul state reset <pipeline> [--stream s] --confirm
 haul models list
@@ -71,6 +74,17 @@ replace degrades to merge, and the report carries `state_saved: false`.
 `plan`, `run` and `state` open the pipeline's destination, because state lives
 there (`_haul.state`, see `docs/destinations.md`). `state get` reports it as
 `location`.
+
+`run --schedule` and `run --all` run several pipelines in config order, then
+rebuild the models they made stale in one pass. One pipeline failing does not
+stop the others, and only the models fed by pipelines that landed rebuild. When
+every failure in a group shares an exit code the group exits with it, so a group
+that failed only on credentials still exits 2; a mixed result exits 1.
+
+`schedule list` prints the cadences haul.yaml declares, derived from the
+`schedule:` on each pipeline, with what each one runs and when it next fires.
+A host that runs haul on a timer reads it instead of being told twice. See
+`docs/schedules.md`.
 
 `context` commands open the warehouse read-only and write nothing, so a
 read-only token works; `--warehouse` needs no haul.yaml. `context check` exits 1

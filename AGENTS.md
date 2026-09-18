@@ -29,7 +29,7 @@ crates/
   haul-engine/           plan and run a pipeline: match streams and child tables, decide each run, move batches, advance state
   haul-cli/              the `haul` binary: pipeline, model, connector and context commands, and the MCP server over stdio
 connectors/              REST manifests (clerk.yaml, autumn.yaml), their docs (clerk.docs.yaml, from OpenAPI) and tests/cassettes, tests/snapshots
-docs/                    manifest reference, sync modes, destinations, metadata, context, mcp, install, system columns and naming, CLI contract, manifest requirements
+docs/                    manifest reference, sync modes, destinations, metadata, context, mcp, schedules, install, system columns and naming, CLI contract, manifest requirements
 examples/                haul.yaml and a model to copy
 scripts/                 fetch-libduckdb.sh, install.sh (from a release), seed-test-db.sql
 .github/workflows/       haul linux (the build the runners use), release (tarballs per platform)
