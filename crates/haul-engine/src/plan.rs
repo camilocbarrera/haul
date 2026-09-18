@@ -387,6 +387,7 @@ mod tests {
             naming: None,
             system_columns: Preset::Haul,
             schema_prefix: None,
+            schedule: None,
             read: ReadOptions::default(),
             streams: streams.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
         }

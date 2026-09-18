@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use crate::cron::{self, Cron};
 use crate::error::{HaulError, Result};
 use crate::metadata::{ColumnMeta, TableDocs};
 use crate::naming::NamingStyle;
@@ -183,12 +184,28 @@ pub struct PipelineConfig {
     /// Overrides the connection name used to build destination namespaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_prefix: Option<String>,
+    /// How often this pipeline runs on its own: a shorthand like `hourly`, or
+    /// a five-field cron expression in UTC. Pipelines sharing a cadence run
+    /// together. Absent means it runs only when named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
     #[serde(default)]
     pub read: ReadOptions,
     /// Ordered: the first pattern that matches a table wins. An empty map
     /// selects every table with `mode: auto`.
     #[serde(default)]
     pub streams: IndexMap<String, StreamConfig>,
+}
+
+/// A cadence, and the pipelines that share it. Built from the `schedule:` on
+/// each pipeline, never written directly.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Schedule {
+    /// Short and stable: the shorthand the cron matches, or one derived from it.
+    pub name: String,
+    pub cron: Cron,
+    /// In config order, which is the order they run in.
+    pub pipelines: Vec<String>,
 }
 
 impl PipelineConfig {
@@ -328,6 +345,56 @@ impl HaulConfig {
             HaulError::config(format!("pipeline {name:?} is not defined"))
                 .with_fix(format!("Known pipelines: {}.", known.join(", ")))
         })
+    }
+
+    /// The cadences this config declares, in the order the pipelines that
+    /// carry them appear. Pipelines writing the same cron group together, so
+    /// a host registers one timer per schedule rather than one per pipeline.
+    pub fn schedules(&self) -> Result<Vec<Schedule>> {
+        let mut schedules: Vec<Schedule> = Vec::new();
+        for (name, pipeline) in &self.pipelines {
+            let Some(text) = pipeline.schedule.as_deref() else { continue };
+            let cron = cron::parse(text).map_err(|e| {
+                let fix = format!("Pipeline {name:?} has `schedule: {text}`. {}", e.fix.as_deref().unwrap_or_default());
+                e.with_fix(fix)
+            })?;
+            match schedules.iter_mut().find(|s| s.cron == cron) {
+                Some(schedule) => schedule.pipelines.push(name.clone()),
+                None => schedules.push(Schedule {
+                    name: cron.name(),
+                    cron,
+                    pipelines: vec![name.clone()],
+                }),
+            }
+        }
+        // Two different expressions can describe themselves the same way. Judge
+        // that against the names as derived, not as already rewritten, or
+        // renaming the first one makes the second look unique.
+        let derived: Vec<String> = schedules.iter().map(|s| s.name.clone()).collect();
+        for (index, schedule) in schedules.iter_mut().enumerate() {
+            if derived.iter().filter(|name| **name == derived[index]).count() > 1 {
+                schedule.name = format!("{}-{}", derived[index], index + 1);
+            }
+        }
+        Ok(schedules)
+    }
+
+    /// One schedule by name, or by the expression it was written as.
+    pub fn schedule(&self, name: &str) -> Result<Schedule> {
+        let schedules = self.schedules()?;
+        schedules
+            .iter()
+            .find(|s| s.name == name || s.cron.expression() == name)
+            .cloned()
+            .ok_or_else(|| {
+                let known: Vec<&str> = schedules.iter().map(|s| s.name.as_str()).collect();
+                let error = HaulError::config(format!("no pipeline is scheduled {name:?}"));
+                if known.is_empty() {
+                    error.with_fix("No pipeline has a `schedule:` yet. Add one, for example `schedule: hourly`.")
+                } else {
+                    error.with_fix(format!("Scheduled: {}. See haul schedule list.", known.join(", ")))
+                }
+            })
     }
 
     pub fn source(&self, name: &str) -> Result<&SourceConfig> {
@@ -630,5 +697,83 @@ pipelines:
 
         let bad = SAMPLE.replace("full_refresh_every: 24h", "full_refresh_every: soon");
         assert_eq!(HaulConfig::parse(&bad).unwrap_err().code, crate::ErrorCode::Config);
+    }
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::*;
+
+    fn config(schedules: &[(&str, &str)]) -> HaulConfig {
+        let pipelines: String = schedules
+            .iter()
+            .map(|(name, schedule)| {
+                let line = if schedule.is_empty() {
+                    String::new()
+                } else {
+                    format!("    schedule: \"{schedule}\"\n")
+                };
+                format!("  {name}:\n    source: app\n    destination: local\n{line}")
+            })
+            .collect();
+        let text = format!(
+            "version: 1\nsources:\n  app:\n    type: postgres\n    url: postgres://x\n\
+             destinations:\n  local:\n    type: duckdb\n    path: ./haul.duckdb\npipelines:\n{pipelines}"
+        );
+        serde_yaml::from_str(&text).expect("parses")
+    }
+
+    #[test]
+    fn pipelines_sharing_a_cadence_are_one_schedule() {
+        let config = config(&[
+            ("platform", "hourly"),
+            ("billing", "0 3 * * *"),
+            ("clerk", "0 * * * *"),
+            ("adhoc", ""),
+        ]);
+        let schedules = config.schedules().expect("schedules");
+        assert_eq!(schedules.len(), 2);
+        // `hourly` and `0 * * * *` are the same cadence, so they run together,
+        // and the group keeps the order the pipelines appear in the file.
+        assert_eq!(schedules[0].name, "hourly");
+        assert_eq!(schedules[0].pipelines, ["platform", "clerk"]);
+        assert_eq!(schedules[1].name, "daily-0300");
+        assert_eq!(schedules[1].pipelines, ["billing"]);
+    }
+
+    #[test]
+    fn a_schedule_is_found_by_its_name_or_by_the_cron_itself() {
+        let config = config(&[("platform", "hourly")]);
+        assert_eq!(config.schedule("hourly").unwrap().pipelines, ["platform"]);
+        assert_eq!(config.schedule("0 * * * *").unwrap().pipelines, ["platform"]);
+        let error = config.schedule("nightly").expect_err("no such schedule");
+        assert!(error.fix.as_deref().unwrap_or_default().contains("hourly"), "{error:?}");
+    }
+
+    #[test]
+    fn nothing_scheduled_says_so_rather_than_listing_nothing() {
+        let config = config(&[("adhoc", "")]);
+        assert!(config.schedules().unwrap().is_empty());
+        let error = config.schedule("hourly").expect_err("nothing is scheduled");
+        assert!(error.fix.as_deref().unwrap_or_default().contains("schedule: hourly"), "{error:?}");
+    }
+
+    #[test]
+    fn a_schedule_that_does_not_parse_names_the_pipeline_that_wrote_it() {
+        let config = config(&[("platform", "every tuesday")]);
+        let error = config.schedules().expect_err("not a schedule");
+        let fix = error.fix.unwrap_or_default();
+        assert!(fix.contains("platform"), "{fix}");
+        assert!(fix.contains("hourly"), "{fix}");
+    }
+
+    #[test]
+    fn two_cadences_that_describe_themselves_alike_stay_distinguishable() {
+        // Both name themselves `cron`, so they cannot both keep it.
+        let config = config(&[("a", "0 0 1 * mon"), ("b", "0 0 2 * tue")]);
+        let schedules = config.schedules().expect("schedules");
+        let names: Vec<&str> = schedules.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["cron-1", "cron-2"]);
+        assert_eq!(config.schedule("cron-2").unwrap().pipelines, ["b"]);
     }
 }

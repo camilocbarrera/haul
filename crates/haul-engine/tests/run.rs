@@ -102,6 +102,7 @@ fn pipeline() -> PipelineConfig {
         naming: None,
         system_columns: Preset::Haul,
         schema_prefix: None,
+        schedule: None,
         read: ReadOptions::default(),
         streams: [(
             "public.items".to_string(),

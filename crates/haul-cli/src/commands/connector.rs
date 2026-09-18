@@ -325,6 +325,7 @@ pub async fn test(output: &Output, args: &TestArgs) -> Result<u8> {
 
     let catalog = source.discover().await?;
     let pipeline = PipelineConfig {
+        schedule: None,
         source: connector.clone(),
         destination: "test".into(),
         naming: None,
