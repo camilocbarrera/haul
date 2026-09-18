@@ -16,15 +16,22 @@ use crate::naming::NamingStyle;
 use crate::sync::{Overrides, SyncMode, WriteMode};
 use crate::system_columns::Preset;
 
+/// A `haul.yaml`: sources, destinations, pipelines and models. Placeholders
+/// stay unresolved until a source or destination is built from it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HaulConfig {
+    /// File format version. Only `1` is accepted.
     pub version: u32,
+    /// Sources by name, in file order.
     #[serde(default)]
     pub sources: IndexMap<String, SourceConfig>,
+    /// Destinations by name, in file order.
     #[serde(default)]
     pub destinations: IndexMap<String, DestinationConfig>,
+    /// Pipelines by name, in file order.
     #[serde(default)]
     pub pipelines: IndexMap<String, PipelineConfig>,
+    /// The `models:` section, absent when the project has no SQL models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<ModelsConfig>,
     /// Directory relative paths in the file resolve against.
@@ -70,10 +77,13 @@ impl ModelsConfig {
     }
 }
 
+/// A source entry in haul.yaml, tagged by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SourceConfig {
+    /// A Postgres database, discovered through its catalog.
     Postgres {
+        /// Connection URL, normally a `${env:NAME}` reference. Resolved only when the source is built.
         url: String,
         /// What this source is. Wins over the database's own comment.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,6 +158,7 @@ impl SourceConfig {
     }
 }
 
+/// A destination entry in haul.yaml, tagged by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DestinationConfig {
@@ -170,15 +181,19 @@ impl DestinationConfig {
     }
 }
 
+/// One source-to-destination sync: which tables move, and how they are named and read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PipelineConfig {
+    /// Name of an entry in `sources`.
     pub source: String,
+    /// Name of an entry in `destinations`.
     pub destination: String,
     /// Defaults to the source's own style: database for databases,
     /// application for APIs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub naming: Option<NamingStyle>,
+    /// The system column preset destination tables carry.
     #[serde(default)]
     pub system_columns: Preset,
     /// Overrides the connection name used to build destination namespaces.
@@ -189,6 +204,7 @@ pub struct PipelineConfig {
     /// together. Absent means it runs only when named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
+    /// Read parallelism and batch size.
     #[serde(default)]
     pub read: ReadOptions,
     /// Ordered: the first pattern that matches a table wins. An empty map
@@ -203,6 +219,7 @@ pub struct PipelineConfig {
 pub struct Schedule {
     /// Short and stable: the shorthand the cron matches, or one derived from it.
     pub name: String,
+    /// The expression every pipeline in this schedule shares.
     pub cron: Cron,
     /// In config order, which is the order they run in.
     pub pipelines: Vec<String>,
@@ -216,6 +233,7 @@ impl PipelineConfig {
     }
 }
 
+/// How a pipeline reads each table. Sources receive it with every read request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadOptions {
@@ -245,12 +263,17 @@ impl Default for ReadOptions {
     }
 }
 
+/// One entry under a pipeline's `streams`, keyed by a table pattern: how the
+/// tables it matches sync, and what they mean.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StreamConfig {
+    /// `mode:` and its settings, such as `cursor:`. `auto` lets discovery choose.
     #[serde(flatten, default)]
     pub mode: SyncMode,
+    /// Overrides the write mode the sync mode resolves to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write: Option<WriteMode>,
+    /// `false` skips the tables this entry matches, child tables included.
     #[serde(default = "StreamConfig::default_enabled")]
     pub enabled: bool,
     /// Overrides the discovered primary key, for tables without one.
@@ -312,6 +335,7 @@ impl Default for StreamConfig {
 }
 
 impl HaulConfig {
+    /// Reads and validates a haul.yaml, remembering its directory so relative paths resolve against it.
     pub fn load(path: &Path) -> Result<Self> {
         let raw = std::fs::read_to_string(path).map_err(|e| {
             HaulError::config(format!("cannot read {}: {e}", path.display()))
@@ -339,6 +363,7 @@ impl HaulConfig {
         }
     }
 
+    /// A pipeline by name, or a config error that lists the known ones.
     pub fn pipeline(&self, name: &str) -> Result<&PipelineConfig> {
         self.pipelines.get(name).ok_or_else(|| {
             let known: Vec<&str> = self.pipelines.keys().map(String::as_str).collect();
@@ -397,6 +422,7 @@ impl HaulConfig {
             })
     }
 
+    /// A source by name, or a config error that lists the known ones.
     pub fn source(&self, name: &str) -> Result<&SourceConfig> {
         self.sources.get(name).ok_or_else(|| {
             let known: Vec<&str> = self.sources.keys().map(String::as_str).collect();
@@ -405,6 +431,7 @@ impl HaulConfig {
         })
     }
 
+    /// A destination by name, or a config error that lists the known ones.
     pub fn destination(&self, name: &str) -> Result<&DestinationConfig> {
         self.destinations.get(name).ok_or_else(|| {
             let known: Vec<&str> = self.destinations.keys().map(String::as_str).collect();

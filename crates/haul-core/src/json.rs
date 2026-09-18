@@ -25,16 +25,20 @@ use crate::types::{self, CanonicalType, UTC};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EpochUnit {
+    /// Seconds since the Unix epoch (`epoch_s`).
     #[serde(rename = "epoch_s")]
     Seconds,
+    /// Milliseconds since the Unix epoch (`epoch_ms`).
     #[default]
     #[serde(rename = "epoch_ms")]
     Milliseconds,
+    /// Microseconds since the Unix epoch (`epoch_us`).
     #[serde(rename = "epoch_us")]
     Microseconds,
 }
 
 impl EpochUnit {
+    /// An epoch value in this unit as microseconds; `None` on overflow.
     pub fn to_micros(self, value: i64) -> Option<i64> {
         match self {
             EpochUnit::Seconds => value.checked_mul(1_000_000),
@@ -61,6 +65,7 @@ pub struct TimestampHints {
     patterns: Vec<String>,
     numeric: GlobSet,
     strings: GlobSet,
+    /// Unit of the epoch numbers in numeric timestamp fields.
     pub unit: EpochUnit,
 }
 
@@ -114,6 +119,7 @@ impl TimestampHints {
         Self::strings_only(&[]).expect("empty pattern set")
     }
 
+    /// Whether a field is declared a timestamp, as a number or as a string.
     pub fn is_timestamp(&self, field: &str) -> bool {
         self.numeric.is_match(field) || self.strings.is_match(field)
     }
@@ -143,6 +149,7 @@ pub struct JsonTableBuilder {
 }
 
 impl JsonTableBuilder {
+    /// A builder with no columns yet; records bring them.
     pub fn new(hints: Arc<TimestampHints>) -> Self {
         Self {
             columns: IndexMap::new(),
@@ -172,6 +179,7 @@ impl JsonTableBuilder {
         }
     }
 
+    /// Buffers one record, adding or widening a column for each non-null value it carries.
     pub fn push(&mut self, record: Map<String, Value>) {
         for (name, value) in &record {
             if let Some(observed) = self.observe(name, value) {
@@ -181,10 +189,12 @@ impl JsonTableBuilder {
         self.rows.push(record);
     }
 
+    /// Records buffered since the last [`finish`](Self::finish).
     pub fn len(&self) -> usize {
         self.rows.len()
     }
 
+    /// Whether no record is buffered.
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }

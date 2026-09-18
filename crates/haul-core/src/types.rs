@@ -23,27 +23,41 @@ pub const CANONICAL_METADATA_KEY: &str = "haul.canonical";
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CanonicalType {
+    /// True or false.
     Boolean,
+    /// 16-bit signed integer.
     Short,
+    /// 32-bit signed integer.
     Int,
+    /// 64-bit signed integer.
     Long,
     /// Arbitrary precision decimal. Unknown precision or scale means the source
     /// did not constrain them; the value travels as text so nothing is lost.
     BigDecimal {
+        /// Total digits, when the source fixes them.
         precision: Option<u8>,
+        /// Digits after the decimal point, when the source fixes them.
         scale: Option<i8>,
     },
+    /// 32-bit floating point.
     Float,
+    /// 64-bit floating point.
     Double,
+    /// Text. Also where types that cannot widen into each other meet.
     String,
+    /// Calendar date, no time zone.
     LocalDate,
+    /// Time of day in microseconds, no date or time zone.
     LocalTime,
     /// Timestamp without a time zone.
     LocalDateTime,
     /// Timestamp with a time zone, normalized to UTC.
     Instant,
+    /// A JSON document, carried as text. Nested objects and arrays land here.
     Json,
+    /// Raw bytes.
     Binary,
+    /// An XML document, carried as text.
     Xml,
 }
 
@@ -51,8 +65,11 @@ pub enum CanonicalType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CursorKind {
+    /// An integer that grows with new rows, such as a serial id.
     Integer,
+    /// A calendar date.
     Date,
+    /// A timestamp, with or without a time zone.
     Timestamp,
 }
 

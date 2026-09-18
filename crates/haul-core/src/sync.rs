@@ -13,20 +13,30 @@ use crate::types::CursorKind;
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum SyncMode {
+    /// Chosen at plan time from the primary key, source hints and cursor candidates.
     #[default]
     Auto,
+    /// Read the whole table every run. Writes with `replace` unless `write` says otherwise.
     FullRefresh,
+    /// Read rows past the saved cursor. Writes with `merge` unless `write` says otherwise.
     Incremental {
+        /// Column whose growing values mark new or changed rows.
         cursor: String,
+        /// Seconds to re-read behind the saved cursor, for rows that land late.
         #[serde(default)]
         lookback_seconds: u64,
     },
+    /// Read rows past the saved cursor. Writes with `append` unless `write` says otherwise.
     Append {
+        /// Column whose growing values mark new rows.
         cursor: String,
+        /// Seconds to re-read behind the saved cursor, for rows that land late.
         #[serde(default)]
         lookback_seconds: u64,
     },
+    /// Log-based change data capture. Not available yet; resolving it fails.
     Cdc,
+    /// Rows with a newer Postgres `xmin`. Not available yet; resolving it fails.
     Xmin,
 }
 
@@ -46,15 +56,21 @@ pub enum WriteMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum ResolvedSyncMode {
+    /// Read the whole table.
     FullRefresh,
+    /// Read past the saved cursor, or everything when none is saved.
     Cursor {
+        /// Source column the cursor tracks.
         column: String,
+        /// Kind of values in that column.
         kind: CursorKind,
+        /// Seconds to re-read behind the saved cursor.
         lookback_seconds: u64,
     },
 }
 
 impl ResolvedSyncMode {
+    /// The cursor column, for cursor reads.
     pub fn cursor_column(&self) -> Option<&str> {
         match self {
             ResolvedSyncMode::Cursor { column, .. } => Some(column),
@@ -86,13 +102,17 @@ pub const CURSOR_PREFERENCE: &[&str] = &[
 /// The outcome of resolving a stream's mode, with the reason for the plan.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Resolution {
+    /// How the stream is read.
     pub sync: ResolvedSyncMode,
+    /// How its rows are applied.
     pub write: WriteMode,
+    /// Why this mode, in words, for the plan.
     pub reason: String,
     /// Periodic full refresh for cursor streams, which is how deletes are
     /// caught without log-based CDC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_refresh_every_seconds: Option<u64>,
+    /// What the plan should flag, such as a cursor column without an index.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -100,7 +120,9 @@ pub struct Resolution {
 /// Overrides a stream's config can carry on top of its mode.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Overrides {
+    /// Write mode from config; wins over the resolved one.
     pub write: Option<WriteMode>,
+    /// Periodic full refresh from config; wins over the source's hint. Ignored for full refresh streams.
     pub full_refresh_every_seconds: Option<u64>,
 }
 
@@ -275,6 +297,7 @@ fn cursor_resolution(
 pub struct RunDecision {
     /// Read everything, ignoring any saved cursor.
     pub full_read: bool,
+    /// Write mode for this run. A due full refresh or a preview can change the resolved one.
     pub write: WriteMode,
     /// Why, for the run report.
     pub reason: &'static str,

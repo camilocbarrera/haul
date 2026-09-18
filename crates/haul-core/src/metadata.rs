@@ -13,11 +13,17 @@ use crate::schema::TableSchema;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Pii {
+    /// An email address.
     Email,
+    /// A phone number.
     Phone,
+    /// A person's name.
     Name,
+    /// A postal address.
     Address,
+    /// An IP address.
     IpAddress,
+    /// Personal data of another kind.
     Other,
 }
 
@@ -25,10 +31,15 @@ pub enum Pii {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Unit {
+    /// Money, in hundredths of the currency unit.
     Cents,
+    /// Time, in milliseconds.
     Milliseconds,
+    /// Time, in seconds.
     Seconds,
+    /// Size, in bytes.
     Bytes,
+    /// A percentage.
     Percent,
 }
 
@@ -36,13 +47,21 @@ pub enum Unit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
+    /// An email address. Implies `pii: email`.
     Email,
+    /// A URI or URL.
     Uri,
+    /// A UUID.
     Uuid,
+    /// A date and time, OpenAPI's `date-time`.
     DateTime,
+    /// A calendar date, OpenAPI's `date`.
     Date,
+    /// An IPv4 address. Implies `pii: ip_address`.
     Ipv4,
+    /// An IPv6 address. Implies `pii: ip_address`.
     Ipv6,
+    /// A phone number. Implies `pii: phone`.
     Phone,
 }
 
@@ -67,12 +86,16 @@ impl Format {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ColumnMeta {
+    /// What the column holds, in prose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Personal data, when set explicitly. [`ColumnMeta::effective_pii`] also reads `format`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pii: Option<Pii>,
+    /// What a number in the column counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<Unit>,
+    /// The shape of a text value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<Format>,
     /// Every value the column can take, when the source declares them.
@@ -88,6 +111,7 @@ pub struct ColumnMeta {
 const MAX_VALUES_IN_COMMENT: usize = 8;
 
 impl ColumnMeta {
+    /// Whether nothing is known about the column, so output can leave it out.
     pub fn is_empty(&self) -> bool {
         self == &ColumnMeta::default()
     }
@@ -164,13 +188,16 @@ fn label<T: Serialize>(value: T) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableDocs {
+    /// What the table holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// What columns mean, by source column name.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub columns: IndexMap<String, ColumnMeta>,
 }
 
 impl TableDocs {
+    /// Whether there is nothing to lay over a table.
     pub fn is_empty(&self) -> bool {
         self.description.is_none() && self.columns.is_empty()
     }

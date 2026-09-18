@@ -13,6 +13,7 @@ static DOTENV: OnceLock<DotEnv> = OnceLock::new();
 /// A parsed `.env` file.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DotEnv {
+    /// The file it was read from; `None` when parsed from text.
     pub path: Option<PathBuf>,
     values: BTreeMap<String, String>,
 }
@@ -23,10 +24,12 @@ impl DotEnv {
         self.values.keys().map(String::as_str).collect()
     }
 
+    /// The file's value for one variable, before the process environment is considered.
     pub fn get(&self, name: &str) -> Option<&str> {
         self.values.get(name).map(String::as_str)
     }
 
+    /// Reads and parses a `.env` file, keeping its path for reports and fix hints.
     pub fn load(path: &Path) -> Result<DotEnv> {
         let text = std::fs::read_to_string(path).map_err(|e| {
             HaulError::config(format!("cannot read {}: {e}", path.display()))
@@ -111,7 +114,9 @@ pub fn installed() -> Option<&'static DotEnv> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
+    /// The process environment.
     Environment,
+    /// The installed `.env` file.
     DotEnv,
 }
 
@@ -122,6 +127,7 @@ pub fn lookup(name: &str) -> Option<(String, Origin)> {
     lookup_in(name, installed())
 }
 
+/// [`lookup`] against a given `.env` instead of the installed one.
 pub fn lookup_in(name: &str, dotenv: Option<&DotEnv>) -> Option<(String, Origin)> {
     if let Some(value) = std::env::var(name).ok().filter(|v| !v.is_empty()) {
         return Some((value, Origin::Environment));

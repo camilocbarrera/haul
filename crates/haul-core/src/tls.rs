@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::error::{HaulError, Result};
 
+/// The rustls client config Postgres and REST connections share: ring provider, Mozilla roots, no client auth.
 pub fn client_config() -> Result<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());

@@ -32,20 +32,29 @@ pub enum TableKind {
 /// One column and what it means.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ColumnContext {
+    /// Column name in the warehouse.
     pub name: String,
+    /// Warehouse type, such as `VARCHAR`.
     pub data_type: String,
+    /// What the column holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Personal data it holds, as its `pii` label, such as `email`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pii: Option<String>,
+    /// What a number in it counts, as its `unit` label.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// The shape of a text value, as its `format` label.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    /// Every value the column can take, when known.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<String>,
+    /// The column it points to, in destination names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refers_to: Option<String>,
+    /// Part of the table's primary key.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub primary_key: bool,
     /// A haul system column such as `_haul_synced`.
@@ -63,22 +72,30 @@ impl ColumnContext {
 /// One table or model, with its meaning, origin, freshness and lineage.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TableContext {
+    /// Warehouse schema.
     pub schema: String,
+    /// Table or view name.
     pub name: String,
+    /// Synced by a pipeline or built by a model.
     pub kind: TableKind,
     /// True when the warehouse holds it as a view.
     pub view: bool,
+    /// What the table holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The pipeline that writes it, for synced tables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<String>,
+    /// The haul.yaml source it comes from, for synced tables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// What that source is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_description: Option<String>,
     /// Name of the table at the source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_table: Option<String>,
+    /// Primary key columns, when it has a key.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub primary_key: Vec<String>,
     /// When the pipeline that writes it last committed (UTC), for synced tables.
@@ -94,6 +111,7 @@ pub struct TableContext {
     /// Models that read this one, as `schema.name`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub read_by: Vec<String>,
+    /// Columns in table order.
     pub columns: Vec<ColumnContext>,
 }
 
@@ -119,6 +137,7 @@ impl TableContext {
 pub struct WarehouseContext {
     /// Where the warehouse is, for people; never carries credentials.
     pub location: String,
+    /// Every table and model haul has documented.
     pub tables: Vec<TableContext>,
     /// Every table and view in the warehouse as `schema.name`, documented or not.
     #[serde(skip)]
@@ -157,6 +176,7 @@ impl WarehouseContext {
         }
     }
 
+    /// A table by exact `schema.name`. [`WarehouseContext::find`] takes looser names.
     pub fn get(&self, qualified: &str) -> Option<&TableContext> {
         self.tables.iter().find(|t| t.qualified() == qualified)
     }
@@ -239,13 +259,19 @@ fn oldest_upstream_sync(
 /// A table that answers part of a search, with the columns that matched.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SearchHit {
+    /// `schema.name`.
     pub table: String,
+    /// Synced table or model.
     pub kind: TableKind,
+    /// What the table holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Relevance, higher is better, rounded to two decimals.
     pub score: f64,
+    /// Up to five columns that matched, best first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub columns: Vec<ColumnHit>,
+    /// A synced table's last sync, or a model's data date.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub freshness: Option<String>,
     /// For synced tables, the models built from it, which usually answer the
@@ -254,11 +280,15 @@ pub struct SearchHit {
     pub prefer: Vec<String>,
 }
 
+/// A column that matched a search.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ColumnHit {
+    /// Column name in the warehouse.
     pub name: String,
+    /// What the column holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Personal data it holds, as its `pii` label.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pii: Option<String>,
 }
@@ -412,26 +442,35 @@ pub const HAUL_SCHEMA: &str = "_haul";
 /// A table a query reads, as written.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableRef {
+    /// Database, when the query names one.
     pub catalog: Option<String>,
+    /// Schema, when the query names one.
     pub schema: Option<String>,
+    /// Table name, or the name of a CTE.
     pub name: String,
+    /// Alias the query gives it.
     pub alias: Option<String>,
 }
 
 /// A column a query uses, with the table or alias it was qualified with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ColumnRef {
+    /// The table name or alias before the dot, if any.
     pub qualifier: Option<String>,
+    /// Column name.
     pub name: String,
 }
 
 /// What a parser found in a query, without the warehouse.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SqlShape {
+    /// How many statements the text holds.
     pub statements: usize,
+    /// Every table reference, CTE references included.
     pub tables: Vec<TableRef>,
     /// Names the query defines with `WITH`.
     pub ctes: Vec<String>,
+    /// Every column reference.
     pub columns: Vec<ColumnRef>,
     /// `*`, with the table or alias it was qualified with.
     pub stars: Vec<Option<String>>,
@@ -455,26 +494,35 @@ pub enum Binding {
 pub struct SqlInspection {
     /// The shape, or the parser's error.
     pub shape: std::result::Result<SqlShape, String>,
+    /// Whether and how the warehouse planned it.
     pub binding: Binding,
 }
 
+/// How much a finding matters. Orders most severe first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
+    /// The query is wrong. Any error makes the review fail.
     Error,
+    /// The query works but should change.
     Warning,
+    /// Worth knowing; nothing to fix.
     Info,
 }
 
 /// One thing worth knowing about a query.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Finding {
+    /// How much it matters.
     pub severity: Severity,
     /// Stable identifier of the check, for example `model_exists`.
     pub rule: &'static str,
+    /// What was found.
     pub message: String,
+    /// What to change, when there is something to change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
+    /// The table it is about, as `schema.name`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<String>,
 }
@@ -482,18 +530,24 @@ pub struct Finding {
 /// A table the query reads, as haul knows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ReadTable {
+    /// `schema.name`, with `main` when the query names no schema.
     pub table: String,
     /// `synced`, `model`, or `undocumented` for tables haul did not write.
     pub kind: &'static str,
+    /// What the table holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// A synced table's last sync, or a model's data date.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub freshness: Option<String>,
 }
 
+/// One column a query returns, as the warehouse planned it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct OutputColumn {
+    /// Column name.
     pub name: String,
+    /// Warehouse type.
     pub data_type: String,
 }
 
@@ -502,9 +556,12 @@ pub struct OutputColumn {
 pub struct Review {
     /// False when any finding is an error.
     pub ok: bool,
+    /// Tables the query reads, once each, in the order it names them.
     pub reads: Vec<ReadTable>,
+    /// What the query returns, when the warehouse could plan it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub output_columns: Vec<OutputColumn>,
+    /// Everything worth knowing, most severe first.
     pub findings: Vec<Finding>,
 }
 

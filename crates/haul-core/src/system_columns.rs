@@ -13,15 +13,20 @@ use crate::types::{self, CanonicalType};
 /// Which prefix the system columns use.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Preset {
+    /// `_haul_*`, the default.
     #[default]
     Haul,
+    /// `_fivetran_*`, so models from a Fivetran migration run unchanged.
     Fivetran,
+    /// Any prefix, written `custom:<prefix>` in haul.yaml.
     Custom {
+        /// Starts with one underscore and ends without one when parsed.
         prefix: String,
     },
 }
 
 impl Preset {
+    /// What every system column name starts with, such as `_haul`.
     pub fn prefix(&self) -> &str {
         match self {
             Preset::Haul => "_haul",
@@ -97,10 +102,12 @@ pub struct SystemColumns {
 }
 
 impl SystemColumns {
+    /// The names a pipeline's `system_columns` preset gives.
     pub fn preset(preset: &Preset) -> Self {
         Self::from_prefix(preset.prefix())
     }
 
+    /// The names for a prefix taken as is, with no normalization.
     pub fn from_prefix(prefix: &str) -> Self {
         Self {
             synced: format!("{prefix}_synced"),
@@ -110,10 +117,12 @@ impl SystemColumns {
         }
     }
 
+    /// All four names, whether or not a given table carries the column.
     pub fn names(&self) -> [&str; 4] {
         [&self.synced, &self.deleted, &self.surrogate_id, &self.index]
     }
 
+    /// Whether a column name belongs to haul rather than the source.
     pub fn is_system(&self, name: &str) -> bool {
         self.names().contains(&name)
     }

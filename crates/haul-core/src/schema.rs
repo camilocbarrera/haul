@@ -16,10 +16,13 @@ use indexmap::IndexMap;
 /// One source column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Column {
+    /// Name as the source spells it.
     pub name: String,
     /// The type as the source names it, for humans and for the extractor.
     pub source_type: String,
+    /// The type the column travels and lands as.
     pub canonical: CanonicalType,
+    /// Whether the source allows nulls. Inferred columns always do.
     pub nullable: bool,
     /// 1-based ordinal in the source table.
     pub position: i32,
@@ -46,20 +49,25 @@ impl Column {
 /// A column that could drive an incremental sync.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CursorCandidate {
+    /// Source column name.
     pub column: String,
+    /// What kind of values the cursor compares.
     pub kind: CursorKind,
     /// True when the column leads an index, so cursor scans are cheap.
     pub indexed: bool,
 }
 
+/// How the source stores a table, which decides how it can be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TableKind {
+    /// A plain table. Full reads can be split into block ranges.
     #[default]
     Table,
     /// A partitioned parent. Reads go through the parent; block-range
     /// partitioning is not available.
     Partitioned,
+    /// A view or materialized view, read with a single scan and no primary key.
     View,
 }
 
@@ -71,6 +79,7 @@ pub struct SyncHints {
     /// REST connector filters or orders by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// Write mode the source recommends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write: Option<WriteMode>,
     /// Re-read the whole table this often, to catch deletes a cursor misses.
@@ -79,6 +88,7 @@ pub struct SyncHints {
 }
 
 impl SyncHints {
+    /// Whether the source gave no hints, so output can leave them out.
     pub fn is_empty(&self) -> bool {
         self == &SyncHints::default()
     }
@@ -102,25 +112,32 @@ pub struct TableSchema {
     /// without namespaces, such as REST connectors.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub namespace: String,
+    /// Table name as the source spells it.
     pub name: String,
     /// What the table holds, from the source's docs or haul.yaml.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Table, partitioned parent or view.
     #[serde(default)]
     pub kind: TableKind,
+    /// Columns in source order.
     pub columns: Vec<Column>,
     /// Ordered primary key columns. Empty when the table has none.
     #[serde(default)]
     pub primary_key: Vec<String>,
+    /// Approximate row count from source statistics, when the source keeps any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_rows: Option<i64>,
     /// Bytes of the main data fork, used to size partitions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_bytes: Option<i64>,
+    /// Columns that could drive an incremental sync; auto mode chooses among them.
     #[serde(default)]
     pub cursor_candidates: Vec<CursorCandidate>,
+    /// What the source suggests about cursor, write mode and refresh cadence.
     #[serde(default, skip_serializing_if = "SyncHints::is_empty")]
     pub hints: SyncHints,
+    /// Set when the table is filled from another table's read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_of: Option<ChildOf>,
     /// Docs for columns discovery has not seen yet, such as API fields that
@@ -158,18 +175,22 @@ impl TableSchema {
         }
     }
 
+    /// A column by source name.
     pub fn column(&self, name: &str) -> Option<&Column> {
         self.columns.iter().find(|c| c.name == name)
     }
 
+    /// Whether rows have a key of their own. Without one the surrogate id is the key.
     pub fn has_primary_key(&self) -> bool {
         !self.primary_key.is_empty()
     }
 
+    /// Whether the table is filled from another table's read rather than read on its own.
     pub fn is_child(&self) -> bool {
         self.child_of.is_some()
     }
 
+    /// The cursor candidate for a column, when the column is one.
     pub fn cursor_candidate(&self, column: &str) -> Option<&CursorCandidate> {
         self.cursor_candidates.iter().find(|c| c.column == column)
     }
@@ -193,6 +214,7 @@ pub struct Catalog {
     /// description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Root and child tables, in discovery order.
     pub tables: Vec<TableSchema>,
     /// Problems that did not stop discovery, such as a stream that could not be
     /// sampled.
@@ -201,10 +223,12 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// A table by source namespace and name.
     pub fn find(&self, namespace: &str, name: &str) -> Option<&TableSchema> {
         self.tables.iter().find(|t| t.namespace == namespace && t.name == name)
     }
 
+    /// A table by qualified name, the form config patterns and state use.
     pub fn find_qualified(&self, qualified: &str) -> Option<&TableSchema> {
         self.tables.iter().find(|t| t.qualified_name() == qualified)
     }

@@ -24,7 +24,9 @@ use crate::system_columns::SystemColumns;
 /// the starting point; batches may add columns or widen types during a run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DestinationTable {
+    /// Destination schema, from the naming policy.
     pub namespace: String,
+    /// Destination table name, from the naming policy.
     pub name: String,
     /// Qualified source name of the table this one is written from.
     pub source_table: String,
@@ -39,6 +41,7 @@ pub struct DestinationTable {
     pub late_column_meta: IndexMap<String, crate::metadata::ColumnMeta>,
     /// Destination-named primary key. Empty when the source has none.
     pub primary_key: Vec<String>,
+    /// The pipeline's system column names.
     pub system: SystemColumns,
     /// Whether the surrogate id column is present.
     pub has_surrogate: bool,
@@ -48,6 +51,7 @@ pub struct DestinationTable {
 }
 
 impl DestinationTable {
+    /// `namespace.name`, the name SQL, models and reports use.
     pub fn qualified_name(&self) -> String {
         format!("{}.{}", self.namespace, self.name)
     }
@@ -64,9 +68,12 @@ impl DestinationTable {
     }
 }
 
+/// What committing one table did, for the run report.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WriteSummary {
+    /// Rows inserted. A merged row counts once, whether it was new or replaced one.
     pub rows_written: u64,
+    /// Rows marked deleted because a `replace` run no longer saw them.
     pub rows_soft_deleted: u64,
     /// Columns added to the destination during this run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -79,13 +86,17 @@ pub struct WriteSummary {
 /// Everything a destination needs to open one stream run.
 #[derive(Debug, Clone, Copy)]
 pub struct StreamTarget<'a> {
+    /// Pipeline name in haul.yaml.
     pub pipeline: &'a str,
     /// Source name in haul.yaml.
     pub source: &'a str,
+    /// What the source is, recorded in the `_haul` catalog.
     pub source_description: Option<&'a str>,
     /// Qualified source name of the stream's root table.
     pub stream: &'a str,
+    /// Identifies this run. Staging tables are named with it.
     pub run_id: &'a str,
+    /// The write mode every table of the stream is applied under.
     pub mode: WriteMode,
     /// The root table, then its child tables.
     pub tables: &'a [DestinationTable],
@@ -94,8 +105,11 @@ pub struct StreamTarget<'a> {
 /// A stream's new state, committed together with its data.
 #[derive(Debug, Clone, Copy)]
 pub struct StateUpdate<'a> {
+    /// Pipeline name; with `stream`, the key the state is saved under.
     pub pipeline: &'a str,
+    /// Qualified source name of the stream's root table.
     pub stream: &'a str,
+    /// The state to save.
     pub state: &'a StreamState,
 }
 
@@ -116,11 +130,15 @@ pub trait StreamWriter: Send {
 /// A SQL model to build, with its documentation.
 #[derive(Debug, Clone, Copy)]
 pub struct ModelSpec<'a> {
+    /// Schema the model lands in, from `models.schema`.
     pub schema: &'a str,
+    /// Model name, which becomes the table or view name.
     pub name: &'a str,
     /// One SELECT in the destination's dialect, references already compiled.
     pub sql: &'a str,
+    /// Build a view instead of a table.
     pub view: bool,
+    /// What the model holds, written as the table or view comment.
     pub description: Option<&'a str>,
     /// Descriptions of output columns, by column name.
     pub columns: &'a IndexMap<String, String>,
@@ -160,11 +178,15 @@ pub trait ContextSource: Send + Sync {
     fn inspect(&self, sql: &str) -> Result<SqlInspection>;
 }
 
+/// Where a pipeline lands its tables. An implementation hands out one writer
+/// per stream run and applies each writer's tables, and its state when it
+/// keeps state, in a single transaction, so data and cursor never disagree.
 #[async_trait]
 pub trait Destination: Send + Sync {
     /// Short kind name, for example `duckdb`.
     fn kind(&self) -> &'static str;
 
+    /// Connects and reports what it found, without writing any rows.
     async fn check(&self) -> Result<CheckReport>;
 
     /// The SQL model runner, for destinations that have one.
@@ -174,6 +196,7 @@ pub trait Destination: Send + Sync {
 
     /// Prepares the tables of one stream (creating or evolving them, and
     /// their documentation) and returns a writer for them.
+    /// A table that already exists is evolved, never dropped.
     fn begin(&self, target: &StreamTarget<'_>) -> Result<Box<dyn StreamWriter>>;
 
     /// Pipeline state kept in the destination itself, committed with the data.

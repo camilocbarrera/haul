@@ -18,10 +18,15 @@ use crate::error::{HaulError, Result};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum CursorValue {
+    /// An integer, such as a serial id.
     Integer(i64),
+    /// A calendar date.
     Date(NaiveDate),
+    /// A timestamp without a time zone.
     Timestamp(NaiveDateTime),
+    /// An instant in UTC.
     Instant(DateTime<Utc>),
+    /// Text, compared lexicographically: right for ISO timestamps and zero-padded ids.
     Text(String),
 }
 
@@ -58,36 +63,47 @@ impl CursorValue {
     }
 }
 
+/// What one stream remembers between runs.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StreamState {
+    /// Greatest cursor value landed so far. `None` makes the next read a full one.
     pub cursor: Option<CursorValue>,
+    /// Start of the last run that saved state.
     pub last_run_at: Option<DateTime<Utc>>,
     /// When the stream last read its whole table, initial load included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_full_refresh_at: Option<DateTime<Utc>>,
+    /// Root table rows read, summed over every run that saved state.
     #[serde(default)]
     pub rows_moved_total: u64,
+    /// Runs that saved state.
     #[serde(default)]
     pub runs: u64,
 }
 
+/// Every stream's state for one pipeline.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineState {
+    /// Format version of the saved state.
     #[serde(default = "PipelineState::current_version")]
     pub version: u32,
+    /// State by the qualified source name of each stream's root table.
     #[serde(default)]
     pub streams: BTreeMap<String, StreamState>,
 }
 
 impl PipelineState {
+    /// The format version this build writes.
     pub const fn current_version() -> u32 {
         1
     }
 
+    /// A stream's state, or the empty state of a stream that has never run.
     pub fn stream(&self, name: &str) -> StreamState {
         self.streams.get(name).cloned().unwrap_or_default()
     }
 
+    /// Replaces one stream's state.
     pub fn set_stream(&mut self, name: &str, state: StreamState) {
         self.streams.insert(name.to_string(), state);
     }
@@ -96,6 +112,7 @@ impl PipelineState {
 /// Where a pipeline's state is read and reset. Saving happens with the data
 /// for destinations that keep state, or through `StateStore::save`.
 pub trait StateBackend: Send + Sync {
+    /// Every stream's state for a pipeline; empty when it has never run.
     fn load(&self, pipeline: &str) -> Result<PipelineState>;
 
     /// Removes one stream's state, or the whole pipeline's when `stream` is
@@ -118,10 +135,12 @@ impl StateStore {
         Self { root: root.into() }
     }
 
+    /// The file that holds a pipeline's state.
     pub fn path(&self, pipeline: &str) -> PathBuf {
         self.root.join(format!("{pipeline}.json"))
     }
 
+    /// A pipeline's state; empty when its file does not exist yet.
     pub fn load(&self, pipeline: &str) -> Result<PipelineState> {
         let path = self.path(pipeline);
         if !path.exists() {
@@ -170,6 +189,7 @@ impl StateStore {
         }
     }
 
+    /// The directory the state files live in.
     pub fn root(&self) -> &Path {
         &self.root
     }

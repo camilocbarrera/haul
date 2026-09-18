@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 /// Longest identifier we will emit, safe on every supported warehouse.
 pub const MAX_IDENTIFIER_LEN: usize = 127;
 
+/// How source identifiers become destination identifiers. Each source kind has
+/// a default; a pipeline can set `naming` to override it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NamingStyle {
