@@ -155,14 +155,14 @@ pub fn resolve(mode: &SyncMode, overrides: &Overrides, table: &TableSchema) -> R
             return Err(
                 HaulError::unsupported(format!("cdc is not available yet for {}", table.qualified_name()))
                     .with_fix("Use `mode: incremental` with a cursor, or `mode: auto`. Log-based CDC lands in week 3."),
-            )
+            );
         }
         SyncMode::Xmin => {
             return Err(HaulError::unsupported(format!(
                 "xmin sync is not available yet for {}",
                 table.qualified_name()
             ))
-            .with_fix("Use `mode: incremental` with a cursor, or `mode: auto`."))
+            .with_fix("Use `mode: incremental` with a cursor, or `mode: auto`."));
         }
     };
 
@@ -325,7 +325,7 @@ pub fn decide_run(resolution: &Resolution, state: &StreamState, now: DateTime<Ut
             let due = resolution.full_refresh_every_seconds.is_some_and(|every| {
                 state
                     .last_full_refresh_at
-                    .is_none_or(|last| (now - last).num_seconds() >= every as i64)
+                    .is_none_or(|last| (now - last).num_seconds() >= i64::try_from(every).unwrap_or(i64::MAX))
             });
             // A full read soft-deletes what it did not see, unless rows are
             // only ever appended.

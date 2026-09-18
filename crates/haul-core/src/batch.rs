@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use arrow::array::{new_null_array, Array, ArrayRef, AsArray, BooleanArray, StringArray, TimestampMicrosecondArray};
+use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, StringArray, TimestampMicrosecondArray, new_null_array};
 use arrow::compute;
 use arrow::datatypes::{
     DataType, Date32Type, Field, Int16Type, Int32Type, Int64Type, Schema, SchemaRef, TimeUnit, TimestampMicrosecondType,
@@ -73,7 +73,7 @@ pub fn align_to(batch: &RecordBatch, schema: &SchemaRef) -> Result<RecordBatch> 
                 if column.data_type() == target.data_type() {
                     Ok(column.clone())
                 } else {
-                    arrow::compute::cast(column, target.data_type()).map_err(HaulError::from)
+                    compute::cast(column, target.data_type()).map_err(HaulError::from)
                 }
             }
             Err(_) => Ok(new_null_array(target.data_type(), rows)),
@@ -147,7 +147,7 @@ pub fn max_cursor(batch: &RecordBatch, column: &str) -> Result<Option<CursorValu
         other => {
             return Err(HaulError::internal(format!(
                 "cursor column {column} has unsupported arrow type {other}"
-            )))
+            )));
         }
     };
     Ok(value)
@@ -205,6 +205,21 @@ mod tests {
 
         let too_small: SchemaRef = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, true)]));
         assert!(align_to(&sample(), &too_small).is_err());
+    }
+
+    /// `_haul_id` for keyless tables is this hash, and warehouses already hold
+    /// it: a change here duplicates every such row on the next merge.
+    #[test]
+    fn row_hash_never_changes_value() {
+        let b = sample();
+        assert_eq!(
+            row_hash(&b, 0).unwrap(),
+            "cdf770d0e2d3d6122405b315f2f13f4d51a405b4d8c15b61c60d98ff4ab5d888"
+        );
+        assert_eq!(
+            row_hash(&b, 1).unwrap(),
+            "31dbc81baceac9767f22ad00039ff7f85d84f18330f30e711667aff7e8f9c289"
+        );
     }
 
     #[test]

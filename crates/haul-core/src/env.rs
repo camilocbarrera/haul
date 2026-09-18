@@ -129,13 +129,16 @@ pub fn lookup(name: &str) -> Option<(String, Origin)> {
 
 /// [`lookup`] against a given `.env` instead of the installed one.
 pub fn lookup_in(name: &str, dotenv: Option<&DotEnv>) -> Option<(String, Origin)> {
-    if let Some(value) = std::env::var(name).ok().filter(|v| !v.is_empty()) {
+    choose(std::env::var(name).ok(), dotenv.and_then(|d| d.get(name)))
+}
+
+/// The precedence rule on its own: the environment's value, then the file's,
+/// and an empty value is no value.
+fn choose(environment: Option<String>, file: Option<&str>) -> Option<(String, Origin)> {
+    if let Some(value) = environment.filter(|v| !v.is_empty()) {
         return Some((value, Origin::Environment));
     }
-    dotenv
-        .and_then(|d| d.get(name))
-        .filter(|v| !v.is_empty())
-        .map(|v| (v.to_string(), Origin::DotEnv))
+    file.filter(|v| !v.is_empty()).map(|v| (v.to_string(), Origin::DotEnv))
 }
 
 #[cfg(test)]
@@ -164,18 +167,36 @@ mod tests {
 
     #[test]
     fn the_environment_wins_and_empty_values_are_unset() {
-        let file =
-            parse("HAUL_ENV_TEST_FILE_ONLY=from-file\nHAUL_ENV_TEST_BOTH=from-file\nHAUL_ENV_TEST_EMPTY=\n").unwrap();
-        std::env::set_var("HAUL_ENV_TEST_BOTH", "from-env");
+        let env = |v: &str| Some(v.to_string());
+        assert_eq!(
+            choose(None, Some("from-file")),
+            Some(("from-file".into(), Origin::DotEnv))
+        );
+        assert_eq!(
+            choose(env("from-env"), Some("from-file")),
+            Some(("from-env".into(), Origin::Environment))
+        );
+        assert_eq!(
+            choose(env(""), Some("from-file")),
+            Some(("from-file".into(), Origin::DotEnv))
+        );
+        assert_eq!(choose(None, Some("")), None);
+        assert_eq!(choose(None, None), None);
+    }
+
+    #[test]
+    fn lookup_reads_the_process_environment_then_the_file() {
+        // Cargo sets CARGO_PKG_NAME for every test process; nothing here
+        // writes to the environment.
+        let file = parse("CARGO_PKG_NAME=from-file\nHAUL_ENV_TEST_FILE_ONLY=from-file\n").unwrap();
+        assert_eq!(
+            lookup_in("CARGO_PKG_NAME", Some(&file)),
+            Some((env!("CARGO_PKG_NAME").into(), Origin::Environment))
+        );
         assert_eq!(
             lookup_in("HAUL_ENV_TEST_FILE_ONLY", Some(&file)),
             Some(("from-file".into(), Origin::DotEnv))
         );
-        assert_eq!(
-            lookup_in("HAUL_ENV_TEST_BOTH", Some(&file)),
-            Some(("from-env".into(), Origin::Environment))
-        );
-        assert_eq!(lookup_in("HAUL_ENV_TEST_EMPTY", Some(&file)), None);
         assert_eq!(lookup_in("HAUL_ENV_TEST_MISSING", None), None);
     }
 }

@@ -19,7 +19,9 @@ const SHORTHANDS: &[(&str, &str)] = &[
     ("monthly", "0 0 1 * *"),
 ];
 
-const MONTHS: &[&str] = &["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTHS: &[&str] = &[
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
 const WEEKDAYS: &[&str] = &["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
 /// How often something runs. Parsed once, then asked when it next fires.
@@ -50,7 +52,10 @@ impl Field {
 /// Parses a shorthand or a five-field expression.
 pub fn parse(text: &str) -> Result<Cron> {
     let trimmed = text.trim();
-    let expression = match SHORTHANDS.iter().find(|(name, _)| *name == trimmed.trim_start_matches('@')) {
+    let expression = match SHORTHANDS
+        .iter()
+        .find(|(name, _)| *name == trimmed.trim_start_matches('@'))
+    {
         Some((_, expression)) => (*expression).to_string(),
         None => trimmed.to_string(),
     };
@@ -85,12 +90,18 @@ impl Cron {
     /// `None` only when nothing matches within four years, which means a
     /// combination like February 30th.
     pub fn next_after(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let start = (after + chrono::Duration::minutes(1)).with_second(0)?.with_nanosecond(0)?;
+        let start = (after + chrono::Duration::minutes(1))
+            .with_second(0)?
+            .with_nanosecond(0)?;
         let first = start.date_naive();
         let mut day = first;
         for _ in 0..(366 * 4) {
             if self.matches_day(day) {
-                let from = if day == first { start.hour() * 60 + start.minute() } else { 0 };
+                let from = if day == first {
+                    start.hour() * 60 + start.minute()
+                } else {
+                    0
+                };
                 for slot in from..(24 * 60) {
                     let (hour, minute) = (slot / 60, slot % 60);
                     if self.hour.has(hour) && self.minute.has(minute) {
@@ -112,7 +123,11 @@ impl Cron {
             return (*name).to_string();
         }
         let parts: Vec<&str> = self.expression.split_whitespace().collect();
-        let (minute, hour, rest_any) = (parts[0], parts[1], parts[2] == "*" && parts[3] == "*" && parts[4] == "*");
+        let (minute, hour, rest_any) = (
+            parts[0],
+            parts[1],
+            parts[2] == "*" && parts[3] == "*" && parts[4] == "*",
+        );
         if rest_any {
             if let (Some(step), "*") = (minute.strip_prefix("*/"), hour) {
                 return format!("every-{step}m");
@@ -162,10 +177,9 @@ impl Serialize for Cron {
 /// of those. `names` lets months and weekdays be written as words.
 fn field(spec: &str, min: u32, max: u32, names: &[&str], whole: &str) -> Result<Field> {
     let invalid = |part: &str| {
-        HaulError::validation(format!("{part:?} in the schedule {whole:?} is not a cron field"))
-            .with_fix(format!(
-                "Use {min}-{max}, a range like {min}-{max}, a step like */2, or a list of those.",
-            ))
+        HaulError::validation(format!("{part:?} in the schedule {whole:?} is not a cron field")).with_fix(format!(
+            "Use {min}-{max}, a range like {min}-{max}, a step like */2, or a list of those.",
+        ))
     };
 
     let mut bits: u64 = 0;
@@ -183,8 +197,10 @@ fn field(spec: &str, min: u32, max: u32, names: &[&str], whole: &str) -> Result<
             _ => {
                 any = false;
                 match values.split_once('-') {
-                    Some((from, to)) => (value(from, min, max, names).ok_or_else(|| invalid(part))?,
-                                         value(to, min, max, names).ok_or_else(|| invalid(part))?),
+                    Some((from, to)) => (
+                        value(from, min, max, names).ok_or_else(|| invalid(part))?,
+                        value(to, min, max, names).ok_or_else(|| invalid(part))?,
+                    ),
                     // A bare number is one value; with a step it runs to the end.
                     None => {
                         let from = value(values, min, max, names).ok_or_else(|| invalid(part))?;
@@ -212,7 +228,7 @@ fn field(spec: &str, min: u32, max: u32, names: &[&str], whole: &str) -> Result<
 fn value(text: &str, min: u32, max: u32, names: &[&str]) -> Option<u32> {
     let lower = text.to_ascii_lowercase();
     if let Some(index) = names.iter().position(|name| *name == lower) {
-        return Some(index as u32 + min);
+        return u32::try_from(index).ok().map(|index| index + min);
     }
     let parsed: u32 = text.parse().ok()?;
     // The weekday field takes 7 for Sunday as well as 0.
@@ -227,7 +243,9 @@ mod tests {
     use super::*;
 
     fn at(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text).expect("timestamp").with_timezone(&Utc)
+        DateTime::parse_from_rfc3339(text)
+            .expect("timestamp")
+            .with_timezone(&Utc)
     }
 
     fn next(schedule: &str, from: &str) -> String {
@@ -261,9 +279,18 @@ mod tests {
 
     #[test]
     fn steps_lists_and_ranges_all_select_minutes() {
-        assert_eq!(next("*/15 * * * *", "2026-09-17T14:02:00Z"), "2026-09-17T14:15:00+00:00");
-        assert_eq!(next("5,35 * * * *", "2026-09-17T14:10:00Z"), "2026-09-17T14:35:00+00:00");
-        assert_eq!(next("0 9-17 * * *", "2026-09-17T18:00:00Z"), "2026-09-18T09:00:00+00:00");
+        assert_eq!(
+            next("*/15 * * * *", "2026-09-17T14:02:00Z"),
+            "2026-09-17T14:15:00+00:00"
+        );
+        assert_eq!(
+            next("5,35 * * * *", "2026-09-17T14:10:00Z"),
+            "2026-09-17T14:35:00+00:00"
+        );
+        assert_eq!(
+            next("0 9-17 * * *", "2026-09-17T18:00:00Z"),
+            "2026-09-18T09:00:00+00:00"
+        );
     }
 
     #[test]
@@ -271,7 +298,10 @@ mod tests {
         // 2026-09-17 is a Thursday, so the next Monday is the 21st.
         assert_eq!(next("0 0 * * mon", "2026-09-17T14:00:00Z"), "2026-09-21T00:00:00+00:00");
         // 7 and 0 both mean Sunday, though each keeps the form it was written in.
-        assert_eq!(next("0 0 * * 7", "2026-09-17T14:00:00Z"), next("0 0 * * 0", "2026-09-17T14:00:00Z"));
+        assert_eq!(
+            next("0 0 * * 7", "2026-09-17T14:00:00Z"),
+            next("0 0 * * 0", "2026-09-17T14:00:00Z")
+        );
         assert_eq!(next("0 0 * * sun", "2026-09-17T14:00:00Z"), "2026-09-20T00:00:00+00:00");
     }
 
@@ -284,7 +314,10 @@ mod tests {
 
     #[test]
     fn a_day_that_never_comes_says_so_instead_of_looping() {
-        assert_eq!(parse("0 0 30 2 *").unwrap().next_after(at("2026-09-17T14:00:00Z")), None);
+        assert_eq!(
+            parse("0 0 30 2 *").unwrap().next_after(at("2026-09-17T14:00:00Z")),
+            None
+        );
     }
 
     #[test]
@@ -302,9 +335,18 @@ mod tests {
     fn what_is_not_a_schedule_says_what_one_looks_like() {
         for text in ["", "sometimes", "0 3 * *", "0 3 * * * *"] {
             let error = parse(text).expect_err(text);
-            assert!(error.fix.as_deref().unwrap_or_default().contains("hourly"), "{text}: {error:?}");
+            assert!(
+                error.fix.as_deref().unwrap_or_default().contains("hourly"),
+                "{text}: {error:?}"
+            );
         }
-        for text in ["61 * * * *", "0 25 * * *", "0 3 * * funday", "*/0 * * * *", "10-5 * * * *"] {
+        for text in [
+            "61 * * * *",
+            "0 25 * * *",
+            "0 3 * * funday",
+            "*/0 * * * *",
+            "10-5 * * * *",
+        ] {
             parse(text).expect_err(text);
         }
     }

@@ -8,7 +8,7 @@ use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
 
 use crate::error::{HaulError, Result};
-use crate::naming::{normalize, NamingStyle};
+use crate::naming::{NamingStyle, normalize};
 use crate::system_columns::SystemColumns;
 
 /// Remembers every name it has mapped, so two source columns that normalize to

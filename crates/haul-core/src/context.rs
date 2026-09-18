@@ -532,7 +532,8 @@ pub struct Finding {
 pub struct ReadTable {
     /// `schema.name`, with `main` when the query names no schema.
     pub table: String,
-    /// `synced`, `model`, or `undocumented` for tables haul did not write.
+    /// `synced`, `model`, `haul` for haul's own `_haul` tables, or
+    /// `undocumented` for tables haul did not write.
     pub kind: &'static str,
     /// What the table holds.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -638,7 +639,10 @@ pub fn review(context: &WarehouseContext, inspection: &SqlInspection, itself: Op
                 reads.push(ReadTable {
                     table: qualified,
                     kind: "haul",
-                    description: Some("haul's own bookkeeping: every stream's cursor, when it last synced, and what each table means".into()),
+                    description: Some(
+                        "haul's own bookkeeping: every stream's cursor, when it last synced, and what each table means"
+                            .into(),
+                    ),
                     freshness: None,
                 });
             }
@@ -723,9 +727,10 @@ pub fn review(context: &WarehouseContext, inspection: &SqlInspection, itself: Op
                     table: Some(qualified.clone()),
                 });
             }
-            if let Some(deleted) = table.deleted_column() {
-                if !shape.columns.iter().any(|c| c.name == deleted.name) {
-                    findings.push(Finding {
+            if let Some(deleted) = table.deleted_column()
+                && !shape.columns.iter().any(|c| c.name == deleted.name)
+            {
+                findings.push(Finding {
                         severity: Severity::Warning,
                         rule: "deleted_rows_included",
                         message: format!(
@@ -735,7 +740,6 @@ pub fn review(context: &WarehouseContext, inspection: &SqlInspection, itself: Op
                         fix: Some(format!("Add `{} IS NOT TRUE` to the filter.", deleted.name)),
                         table: Some(qualified.clone()),
                     });
-                }
             }
         }
 
@@ -1040,14 +1044,18 @@ mod tests {
         let review = review_of(&context, &query, None);
         assert!(!review.ok);
         assert_eq!(rules(&review), vec!["unknown_table", "model_exists", "personal_data"]);
-        assert!(review.findings[0]
-            .fix
-            .as_deref()
-            .unwrap()
-            .contains("analytics.org_profiles"));
-        assert!(review.findings[2]
-            .message
-            .contains("clerk.user_email_addresses.email_address (email)"));
+        assert!(
+            review.findings[0]
+                .fix
+                .as_deref()
+                .unwrap()
+                .contains("analytics.org_profiles")
+        );
+        assert!(
+            review.findings[2]
+                .message
+                .contains("clerk.user_email_addresses.email_address (email)")
+        );
 
         let failed = SqlInspection {
             shape: Err("syntax error at or near \"where\"".into()),
