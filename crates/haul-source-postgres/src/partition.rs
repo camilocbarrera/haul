@@ -12,7 +12,9 @@ pub const MIN_BLOCKS_PER_PARTITION: u64 = 128;
 /// table", which also catches blocks added while the load runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CtidRange {
+    /// First block in the range.
     pub start: u64,
+    /// The block the range stops before. None reads to the end of the table.
     pub end: Option<u64>,
 }
 

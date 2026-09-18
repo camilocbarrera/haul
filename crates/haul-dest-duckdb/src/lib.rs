@@ -39,8 +39,11 @@ pub const STAGING_SCHEMA: &str = "haul_stage";
 /// A destination table as it exists now.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TableDescription {
+    /// The schema the table lives in.
     pub namespace: String,
+    /// The table name.
     pub name: String,
+    /// Row count at the time of the description.
     pub rows: u64,
     /// `(column, DuckDB type)` in table order.
     pub columns: Vec<(String, String)>,
@@ -68,6 +71,8 @@ impl Layout {
     }
 }
 
+/// A DuckDB file or a MotherDuck database that pipelines write into and
+/// models build in, with the warehouse's state and catalog alongside.
 pub struct DuckDbDestination {
     conn: Mutex<Connection>,
     layout: Layout,

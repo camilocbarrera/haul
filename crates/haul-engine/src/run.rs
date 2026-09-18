@@ -20,6 +20,8 @@ use serde::Serialize;
 
 use crate::plan::{mapper_for, Plan, StreamPlan, TablePlan};
 
+/// How far one run goes: a row limit or dry run for previews, and which
+/// streams it covers.
 #[derive(Debug, Clone, Default)]
 pub struct RunOptions {
     /// Stop each stream after roughly this many rows. A limited run is a
@@ -39,56 +41,89 @@ impl RunOptions {
     }
 }
 
+/// What one run wrote to one table, root or child.
 #[derive(Debug, Serialize)]
 pub struct TableResult {
+    /// Qualified source name of the table.
     pub source: String,
+    /// The table written, as `schema.table` in destination names.
     pub destination: String,
+    /// Rows inserted, new or replacing a row with the same key.
     pub rows_written: u64,
+    /// Rows marked deleted because a `replace` write did not see them.
     pub rows_soft_deleted: u64,
+    /// Columns added to the table during this run.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub columns_added: Vec<String>,
+    /// Columns whose type widened during this run, as `name: from -> to`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub columns_widened: Vec<String>,
 }
 
+/// How one stream's run went: what was read and written, and where its
+/// cursor ended.
 #[derive(Debug, Serialize)]
 pub struct StreamResult {
+    /// Qualified source name of the root table; also the state key.
     pub stream: String,
+    /// Where the root table lands, as `schema.table` in destination names.
     pub destination: String,
+    /// `ok`, `failed`, or `planned` in a dry run.
     pub status: String,
     /// `initial load`, `incremental`, `full refresh` or `periodic full refresh`.
     pub mode: String,
+    /// The write mode this run used, which can differ from the plan's: a
+    /// periodic full refresh uses `replace`, a preview never does.
     pub write: WriteMode,
     /// Rows read for the root table.
     pub rows_read: u64,
     /// Rows written across the root and its child tables.
     pub rows_written: u64,
+    /// Rows soft-deleted across the root and its child tables.
     pub rows_soft_deleted: u64,
+    /// Batches received from the source, root and child tables together.
     pub batches: u64,
+    /// The saved cursor this run read past. None when it read everything.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor_from: Option<CursorValue>,
+    /// The cursor after this run, saved unless it was a preview. None when the
+    /// stream has no cursor, or the run failed or was a dry run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor_to: Option<CursorValue>,
+    /// One entry per table written, the root first. Empty when nothing was committed.
     pub tables: Vec<TableResult>,
+    /// Wall time for the stream, in ms.
     pub duration_ms: u128,
+    /// Why the stream failed, with a fix. None unless `status` is `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<HaulError>,
 }
 
+/// What one run of a pipeline did, stream by stream; the document `haul run`
+/// prints.
 #[derive(Debug, Serialize)]
 pub struct RunReport {
+    /// Pipeline name in haul.yaml.
     pub pipeline: String,
+    /// Short random id for this run; staging tables are named after it.
     pub run_id: String,
+    /// When the run started, UTC; every row it writes carries this as its
+    /// synced time.
     pub started_at: DateTime<Utc>,
+    /// When the last stream finished, UTC.
     pub finished_at: DateTime<Utc>,
+    /// False when any stream failed; the other streams still ran and committed.
     pub ok: bool,
+    /// True for `--dry-run`: streams were planned, nothing was read or written.
     pub dry_run: bool,
     /// False for previews (`--limit`, `--dry-run`): cursors were not advanced.
     pub state_saved: bool,
+    /// One result per stream run, in plan order.
     pub streams: Vec<StreamResult>,
 }
 
 impl RunReport {
+    /// Rows read across every stream's root table.
     pub fn rows_read(&self) -> u64 {
         self.streams.iter().map(|s| s.rows_read).sum()
     }

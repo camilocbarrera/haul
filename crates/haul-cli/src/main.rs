@@ -184,6 +184,7 @@ enum StateCommand {
     Get { pipeline: String },
     /// Forget saved cursors so the next run starts over.
     Reset {
+        /// Pipeline name from haul.yaml.
         pipeline: String,
         /// Only this stream, for example `public.requests`.
         #[arg(long)]

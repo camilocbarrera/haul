@@ -21,9 +21,13 @@ pub enum Decode {
     MoneyText,
 }
 
+/// Where one Postgres column type lands, and how to select it to get there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mapped {
+    /// The canonical type the column lands as.
     pub canonical: CanonicalType,
+    /// How the extractor selects the column so its wire value decodes as
+    /// `canonical`.
     pub decode: Decode,
 }
 

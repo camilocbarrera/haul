@@ -28,6 +28,8 @@ pub struct PostgresSource {
 }
 
 impl PostgresSource {
+    /// A source for the database at `url`. A malformed URL fails here; nothing
+    /// connects until a check, discovery or read.
     pub fn new(url: &str) -> Result<Self> {
         let config: tokio_postgres::Config = url.parse().map_err(|e: tokio_postgres::Error| {
             HaulError::config(format!("invalid postgres url: {e}"))

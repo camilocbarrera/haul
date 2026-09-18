@@ -10,6 +10,8 @@ use haul_dest_duckdb::{DuckDbDestination, WarehouseReader};
 use haul_source_postgres::PostgresSource;
 use haul_source_rest::{RestOptions, RestSource};
 
+/// The source named in haul.yaml, ready to check, discover and read, with its
+/// secrets resolved.
 pub fn build_source(config: &HaulConfig, name: &str) -> Result<Box<dyn Source>> {
     match config.source(name)? {
         SourceConfig::Postgres { url, .. } => Ok(Box::new(PostgresSource::new(&resolve_placeholders(url)?)?)),
@@ -23,6 +25,8 @@ pub fn build_source(config: &HaulConfig, name: &str) -> Result<Box<dyn Source>> 
     }
 }
 
+/// The destination named in haul.yaml, opened for writing, with its secrets
+/// resolved.
 pub fn build_destination(config: &HaulConfig, name: &str) -> Result<Box<dyn Destination>> {
     match config.destination(name)? {
         DestinationConfig::Duckdb { path } => Ok(Box::new(DuckDbDestination::open(&duckdb_path(config, path)?)?)),

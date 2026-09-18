@@ -1,4 +1,8 @@
 //! Output that is JSON for machines and readable for people, decided once.
+//!
+//! Writes ignore failures on purpose: when the reader has gone away (a closed
+//! pipe, `haul ... | head`), there is no one left to tell, and a panic from
+//! `println!` would turn a finished command into a crash.
 
 use std::io::{IsTerminal, Write};
 

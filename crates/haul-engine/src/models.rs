@@ -31,10 +31,13 @@ use haul_core::suggest;
 use indexmap::IndexMap;
 use serde::Serialize;
 
+/// How a model lands in the warehouse, from its `-- materialized:` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Materialization {
+    /// A table, rebuilt on every run and replaced atomically. The default.
     Table,
+    /// A view, so the SQL runs each time it is queried.
     View,
 }
 
@@ -42,7 +45,10 @@ pub enum Materialization {
 /// and one of its tables, `schema.table` for databases.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct SourceRef {
+    /// Source name in haul.yaml.
     pub source: String,
+    /// Table as `haul plan` lists it: `schema.table` for databases, the stream
+    /// name otherwise.
     pub table: String,
 }
 
@@ -60,12 +66,19 @@ enum Part {
     Source(SourceRef),
 }
 
+/// One parsed `.sql` file: its header, the models and tables it reads, and
+/// its SQL.
 #[derive(Debug, Clone, Serialize)]
 pub struct Model {
+    /// The file name without `.sql`; also the table or view it builds.
     pub name: String,
+    /// The `.sql` file it was read from.
     pub path: PathBuf,
+    /// What the model holds, from `-- description:`; lands as the table comment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Table or view, from `-- materialized:`; a table when the header says
+    /// nothing.
     pub materialized: Materialization,
     /// Descriptions of output columns, from `-- column <name>: <text>` lines.
     #[serde(skip_serializing_if = "IndexMap::is_empty")]
@@ -81,10 +94,16 @@ pub struct Model {
 /// A `source()` reference resolved to the table its pipeline lands.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SourceTable {
+    /// Source name, as written in `source()`.
     pub source: String,
+    /// Table, as written in `source()`.
     pub table: String,
+    /// The pipeline that lands this table where models run; a sync of it
+    /// rebuilds the models that read the table.
     pub pipeline: String,
+    /// Warehouse schema the table lands in.
     pub schema: String,
+    /// Warehouse table name, after the pipeline's naming rules.
     pub name: String,
 }
 
@@ -108,6 +127,8 @@ impl<'a> Sources<'a> {
         Self { config, destination }
     }
 
+    /// The pipeline and warehouse table behind one `source()` call. Fails with
+    /// a fix when no pipeline lands the source here, or more than one does.
     pub fn resolve(&self, reference: &SourceRef) -> Result<SourceTable> {
         let source = self.config.sources.get(&reference.source).ok_or_else(|| {
             let known: Vec<&str> = self.config.sources.keys().map(String::as_str).collect();
@@ -188,8 +209,11 @@ impl<'a> Sources<'a> {
 /// Models in a directory, sorted so every model runs after what it references.
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelSet {
+    /// Warehouse schema the models land in, `models.schema` in haul.yaml.
     pub schema: String,
+    /// The directory the models were loaded from.
     pub path: PathBuf,
+    /// Models in run order: each one after every model it `ref()`s.
     pub models: Vec<Model>,
     /// Every `source()` reference across the models, resolved.
     pub sources: Vec<SourceTable>,
@@ -512,25 +536,39 @@ pub fn order(models: Vec<Model>) -> Result<Vec<Model>> {
     Ok(ordered)
 }
 
+/// How one model's build went, for the models report.
 #[derive(Debug, Serialize)]
 pub struct ModelResult {
+    /// Model name; the warehouse object is `<schema>.<name>`.
     pub name: String,
+    /// Whether it was built as a table or a view.
     pub materialized: Materialization,
     /// `ok`, `failed`, or `skipped` when something it depends on failed.
     pub status: &'static str,
+    /// Rows in the built table. None for a view, or when the model did not build.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<u64>,
+    /// Build time in ms; 0 when the model never ran.
     pub duration_ms: u128,
+    /// Problems that did not stop the build, such as a documented column the
+    /// model does not return.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Why the model failed or was skipped, with a fix. None when `status` is `ok`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<HaulError>,
 }
 
+/// What a models run did, model by model: `haul models run` prints it, and a
+/// sync carries it as `models`.
 #[derive(Debug, Serialize)]
 pub struct ModelsReport {
+    /// True when every model built; false if any failed or was skipped, or none
+    /// could start.
     pub ok: bool,
+    /// Warehouse schema the models land in.
     pub schema: String,
+    /// One result per model the run covered, in run order.
     pub models: Vec<ModelResult>,
     /// Why no model ran, when the set could not be loaded or started.
     #[serde(skip_serializing_if = "Option::is_none")]

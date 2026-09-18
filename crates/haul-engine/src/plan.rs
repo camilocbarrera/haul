@@ -23,26 +23,37 @@ use serde::Serialize;
 /// One table the run writes: a root table or one of its children.
 #[derive(Debug, Clone, Serialize)]
 pub struct TablePlan {
+    /// Qualified source name of the table.
     pub source: String,
+    /// Where it lands, as `schema.table` in destination names.
     pub destination: String,
+    /// What the table holds: haul.yaml's description, else the source's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Columns with a description or semantics.
     #[serde(skip_serializing_if = "is_zero")]
     pub documented_columns: usize,
+    /// Source columns discovered, system columns not counted.
     pub columns: usize,
+    /// Primary key in destination names. Empty when the table has none and
+    /// merges on the surrogate id.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub primary_key: Vec<String>,
+    /// The discovered table with haul.yaml's docs and key override applied.
     #[serde(skip)]
     pub table: TableSchema,
+    /// The table as the destination writes it.
     #[serde(skip)]
     pub destination_table: DestinationTable,
 }
 
+/// What a run would do for one stream: a root table, its child tables, and
+/// how they are read and written. `haul plan` prints it.
 #[derive(Debug, Clone, Serialize)]
 pub struct StreamPlan {
     /// Qualified source name of the root table; also the state key.
     pub stream: String,
+    /// What the root table holds: haul.yaml's description, else the source's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Columns with a description or semantics.
@@ -51,39 +62,66 @@ pub struct StreamPlan {
     /// Config pattern that selected this table, or `*` when the pipeline lists
     /// no streams.
     pub matched_by: String,
+    /// Where the root table lands, as `schema.table` in destination names.
     pub destination: String,
+    /// How the stream is read: `full_refresh`, or `cursor` with its column.
     pub sync: ResolvedSyncMode,
+    /// The stream's resolved write mode. One run can differ: a periodic full
+    /// refresh writes with `replace`, a preview never does.
     pub write: WriteMode,
+    /// Why this sync and write mode were chosen.
     pub reason: String,
+    /// How often a cursor stream re-reads its whole table, in seconds. None
+    /// when it never does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full_refresh_every_seconds: Option<u64>,
+    /// The saved cursor an incremental read resumes past. None when this run
+    /// reads the whole table: the first run, a full refresh, or a periodic full
+    /// refresh that is due.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor_from: Option<CursorValue>,
+    /// Block ranges a whole-table read of the root is split into, each on its
+    /// own connection; 1 when it is read in one piece.
     pub partitions: usize,
+    /// Row count the source estimates for the root table. None when it gives
+    /// no estimate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimated_rows: Option<i64>,
+    /// Source columns on the root table, system columns not counted.
     pub columns: usize,
     /// Child tables filled from the same read.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<TablePlan>,
+    /// Things to know before running, such as an unindexed cursor or a view
+    /// read in one scan.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// The resolved modes each run decides from.
     #[serde(skip)]
     pub resolution: Resolution,
+    /// The root table itself.
     #[serde(skip)]
     pub root: TablePlan,
 }
 
+/// What a run of one pipeline would do, decided from the catalog and saved
+/// state before any data moves. `haul plan` prints it, and `haul run` executes it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Plan {
+    /// Pipeline name in haul.yaml.
     pub pipeline: String,
+    /// Source name in haul.yaml.
     pub source: String,
     /// What the source is: haul.yaml's description, else the source's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_description: Option<String>,
+    /// Destination name in haul.yaml.
     pub destination: String,
+    /// How source names become destination table and column names.
     pub naming: NamingStyle,
+    /// The system column names written to every table, from the pipeline's preset.
     pub system_columns: SystemColumns,
+    /// One entry per selected root table, in the order the patterns matched them.
     pub streams: Vec<StreamPlan>,
     /// Root tables in the catalog that no pattern selected.
     pub unmatched: Vec<String>,
