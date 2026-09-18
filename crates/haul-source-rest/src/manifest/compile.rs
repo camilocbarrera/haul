@@ -26,10 +26,15 @@ use crate::{path, template};
 /// One problem, located by JSON pointer into the manifest.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Issue {
+    /// JSON pointer to the field at fault, such as `/streams/users/paginator`;
+    /// empty for the whole manifest.
     pub pointer: String,
+    /// What is wrong.
     pub message: String,
+    /// What to change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
+    /// Line in the YAML, for mistakes the parser finds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
 }
@@ -45,13 +50,17 @@ impl Issue {
     }
 }
 
+/// Everything compiling found in a manifest.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Validation {
+    /// Problems that keep the manifest from compiling.
     pub errors: Vec<Issue>,
+    /// Problems worth fixing that still let it run.
     pub warnings: Vec<Issue>,
 }
 
 impl Validation {
+    /// True when nothing blocks the manifest.
     pub fn is_ok(&self) -> bool {
         self.errors.is_empty()
     }
@@ -68,22 +77,32 @@ impl Validation {
 /// A manifest ready to run.
 #[derive(Debug, Clone)]
 pub struct Connector {
+    /// Connector name, also the default destination namespace.
     pub name: String,
+    /// What the API holds, for the source's metadata.
     pub description: Option<String>,
+    /// API root, without a trailing slash.
     pub base_url: String,
+    /// Credentials as written, secrets unresolved.
     pub auth: Option<Auth>,
+    /// Top-level headers for every request, secrets unresolved.
     pub headers: Vec<(String, String)>,
+    /// Streams by name, in manifest order.
     pub streams: IndexMap<String, CompiledStream>,
+    /// Budget shared by streams without their own `rate_limit`.
     pub default_rate_limit: Option<RateLimitSpec>,
+    /// Retry policy for every request.
     pub retry: RetryPolicy,
     /// Every secret the manifest references.
     pub secrets: Vec<String>,
+    /// The manifest's `tests` section; empty when it has none.
     pub tests: TestSpec,
     /// Table and column docs from `<name>.docs.yaml`, when present.
     pub docs: super::docs::ConnectorDocs,
 }
 
 impl Connector {
+    /// A stream by name.
     pub fn stream(&self, name: &str) -> Option<&CompiledStream> {
         self.streams.get(name)
     }
@@ -94,22 +113,35 @@ impl Connector {
     }
 }
 
+/// An incremental strategy with durations parsed and defaults applied.
 #[derive(Debug, Clone)]
 pub enum Incremental {
+    /// Records arrive newest first; the walk stops at the saved cursor.
     OrderedWalk {
+        /// Record field compared with the saved cursor.
         cursor: String,
+        /// How far before the saved cursor the walk keeps reading; zero when unset.
         lookback: Duration,
     },
+    /// The endpoint filters by the cursor through `{incremental.start}` and
+    /// `{incremental.end}`.
     Filter {
+        /// Record field the endpoint filters by.
         cursor: String,
+        /// How window bounds render; follows the stream's timestamp unit
+        /// when the manifest sets none.
         format: CursorFormat,
+        /// Lower bound of the first run; `None` sends no lower bound.
         start: Option<DateTime<Utc>>,
+        /// Size of each request range; `None` reads the whole range at once.
         window: Option<Duration>,
+        /// Taken off the saved cursor before the next run; zero when unset.
         lookback: Duration,
     },
 }
 
 impl Incremental {
+    /// The record field the cursor reads.
     pub fn cursor(&self) -> &str {
         match self {
             Incremental::OrderedWalk { cursor, .. } | Incremental::Filter { cursor, .. } => cursor,
@@ -117,43 +149,76 @@ impl Incremental {
     }
 }
 
+/// A flatten rule with its defaults filled in.
 #[derive(Debug, Clone)]
 pub struct CompiledFlatten {
     /// Record field holding the array or map.
     pub field: String,
+    /// Child table name.
     pub table: String,
+    /// Array or map.
     pub kind: FlattenKind,
+    /// Column that receives a map key; `key` unless the manifest names one.
     pub key_column: String,
+    /// Column that receives an array element's position, when set.
     pub index_column: Option<String>,
+    /// The child table's key; empty means rows are keyed by a hash.
     pub primary_key: Vec<String>,
+    /// Child columns that hold the parent's primary key, in key order.
     pub parent_key: Vec<String>,
+    /// Whether the parent row keeps the field as JSON too.
     pub keep_in_parent: bool,
 }
 
+/// A stream with the defaults merged in and every value checked.
 #[derive(Debug, Clone)]
 pub struct CompiledStream {
+    /// Stream name, also its root table.
     pub name: String,
+    /// What a row is, for the table's metadata.
     pub description: Option<String>,
+    /// Whether discovery and runs include the stream.
     pub enabled: bool,
+    /// Path template, relative to the base URL unless it is a full URL.
     pub path: String,
+    /// HTTP method, `GET` unless the manifest says otherwise.
     pub method: HttpMethod,
+    /// Query parameter templates, the stream's over the defaults'.
     pub params: IndexMap<String, Value>,
+    /// JSON body template.
     pub body: Option<Value>,
+    /// Header templates: the defaults', then the stream's.
     pub headers: Vec<(String, String)>,
+    /// Path to the record array in each response.
     pub records: String,
+    /// Key columns; empty means rows are keyed by a hash.
     pub primary_key: Vec<String>,
+    /// Pagination, resolved from the defaults and the stream.
     pub paginator: Paginator,
+    /// How the stream reads only what changed, when it does.
     pub incremental: Option<Incremental>,
+    /// Write mode the manifest asks for; `None` means merge for incremental
+    /// streams and replace otherwise.
     pub write: Option<WriteMode>,
+    /// How often a full read replaces the increment, to catch deletes.
     pub full_refresh_every: Option<Duration>,
+    /// Stream whose records drive this one.
     pub parent: Option<String>,
+    /// Child tables split out of each record.
     pub flatten: Vec<CompiledFlatten>,
+    /// `(column, path)` pairs copied to top-level columns.
     pub derive: Vec<(String, String)>,
+    /// Paths removed from each record: the defaults', then the stream's.
     pub block: Vec<String>,
+    /// Action per HTTP status, the stream's over the defaults'.
     pub on_status: HashMap<u16, StatusAction>,
+    /// The stream's own budget; `None` shares the connector's.
     pub rate_limit: Option<RateLimitSpec>,
+    /// Which fields are timestamps, and how numbers among them are read.
     pub timestamps: Arc<TimestampHints>,
+    /// Timestamp unit, which also sets the default filter cursor format.
     pub timestamp_unit: TimestampUnit,
+    /// Page cap per parent record and window.
     pub max_pages: Option<u64>,
     /// Parent records read at once.
     pub concurrency: usize,
@@ -165,6 +230,8 @@ const MAX_CONCURRENCY: u32 = 64;
 
 const DEFAULT_TIMESTAMP_FIELDS: &[&str] = &["*_at", "timestamp"];
 
+/// Validates a manifest and, when it has no errors, compiles it into a
+/// `Connector`. The `Validation` comes back either way.
 pub fn compile(manifest: &Manifest) -> (Option<Connector>, Validation) {
     let mut v = Validation::default();
 

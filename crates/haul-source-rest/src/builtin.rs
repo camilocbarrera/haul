@@ -13,6 +13,7 @@ use haul_core::suggest;
 /// A connector that ships with haul.
 #[derive(Debug)]
 pub struct Builtin {
+    /// What a project writes in `connector:`.
     pub name: &'static str,
     /// The manifest YAML, as written in the repository.
     pub manifest: &'static str,
@@ -59,6 +60,7 @@ impl Builtin {
         })
     }
 
+    /// The docs, parsed; empty when the connector has none.
     pub fn parsed_docs(&self) -> Result<ConnectorDocs> {
         match self.docs {
             Some(text) => serde_yaml::from_str(text).map_err(|e| {

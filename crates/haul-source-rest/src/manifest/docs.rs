@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use super::compile::{Connector, Issue};
 
+/// The contents of a `<name>.docs.yaml`: descriptions and semantics per table
+/// and column.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectorDocs {

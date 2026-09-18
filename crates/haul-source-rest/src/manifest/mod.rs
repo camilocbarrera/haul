@@ -27,10 +27,13 @@ pub struct Manifest {
     /// Connector name: lowercase letters, digits and underscores. Also the
     /// default destination namespace.
     pub name: String,
+    /// One line on what the API holds. Describes the source in warehouse
+    /// metadata unless the source in haul.yaml has its own `description`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// URL every stream path is appended to, for example `https://api.clerk.com/v1`.
     pub base_url: String,
+    /// How requests authenticate. Omit it for APIs that need no credentials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<Auth>,
     /// Headers sent with every request, such as API version pins.
@@ -41,6 +44,7 @@ pub struct Manifest {
     pub defaults: Defaults,
     /// One entry per API endpoint. Each stream lands as a table named after it.
     pub streams: IndexMap<String, StreamSpec>,
+    /// Cassette, row limit, redaction and expectations for `haul connector test`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<TestSpec>,
 }
@@ -70,6 +74,8 @@ impl Manifest {
         })
     }
 
+    /// Reads a manifest file. Only an unreadable file is an error; a parse
+    /// failure comes back as the `Issue` next to the text.
     pub fn load(path: &Path) -> Result<(String, std::result::Result<Manifest, Issue>)> {
         let text = std::fs::read_to_string(path).map_err(|e| {
             HaulError::config(format!("cannot read manifest {}: {e}", path.display()))
@@ -94,6 +100,8 @@ fn to_pointer(path: &str) -> String {
     pointer
 }
 
+/// Credentials, chosen by `type`. Values reference `${secret:NAME}` or
+/// `${env:NAME}`; a literal credential is a validation warning.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Auth {
@@ -101,24 +109,32 @@ pub enum Auth {
     Bearer { token: String },
     /// A key sent in a header or a query parameter.
     ApiKey {
+        /// Header or query parameter name, such as `X-API-Key`.
         name: String,
+        /// The key, such as `${secret:API_KEY}`.
         value: String,
+        /// `header` (default) or `query`.
         #[serde(rename = "in", default)]
         location: KeyLocation,
     },
     /// HTTP basic auth.
     Basic {
+        /// User name; may reference a secret.
         username: String,
+        /// Password, such as `${secret:API_PASSWORD}`. Empty when omitted.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<String>,
     },
 }
 
+/// Where an API key is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyLocation {
+    /// A request header.
     #[default]
     Header,
+    /// A query parameter. Cassettes store its value as `REDACTED`.
     Query,
 }
 
@@ -126,21 +142,27 @@ pub enum KeyLocation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ParamLocation {
+    /// Query parameters.
     #[default]
     Query,
+    /// Fields of the JSON body.
     Body,
 }
 
+/// HTTP method of a stream's requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub enum HttpMethod {
+    /// The default.
     #[default]
     #[serde(rename = "GET", alias = "get")]
     Get,
+    /// Always sends a JSON body: `body` plus any paginator fields in it.
     #[serde(rename = "POST", alias = "post")]
     Post,
 }
 
 impl HttpMethod {
+    /// The method as sent on the wire.
     pub fn as_str(self) -> &'static str {
         match self {
             HttpMethod::Get => "GET",
@@ -153,23 +175,33 @@ impl HttpMethod {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Defaults {
+    /// `GET` (default) or `POST`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<HttpMethod>,
     /// Query parameters for GET, merged under each stream's own.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub params: IndexMap<String, Value>,
+    /// Headers every stream sends, before its own. Unlike top-level
+    /// `headers`, values may use templates such as `{parent.id}`.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub headers: IndexMap<String, String>,
     /// Path to the record array in each response: `$` for the whole body,
     /// `data`, or `data.items`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub records: Option<String>,
+    /// Pagination for every stream. A stream's `paginator` overrides it field
+    /// by field, or replaces it with another `type` or `none`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paginator: Option<PaginatorField>,
+    /// Request budget shared by every stream without its own `rate_limit`.
+    /// Its `respect` headers apply to every stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<RateLimitSpec>,
+    /// Retries for every request. Streams cannot override it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<RetrySpec>,
+    /// Which fields hold timestamps. Without it, RFC 3339 strings in `*_at`
+    /// and `timestamp` fields are timestamps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamps: Option<TimestampSpec>,
     /// Fields removed from every record before it leaves the extractor.
@@ -185,12 +217,17 @@ pub struct Defaults {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StreamSpec {
+    /// `false` leaves the stream out of discovery and runs; it can still be
+    /// another stream's `parent`. `true` by default.
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
+    /// One line on what a row is. Becomes the table's comment unless
+    /// `<name>.docs.yaml` or haul.yaml describes the table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Path appended to `base_url`. May use `{parent.<field>}`.
     pub path: String,
+    /// `GET` or `POST`. Inherits `defaults.method`, else `GET`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<HttpMethod>,
     /// Query parameters. Values may be templates such as
@@ -202,8 +239,12 @@ pub struct StreamSpec {
     /// that is exactly one template keeps the value's JSON type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<Value>,
+    /// Headers for this stream, sent after `defaults.headers`. Values may use
+    /// templates and `${secret:NAME}`.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub headers: IndexMap<String, String>,
+    /// Path to the record array, overriding `defaults.records`; `$` when
+    /// neither is set. An object there counts as one record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub records: Option<String>,
     /// One column or a list. Without one, rows are keyed by a hash of the row.
@@ -213,6 +254,8 @@ pub struct StreamSpec {
     /// paginator, such as `{ page_size: 100 }`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paginator: Option<PaginatorField>,
+    /// Read only what changed since the last run: `ordered_walk` or `filter`.
+    /// Without it, every run reads everything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incremental: Option<IncrementalSpec>,
     /// How rows are applied: `merge` (default for incremental streams),
@@ -237,10 +280,13 @@ pub struct StreamSpec {
     /// Fields removed from records, added to the default block list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub block: Vec<String>,
+    /// Actions per HTTP status for this stream, over `defaults.on_status`.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub on_status: IndexMap<String, StatusAction>,
+    /// This stream's own request budget instead of the shared default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<RateLimitSpec>,
+    /// Replaces `defaults.timestamps` for this stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamps: Option<TimestampSpec>,
     /// Parent records called at the same time when `parent` is set. The rate
@@ -257,11 +303,15 @@ fn enabled_by_default() -> bool {
     true
 }
 
+/// How a stream's rows land in the destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WriteSpec {
+    /// Upsert by primary key.
     Merge,
+    /// Upsert by primary key, then soft-delete rows this run did not read.
     Replace,
+    /// Insert only; repeated rows are kept.
     Append,
 }
 
@@ -279,7 +329,9 @@ impl From<WriteSpec> for WriteMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum KeySpec {
+    /// A single column.
     One(String),
+    /// Columns in key order.
     Many(Vec<String>),
 }
 
@@ -290,6 +342,7 @@ impl Default for KeySpec {
 }
 
 impl KeySpec {
+    /// The key columns, in order.
     pub fn columns(&self) -> Vec<String> {
         match self {
             KeySpec::One(c) => vec![c.clone()],
@@ -297,22 +350,27 @@ impl KeySpec {
         }
     }
 
+    /// True when no column is named.
     pub fn is_empty(&self) -> bool {
         self.columns().is_empty()
     }
 }
 
+/// `none`, or a paginator object.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum PaginatorField {
     /// `none`: a single request.
     Keyword(PaginatorKeyword),
+    /// A full paginator, or the fields that override the default one.
     Spec(Box<PaginatorSpec>),
 }
 
+/// A paginator written as a bare word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PaginatorKeyword {
+    /// No pagination: one request per parent record and window.
     None,
 }
 
@@ -346,6 +404,8 @@ pub struct PaginatorSpec {
     /// Records per page, sent as `limit_param`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_size: Option<u64>,
+    /// Parameter that carries `page_size`. Required by `offset`; the other
+    /// types send a page size only when both are set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_param: Option<String>,
     /// Offset paginator: the offset parameter.
@@ -375,15 +435,24 @@ pub struct PaginatorSpec {
     pub total_path: Option<String>,
 }
 
+/// How a paginator steps through pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PaginatorKind {
+    /// Offset and limit parameters. Stops on a short or empty page, or once
+    /// the offset reaches `total_path`.
     Offset,
+    /// Page number and optional size. Stops on an empty page, a page shorter
+    /// than `page_size`, or at `total_path`.
     Page,
+    /// Next cursor from `cursor_path` or `cursor_from_last`. Stops when it is
+    /// empty or repeats, the page is empty, or `has_more_path` is false.
     Cursor,
+    /// Follows the `rel="next"` URL of the `Link` header, until there is none.
     LinkHeader,
 }
 
+/// How a stream reads only what changed, chosen by `mode`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum IncrementalSpec {
@@ -391,13 +460,19 @@ pub enum IncrementalSpec {
     /// `order_by: -updated_at`); reading stops once records are older than the
     /// saved cursor.
     OrderedWalk {
+        /// Record field the endpoint sorts by, such as `updated_at`. The
+        /// largest value read is saved for the next run.
         cursor: String,
+        /// Keep reading records up to this much older than the saved cursor,
+        /// such as `5m`, to catch late writes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lookback: Option<String>,
     },
     /// The endpoint filters by `cursor` through `{incremental.start}` and
     /// `{incremental.end}` used in `params` or `body`.
     Filter {
+        /// Record field the endpoint filters by. The largest value read is
+        /// where the next run starts.
         cursor: String,
         /// How `{incremental.start}` and `{incremental.end}` render. Defaults
         /// to the stream's timestamp unit.
@@ -410,12 +485,15 @@ pub enum IncrementalSpec {
         /// Split the range into windows of this size, for example `24h`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<String>,
+        /// Start this much before the saved cursor, such as `1h`, to catch
+        /// late writes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lookback: Option<String>,
     },
 }
 
 impl IncrementalSpec {
+    /// The record field the cursor reads.
     pub fn cursor(&self) -> &str {
         match self {
             IncrementalSpec::OrderedWalk { cursor, .. } | IncrementalSpec::Filter { cursor, .. } => cursor,
@@ -423,20 +501,27 @@ impl IncrementalSpec {
     }
 }
 
+/// How a filter cursor is written into a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum CursorFormat {
+    /// Seconds since the Unix epoch, as a number.
     #[serde(rename = "epoch_s")]
     EpochS,
+    /// Milliseconds since the Unix epoch, as a number.
     #[serde(rename = "epoch_ms")]
     EpochMs,
+    /// Microseconds since the Unix epoch, as a number.
     #[serde(rename = "epoch_us")]
     EpochUs,
+    /// RFC 3339 in UTC, such as `2024-01-01T00:00:00Z`.
     #[serde(rename = "iso8601")]
     Iso8601,
+    /// The UTC date, such as `2024-01-01`.
     #[serde(rename = "date")]
     Date,
 }
 
+/// A request budget. Requests are spaced evenly to stay under it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RateLimitSpec {
@@ -448,42 +533,59 @@ pub struct RateLimitSpec {
     pub respect: Vec<String>,
 }
 
+/// When a request is sent again. Without it: 5 attempts on 429 and 500-599,
+/// exponential backoff from `500ms` up to `60s`. Connection errors also retry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RetrySpec {
+    /// Attempts per request, the first included. 5 by default; 1 turns
+    /// retries off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_attempts: Option<u32>,
     /// Status codes or ranges such as `"500-599"`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_status: Vec<StatusMatch>,
+    /// `exponential` (default) or `constant`. A `Retry-After` or `respect`
+    /// header wins over either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backoff: Option<Backoff>,
+    /// First wait between attempts, such as `500ms` (the default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_delay: Option<String>,
+    /// Longest backoff wait, such as `60s` (the default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_delay: Option<String>,
 }
 
+/// An HTTP status code, or an inclusive range of them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum StatusMatch {
+    /// One status, such as `429`.
     Code(u16),
+    /// An inclusive range as a string, such as `"500-599"`.
     Range(String),
 }
 
+/// How the wait between retries grows. Up to 20% jitter is added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Backoff {
+    /// Doubles from `base_delay` on each attempt, capped at `max_delay`.
     Exponential,
+    /// `base_delay` every time.
     Constant,
 }
 
+/// Which record fields hold timestamps, and how numbers in them are encoded.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum TimestampSpec {
     /// Just the unit; fields default to `*_at` and `timestamp`.
     Unit(TimestampUnit),
+    /// A unit and the fields it applies to.
     Detailed {
+        /// How the listed fields are encoded.
         unit: TimestampUnit,
         /// Field names or globs holding timestamps.
         #[serde(default)]
@@ -516,27 +618,37 @@ impl<'de> Deserialize<'de> for TimestampSpec {
     }
 }
 
+/// How timestamp fields are encoded. Every unit also parses RFC 3339 strings
+/// in those fields. Also the default `format` of a filter cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum TimestampUnit {
+    /// Numbers are seconds since the Unix epoch.
     #[serde(rename = "epoch_s")]
     EpochS,
+    /// Numbers are milliseconds since the Unix epoch.
     #[serde(rename = "epoch_ms")]
     EpochMs,
+    /// Numbers are microseconds since the Unix epoch.
     #[serde(rename = "epoch_us")]
     EpochUs,
+    /// RFC 3339 strings only; numbers stay numbers. The default.
     #[serde(rename = "iso8601")]
     Iso8601,
 }
 
+/// What to do when a response has a given status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusAction {
     /// Treat the response as an empty page and keep going.
     Skip,
+    /// Stop the stream with an error, without retrying, even on a 2xx.
     Fail,
+    /// Retry up to `retry.max_attempts`, even if `retry.on_status` leaves it out.
     Retry,
 }
 
+/// The shape of a flattened field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlattenKind {
@@ -547,11 +659,13 @@ pub enum FlattenKind {
     Map,
 }
 
+/// A child table split out of an array or map field of each record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FlattenSpec {
     /// Name of the child table.
     pub table: String,
+    /// `array` (default) or `map`.
     #[serde(default)]
     pub kind: FlattenKind,
     /// Map flattening: column that receives the key. `key` by default.
@@ -560,6 +674,8 @@ pub struct FlattenSpec {
     /// Adds the element's position under this column name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index_column: Option<String>,
+    /// The child table's key, such as `id` or `[user_id, index]`. Without one,
+    /// child rows are keyed by a hash of the row.
     #[serde(default, skip_serializing_if = "KeySpec::is_empty")]
     pub primary_key: KeySpec,
     /// Child columns that receive the parent's primary key, in key order.
@@ -569,6 +685,7 @@ pub struct FlattenSpec {
     pub keep_in_parent: bool,
 }
 
+/// Settings for `haul connector test`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TestSpec {
@@ -588,15 +705,20 @@ pub struct TestSpec {
     pub expect: IndexMap<String, Expectation>,
 }
 
+/// Checks `haul connector test` runs on one stream. A check left out is not run.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Expectation {
+    /// Fewest rows the stream must read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_records: Option<u64>,
+    /// Fewest pages the stream must fetch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_pages: Option<u64>,
+    /// `true` fails the test unless the incremental cursor moves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor_advances: Option<bool>,
+    /// Fewest parent records the stream must be called for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_parent_calls: Option<u64>,
 }

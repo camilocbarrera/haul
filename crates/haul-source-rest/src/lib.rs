@@ -43,6 +43,7 @@ use crate::metrics::{Metrics, StreamMetrics};
 /// Where HTTP goes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HttpMode {
+    /// Real requests; nothing is recorded.
     Live,
     /// Live, and every interaction is written to this cassette on `finish`.
     Record(PathBuf),
@@ -50,8 +51,10 @@ pub enum HttpMode {
     Replay(PathBuf),
 }
 
+/// How a `RestSource` reaches the API.
 #[derive(Debug, Clone)]
 pub struct RestOptions {
+    /// Live, recording or replaying. Live by default.
     pub mode: HttpMode,
     /// Overrides the manifest's `base_url`, for local test servers.
     pub base_url: Option<String>,
@@ -66,6 +69,8 @@ impl Default for RestOptions {
     }
 }
 
+/// A REST connector as a haul `Source`: check, discover and read, over live
+/// HTTP or a cassette.
 pub struct RestSource {
     runtime: Arc<Runtime>,
     manifest: Manifest,
@@ -78,33 +83,52 @@ pub struct RestSource {
 /// The offline verdict on a manifest.
 #[derive(Debug, Clone, Serialize)]
 pub struct ValidationReport {
+    /// True when the manifest has no errors. Unset secrets do not count.
     pub ok: bool,
+    /// The manifest path as given.
     pub manifest: String,
+    /// Connector name; absent when the manifest does not parse.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connector: Option<String>,
+    /// One summary per stream; empty when the manifest does not compile.
     pub streams: Vec<StreamSummary>,
+    /// Every secret the manifest references, and whether it is set.
     pub secrets: Vec<SecretStatus>,
+    /// Problems that keep the manifest from running.
     pub errors: Vec<Issue>,
+    /// Problems worth fixing that still let it run.
     pub warnings: Vec<Issue>,
 }
 
+/// One compiled stream at a glance, for `haul connector validate`.
 #[derive(Debug, Clone, Serialize)]
 pub struct StreamSummary {
+    /// Stream name, also its root table.
     pub name: String,
+    /// Whether discovery and runs include it.
     pub enabled: bool,
+    /// `GET` or `POST`.
     pub method: String,
+    /// Path template, relative to the base URL.
     pub path: String,
+    /// Pagination, resolved from the defaults and the stream.
     pub paginator: paginate::Paginator,
+    /// Mode and cursor, such as `ordered_walk on updated_at`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub incremental: Option<String>,
+    /// Stream whose records drive this one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Key columns; empty means rows are keyed by a hash.
     pub primary_key: Vec<String>,
+    /// Tables it writes: its own first, then flattened children.
     pub tables: Vec<String>,
 }
 
+/// Whether a secret the manifest references is available. Never its value.
 #[derive(Debug, Clone, Serialize)]
 pub struct SecretStatus {
+    /// Variable name, as in `${secret:NAME}`.
     pub name: String,
     /// Whether the variable has a non-empty value. The value itself is never
     /// part of a report.
@@ -208,6 +232,8 @@ fn invalid(path: &Path, validation: &Validation) -> HaulError {
 }
 
 impl RestSource {
+    /// Opens a manifest file and the `<name>.docs.yaml` next to it. Fails on
+    /// an invalid manifest and, over live HTTP, on a missing secret.
     pub fn open(manifest_path: &Path, options: RestOptions) -> Result<Self> {
         let (_, parsed) = Manifest::load(manifest_path)?;
         let manifest = parsed.map_err(|issue| {
@@ -347,22 +373,27 @@ impl RestSource {
         })
     }
 
+    /// The compiled connector.
     pub fn connector(&self) -> &Connector {
         &self.runtime.connector
     }
 
+    /// The manifest as parsed.
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
 
+    /// Where the manifest came from; just the name for a built-in.
     pub fn manifest_path(&self) -> &Path {
         &self.manifest_path
     }
 
+    /// Whether HTTP is live, recorded or replayed.
     pub fn mode(&self) -> &HttpMode {
         &self.mode
     }
 
+    /// HTTP counters per stream since the last reset.
     pub fn metrics(&self) -> BTreeMap<String, StreamMetrics> {
         self.runtime.metrics.snapshot()
     }
