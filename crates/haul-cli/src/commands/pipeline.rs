@@ -36,6 +36,7 @@ pipelines:
   app_to_local:
     source: app
     destination: local
+    # schedule: hourly          # or a cron in UTC: "0 3 * * *". See `haul schedule list`.
     streams:
       "public.*":
         mode: auto              # incremental where a cursor exists, else full
@@ -61,6 +62,10 @@ fn connector_pipeline(name: &str) -> String {
 const STARTER_HINTS: &str = r#"
 # Connectors haul ships need no files: `haul connector list` shows them, and
 # `type: rest` with `connector: <name>` is the whole source.
+#
+# A `schedule:` on a pipeline says how often it runs: hourly, daily, weekly,
+# monthly, or a five-field cron in UTC. Pipelines sharing a cadence run as one
+# group: `haul schedule list` shows them, `haul run --schedule hourly` runs one.
 #
 # SQL models read what lands, one .sql file per table:
 # models:
@@ -491,12 +496,8 @@ pub async fn run(
     only: Vec<String>,
 ) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
-    let pipeline = config.pipeline(pipeline_name)?;
-    let destination = build_destination(&config, &pipeline.destination)?;
-    let (plan, source) = load_plan(&config, config_path, pipeline_name, destination.as_ref()).await?;
     let options = RunOptions { limit, dry_run, only };
-    let files = state_store(config_path);
-    let report = haul_engine::run(&plan, pipeline, source.as_ref(), destination.as_ref(), &files, &options).await?;
+    let (report, destination) = sync(&config, config_path, pipeline_name, &options).await?;
 
     // Models reading this pipeline's tables rebuild once its data landed.
     let models = if report.ok && report.state_saved {
@@ -507,6 +508,183 @@ pub async fn run(
     let ok = report.ok && models.as_ref().is_none_or(|m| m.ok);
     emit_run(output, &report, models.as_ref());
     Ok(if ok { 0 } else { 1 })
+}
+
+/// One pipeline's sync, and the destination it wrote to. Models are the
+/// caller's business: a single run rebuilds what it made stale straight away,
+/// a schedule waits until every pipeline in it has landed.
+async fn sync(
+    config: &HaulConfig,
+    config_path: &Path,
+    pipeline_name: &str,
+    options: &RunOptions,
+) -> Result<(haul_engine::RunReport, Box<dyn Destination>)> {
+    let pipeline = config.pipeline(pipeline_name)?;
+    let destination = build_destination(config, &pipeline.destination)?;
+    let (plan, source) = load_plan(config, config_path, pipeline_name, destination.as_ref()).await?;
+    let files = state_store(config_path);
+    let report = haul_engine::run(&plan, pipeline, source.as_ref(), destination.as_ref(), &files, options).await?;
+    Ok((report, destination))
+}
+
+/// `haul run --schedule <name>` and `haul run --all`: the pipelines in order,
+/// stopping at the first failure, then one models pass over everything the
+/// syncs that did land made stale.
+pub async fn run_group(
+    output: &Output,
+    config_path: &Path,
+    schedule_name: Option<&str>,
+    limit: Option<usize>,
+    dry_run: bool,
+) -> Result<u8> {
+    let config = HaulConfig::load(config_path)?;
+    let (label, pipelines) = match schedule_name {
+        Some(name) => {
+            let schedule = config.schedule(name)?;
+            (schedule.name.clone(), schedule.pipelines)
+        }
+        None => ("all".to_string(), config.pipelines.keys().cloned().collect()),
+    };
+    if pipelines.is_empty() {
+        return Err(HaulError::config("haul.yaml defines no pipelines")
+            .with_fix("Add one under `pipelines:`, or run `haul init` in a new directory to see the shape."));
+    }
+
+    let options = RunOptions {
+        limit,
+        dry_run,
+        only: Vec::new(),
+    };
+
+    // One pipeline failing does not hold up the others: a source that is down
+    // should not cost the rest of the group an hour of freshness. Only the
+    // models fed by what actually landed rebuild.
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    let mut landed: Vec<String> = Vec::new();
+    for name in &pipelines {
+        let outcome = match sync(&config, config_path, name, &options).await {
+            Ok((report, _destination)) => {
+                if report.ok && report.state_saved {
+                    landed.push(name.clone());
+                }
+                Outcome {
+                    pipeline: name.clone(),
+                    ok: report.ok,
+                    run: Some(report),
+                    error: None,
+                }
+            }
+            // The pipeline never started: a missing credential, a source that
+            // will not connect. There is no report to show, only the reason.
+            Err(error) => Outcome {
+                pipeline: name.clone(),
+                ok: false,
+                run: None,
+                error: Some(error),
+            },
+        };
+        outcomes.push(outcome);
+    }
+
+    let synced = outcomes.iter().all(|o| o.ok);
+    let models = super::models::after_syncs(&config, &landed);
+    let ok = synced && models.as_ref().is_none_or(|m| m.ok);
+
+    #[derive(Serialize)]
+    struct Doc<'a> {
+        ok: bool,
+        schedule: &'a str,
+        runs: &'a [Outcome],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        models: Option<&'a haul_engine::models::ModelsReport>,
+    }
+    output.emit(
+        &Doc {
+            ok,
+            schedule: &label,
+            runs: &outcomes,
+            models: models.as_ref(),
+        },
+        || {
+            let rows: Vec<Vec<String>> = outcomes
+                .iter()
+                .map(|outcome| match &outcome.run {
+                    Some(r) => vec![
+                        outcome.pipeline.clone(),
+                        if r.ok { "ok".into() } else { "failed".into() },
+                        r.streams.len().to_string(),
+                        r.rows_read().to_string(),
+                        r.streams.iter().map(|s| s.rows_written).sum::<u64>().to_string(),
+                        format!("{} ms", (r.finished_at - r.started_at).num_milliseconds()),
+                    ],
+                    None => vec![
+                        outcome.pipeline.clone(),
+                        "did not start".into(),
+                        "-".into(),
+                        "-".into(),
+                        "-".into(),
+                        "-".into(),
+                    ],
+                })
+                .collect();
+            let mut text = format!(
+                "schedule {label}{}\n\n{}",
+                if dry_run { " (dry run)" } else { "" },
+                table(&["pipeline", "status", "streams", "read", "written", "took"], &rows)
+            );
+            for outcome in outcomes.iter().filter(|o| !o.ok) {
+                let reasons = outcome
+                    .error
+                    .iter()
+                    .map(|e| (outcome.pipeline.clone(), e))
+                    .chain(outcome.run.iter().flat_map(|r| {
+                        r.streams
+                            .iter()
+                            .filter_map(|s| s.error.as_ref().map(|e| (format!("{}/{}", outcome.pipeline, s.stream), e)))
+                    }));
+                for (where_, error) in reasons {
+                    text.push_str(&format!("\n\n{where_}: {}", error.message));
+                    if let Some(fix) = &error.fix {
+                        text.push_str(&format!("\n  fix: {fix}"));
+                    }
+                }
+            }
+            match &models {
+                Some(models) => text.push_str(&format!("\n\n{}", super::models::render(models))),
+                None if synced => text.push_str("\n\nno models to rebuild"),
+                None => text.push_str("\n\nmodels held back: nothing new landed"),
+            }
+            text
+        },
+    );
+
+    if ok {
+        return Ok(0);
+    }
+    // When every failure is the same kind, keep its exit code, so a script
+    // still sees 2 for a group that failed only on credentials.
+    let codes: Vec<i32> = outcomes
+        .iter()
+        .filter(|o| !o.ok)
+        .filter_map(|o| o.error.as_ref().map(|e| e.exit_code()))
+        .collect();
+    let shared = codes.first().copied().filter(|first| codes.iter().all(|c| c == first));
+    Ok(match shared {
+        Some(code) if codes.len() == outcomes.iter().filter(|o| !o.ok).count() => code as u8,
+        _ => 1,
+    })
+}
+
+/// How one pipeline in a group ended: a report when it ran, a reason when it
+/// could not start.
+#[derive(Serialize)]
+struct Outcome {
+    pipeline: String,
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run: Option<haul_engine::RunReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<HaulError>,
 }
 
 pub fn emit_run(output: &Output, report: &haul_engine::RunReport, models: Option<&haul_engine::models::ModelsReport>) {

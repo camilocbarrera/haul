@@ -5,6 +5,7 @@ pub mod context;
 pub mod mcp;
 pub mod models;
 pub mod pipeline;
+pub mod schedule;
 
 use std::path::Path;
 

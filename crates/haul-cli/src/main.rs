@@ -58,10 +58,18 @@ enum Command {
         /// Pipeline name from haul.yaml.
         pipeline: String,
     },
-    /// Move data for a pipeline.
+    /// Move data for a pipeline, a schedule, or everything.
     Run {
         /// Pipeline name from haul.yaml.
-        pipeline: String,
+        #[arg(required_unless_present_any = ["schedule", "all"])]
+        pipeline: Option<String>,
+        /// Every pipeline on this schedule, in order, then the models they
+        /// make stale. `haul schedule list` names them.
+        #[arg(long, conflicts_with_all = ["pipeline", "all"])]
+        schedule: Option<String>,
+        /// Every pipeline in haul.yaml, scheduled or not, then the models.
+        #[arg(long, conflicts_with_all = ["pipeline", "schedule"])]
+        all: bool,
         /// Preview: stop each stream after roughly this many rows. Cursors are
         /// not advanced and nothing is soft-deleted.
         #[arg(long)]
@@ -69,9 +77,14 @@ enum Command {
         /// Plan and connect, move nothing.
         #[arg(long)]
         dry_run: bool,
-        /// Only these streams, by source name. Repeatable.
-        #[arg(long = "stream")]
+        /// Only these streams, by source name. Repeatable. One pipeline only.
+        #[arg(long = "stream", conflicts_with_all = ["schedule", "all"])]
         streams: Vec<String>,
+    },
+    /// The cadences haul.yaml declares, and what each one runs.
+    Schedule {
+        #[command(subcommand)]
+        command: ScheduleCommand,
     },
     /// Inspect or reset saved cursors.
     State {
@@ -157,6 +170,12 @@ enum ModelsCommand {
         #[arg(long = "select")]
         select: Vec<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ScheduleCommand {
+    /// Every schedule: its cron, when it next fires, and what it runs.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -259,10 +278,18 @@ async fn main() -> ExitCode {
         Command::Plan { pipeline } => commands::pipeline::plan(&output, &cli.config, &pipeline).await,
         Command::Run {
             pipeline,
+            schedule,
+            all: _,
             limit,
             dry_run,
             streams,
-        } => commands::pipeline::run(&output, &cli.config, &pipeline, limit, dry_run, streams).await,
+        } => match pipeline {
+            Some(pipeline) => commands::pipeline::run(&output, &cli.config, &pipeline, limit, dry_run, streams).await,
+            None => commands::pipeline::run_group(&output, &cli.config, schedule.as_deref(), limit, dry_run).await,
+        },
+        Command::Schedule { command } => match command {
+            ScheduleCommand::List => commands::schedule::list(&output, &cli.config),
+        },
         Command::State { command } => match command {
             StateCommand::Get { pipeline } => commands::pipeline::state_get(&output, &cli.config, &pipeline),
             StateCommand::Reset {
