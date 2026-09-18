@@ -18,6 +18,14 @@ fn settings(config: &HaulConfig) -> Result<&ModelsConfig> {
     })
 }
 
+/// The models a config declares, for callers that want the set as context
+/// rather than as the thing they run. `None` when the config declares none;
+/// a set that does not load comes back as the error, for the caller to report.
+pub fn set(config: &HaulConfig) -> Option<Result<ModelSet>> {
+    let settings = config.models.as_ref()?;
+    Some(model_set(config, settings))
+}
+
 fn model_set(config: &HaulConfig, settings: &ModelsConfig) -> Result<ModelSet> {
     models::load(
         &config.resolve_path(&settings.path),
@@ -48,6 +56,33 @@ pub fn after_sync(config: &HaulConfig, destination: &dyn Destination, pipeline: 
             return Ok(None);
         }
         run_set(&set, destination, &affected).map(Some)
+    });
+    outcome.unwrap_or_else(|e| Some(ModelsReport::failed(&settings.schema, e)))
+}
+
+/// Rebuilds what a batch of successful syncs made stale, in one pass, so a
+/// model fed by two of them is built once. `None` when models rebuild
+/// manually, run in another destination, or none read these pipelines.
+pub fn after_syncs(config: &HaulConfig, pipelines: &[String]) -> Option<ModelsReport> {
+    let settings = config.models.as_ref()?;
+    if settings.rebuild == Rebuild::Manual {
+        return None;
+    }
+    let landing: Vec<String> = pipelines
+        .iter()
+        .filter(|name| config.pipelines.get(*name).is_some_and(|p| p.destination == settings.destination))
+        .cloned()
+        .collect();
+    if landing.is_empty() {
+        return None;
+    }
+    let outcome = model_set(config, settings).and_then(|set| {
+        let affected = set.affected_by_any(&landing);
+        if affected.is_empty() {
+            return Ok(None);
+        }
+        let destination = build_destination(config, &settings.destination)?;
+        run_set(&set, destination.as_ref(), &affected).map(Some)
     });
     outcome.unwrap_or_else(|e| Some(ModelsReport::failed(&settings.schema, e)))
 }

@@ -260,6 +260,17 @@ impl ModelSet {
             .collect()
     }
 
+    /// What syncing all of `pipelines` makes stale, each model once, in run
+    /// order. A model fed by two of them rebuilds a single time.
+    pub fn affected_by_any(&self, pipelines: &[String]) -> Vec<String> {
+        let stale: Vec<String> = pipelines.iter().flat_map(|p| self.affected_by(p)).collect();
+        self.models
+            .iter()
+            .filter(|model| stale.contains(&model.name))
+            .map(|model| model.name.clone())
+            .collect()
+    }
+
     /// What a sync of `pipeline` makes stale: models reading its tables, and
     /// every model downstream of them, in run order.
     pub fn affected_by(&self, pipeline: &str) -> Vec<String> {
