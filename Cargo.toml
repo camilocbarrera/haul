@@ -17,7 +17,7 @@ license = "Apache-2.0"
 # The oldest Rust that builds haul, checked in CI. Development and releases
 # use the toolchain pinned in rust-toolchain.toml.
 rust-version = "1.88"
-repository = "https://github.com/crafter-station/haul"
+repository = "https://github.com/camilocbarrera/haul"
 # Private: nothing is published to crates.io. Releases are GitHub tarballs.
 publish = false
 
