@@ -30,16 +30,48 @@ pub enum ErrorCode {
     Unsupported,
     /// An unexpected failure: io, JSON, Arrow, or a bug.
     Internal,
+    /// Stopped by Ctrl-C or a termination signal.
+    Interrupted,
 }
 
 impl ErrorCode {
-    /// Exit code contract: 0 ok, 1 error, 2 auth, 3 validation or config.
-    pub fn exit_code(self) -> i32 {
+    /// The process exit code this kind of error ends with (see [`exit`]).
+    pub fn exit_code(self) -> u8 {
         match self {
-            ErrorCode::Auth => 2,
-            ErrorCode::Validation | ErrorCode::Config => 3,
-            _ => 1,
+            ErrorCode::Auth => exit::AUTH,
+            ErrorCode::Validation | ErrorCode::Config => exit::VALIDATION,
+            ErrorCode::Interrupted => exit::INTERRUPTED,
+            ErrorCode::Connection
+            | ErrorCode::Discovery
+            | ErrorCode::Extract
+            | ErrorCode::Load
+            | ErrorCode::State
+            | ErrorCode::Unsupported
+            | ErrorCode::Internal => exit::ERROR,
         }
+    }
+}
+
+/// Process exit codes. `docs/cli-contract.md` is the contract; agents branch
+/// on these, so a code never changes meaning.
+pub mod exit {
+    /// Success.
+    pub const OK: u8 = 0;
+    /// An error, or a failed stream, model or test.
+    pub const ERROR: u8 = 1;
+    /// Authentication failed or a secret is missing.
+    pub const AUTH: u8 = 2;
+    /// A validation or config error, including a bad flag or argument.
+    pub const VALIDATION: u8 = 3;
+    /// A destructive command needs `--confirm`; the JSON carries `confirm_command`.
+    pub const CONFIRMATION_REQUIRED: u8 = 4;
+    /// Ctrl-C: 128 plus SIGINT, the shell convention. A process stopped by a
+    /// signal ends by that signal, so SIGTERM shows as 143.
+    pub const INTERRUPTED: u8 = 130;
+
+    /// [`OK`] when everything succeeded, [`ERROR`] otherwise.
+    pub fn status(ok: bool) -> u8 {
+        if ok { OK } else { ERROR }
     }
 }
 
@@ -142,7 +174,8 @@ impl HaulError {
         self
     }
 
-    pub fn exit_code(&self) -> i32 {
+    /// The process exit code this error ends with.
+    pub fn exit_code(&self) -> u8 {
         self.code.exit_code()
     }
 }
@@ -202,6 +235,9 @@ mod tests {
         assert_eq!(HaulError::validation("x").exit_code(), 3);
         assert_eq!(HaulError::config("x").exit_code(), 3);
         assert_eq!(HaulError::extract("x").exit_code(), 1);
+        assert_eq!(HaulError::new(ErrorCode::Interrupted, "x").exit_code(), 130);
+        assert_eq!(exit::status(true), exit::OK);
+        assert_eq!(exit::status(false), exit::ERROR);
     }
 
     #[test]
