@@ -6,25 +6,25 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use haul_core::config::{PipelineConfig, ReadOptions, SourceConfig, StreamConfig};
-use haul_core::error::{HaulError, Result};
+use haul_core::error::{HaulError, Result, exit};
 use haul_core::source::Source;
 use haul_core::state::{PipelineState, StateStore};
 use haul_core::system_columns::{Preset, SystemColumns};
 use haul_dest_duckdb::DuckDbDestination;
 use haul_engine::{RunOptions, RunReport};
 use haul_source_rest::manifest::docs::ConnectorDocs;
-use haul_source_rest::manifest::{compile, Manifest};
+use haul_source_rest::manifest::{Manifest, compile};
 use haul_source_rest::metrics::StreamMetrics;
 
-use super::config_dir;
-use haul_source_rest::{validate_manifest, HttpMode, RestOptions, RestSource, ValidationReport};
+use super::{config_dir, file_error};
+use haul_source_rest::{HttpMode, RestOptions, RestSource, ValidationReport, validate_manifest};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use crate::output::{table, Output};
+use crate::output::{Output, table};
 use crate::{HttpModeArg, TestArgs};
 
-pub async fn docs(output: &Output, manifest: &Path, openapi: &str, overwrite: bool) -> Result<u8> {
+pub(crate) async fn docs(output: &Output, manifest: &Path, openapi: &str, overwrite: bool) -> Result<u8> {
     let (_, parsed) = Manifest::load(manifest)?;
     let parsed = parsed.map_err(|issue| {
         HaulError::validation(format!("manifest {} is invalid: {}", manifest.display(), issue.message))
@@ -84,13 +84,13 @@ pub async fn docs(output: &Output, manifest: &Path, openapi: &str, overwrite: bo
         }
         text
     });
-    Ok(0)
+    Ok(exit::OK)
 }
 
-pub fn validate(output: &Output, manifest: &Path) -> Result<u8> {
+pub(crate) fn validate(output: &Output, manifest: &Path) -> Result<u8> {
     let report = validate_manifest(manifest)?;
     emit_validation(output, &report);
-    Ok(if report.ok { 0 } else { 3 })
+    Ok(if report.ok { exit::OK } else { exit::VALIDATION })
 }
 
 fn emit_validation(output: &Output, report: &ValidationReport) {
@@ -140,15 +140,11 @@ fn emit_validation(output: &Output, report: &ValidationReport) {
 }
 
 fn pointer(p: &str) -> &str {
-    if p.is_empty() {
-        "/"
-    } else {
-        p
-    }
+    if p.is_empty() { "/" } else { p }
 }
 
 /// The connectors haul ships, with what each one reads.
-pub fn list(output: &Output) -> Result<u8> {
+pub(crate) fn list(output: &Output) -> Result<u8> {
     #[derive(Serialize)]
     struct Listed {
         connector: String,
@@ -185,25 +181,27 @@ pub fn list(output: &Output) -> Result<u8> {
             table(&["connector", "reads", "tables", "what it is"], &rows)
         )
     });
-    Ok(0)
+    Ok(exit::OK)
 }
 
 /// Writes a built-in manifest into the project, for a connector that needs a
 /// change. The source then points at the file instead of the name.
-pub fn eject(output: &Output, config_path: &Path, name: &str, into: Option<&Path>) -> Result<u8> {
+pub(crate) fn eject(output: &Output, config_path: &Path, name: &str, into: Option<&Path>) -> Result<u8> {
     let builtin = haul_source_rest::builtin::get(name)?;
-    let dir = into.map(Path::to_path_buf).unwrap_or_else(|| config_dir(config_path).join("connectors"));
-    std::fs::create_dir_all(&dir)?;
+    let dir = into
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| config_dir(config_path).join("connectors"));
+    std::fs::create_dir_all(&dir).map_err(file_error("create", &dir))?;
     let manifest = dir.join(format!("{}.yaml", builtin.name));
     if manifest.exists() {
         return Err(HaulError::config(format!("{} already exists", manifest.display()))
             .with_fix("Delete it first, or pass --into <directory> to write somewhere else."));
     }
-    std::fs::write(&manifest, builtin.manifest)?;
+    std::fs::write(&manifest, builtin.manifest).map_err(file_error("write", &manifest))?;
     let mut written = vec![manifest.display().to_string()];
     if let Some(docs) = builtin.docs {
         let path = dir.join(format!("{}.docs.yaml", builtin.name));
-        std::fs::write(&path, docs)?;
+        std::fs::write(&path, docs).map_err(file_error("write", &path))?;
         written.push(path.display().to_string());
     }
     let doc = serde_json::json!({
@@ -220,13 +218,13 @@ pub fn eject(output: &Output, config_path: &Path, name: &str, into: Option<&Path
             manifest.display()
         )
     });
-    Ok(0)
+    Ok(exit::OK)
 }
 
-pub fn schema(output: &Output) -> Result<u8> {
+pub(crate) fn schema(output: &Output) -> Result<u8> {
     let schema = haul_source_rest::manifest::json_schema();
     output.emit(&schema, || serde_json::to_string_pretty(&schema).unwrap_or_default());
-    Ok(0)
+    Ok(exit::OK)
 }
 
 /// Columns per table, without system columns: what a snapshot pins down.
@@ -294,11 +292,11 @@ struct StreamReport {
     error: Option<HaulError>,
 }
 
-pub async fn test(output: &Output, args: &TestArgs) -> Result<u8> {
+pub(crate) async fn test(output: &Output, args: &TestArgs) -> Result<u8> {
     let validation = validate_manifest(&args.manifest)?;
     if !validation.ok {
         emit_validation(output, &validation);
-        return Ok(3);
+        return Ok(exit::VALIDATION);
     }
 
     let cassette = match &args.cassette {
@@ -316,9 +314,9 @@ pub async fn test(output: &Output, args: &TestArgs) -> Result<u8> {
     // Everything the test writes lives in a scratch directory that starts empty.
     let work = PathBuf::from(".haul").join("test").join(&connector);
     if work.exists() {
-        std::fs::remove_dir_all(&work)?;
+        std::fs::remove_dir_all(&work).map_err(file_error("clear", &work))?;
     }
-    std::fs::create_dir_all(&work)?;
+    std::fs::create_dir_all(&work).map_err(file_error("create", &work))?;
     let database = work.join("test.duckdb");
     let destination = DuckDbDestination::open(&database.display().to_string())?;
     let store = StateStore::new(work.join("state"));
@@ -451,7 +449,7 @@ pub async fn test(output: &Output, args: &TestArgs) -> Result<u8> {
         next_actions,
     };
     emit_test(output, &report);
-    Ok(if report.ok { 0 } else { 1 })
+    Ok(exit::status(report.ok))
 }
 
 fn expectations(source: &RestSource, run: &RunReport, metrics: &BTreeMap<String, StreamMetrics>) -> Vec<CheckResult> {
@@ -518,7 +516,7 @@ fn snapshot(manifest: &Path, connector: &str, shapes: &Shapes, update: bool) -> 
     let display = path.display().to_string();
     let write = |shapes: &Shapes| -> Result<()> {
         std::fs::create_dir_all(path.parent().expect("snapshot has a parent"))?;
-        std::fs::write(&path, serde_json::to_vec_pretty(shapes)?)?;
+        std::fs::write(&path, serde_json::to_vec_pretty(shapes)?).map_err(file_error("write", &path))?;
         Ok(())
     };
     if !path.exists() {
@@ -529,9 +527,11 @@ fn snapshot(manifest: &Path, connector: &str, shapes: &Shapes, update: bool) -> 
             diff: vec![],
         });
     }
-    let previous: Shapes = serde_json::from_str(&std::fs::read_to_string(&path)?).map_err(|e| {
-        HaulError::config(format!("snapshot {display} is not valid: {e}")).with_fix("Delete it and run the test again.")
-    })?;
+    let previous: Shapes = serde_json::from_str(&std::fs::read_to_string(&path).map_err(file_error("read", &path))?)
+        .map_err(|e| {
+            HaulError::config(format!("snapshot {display} is not valid: {e}"))
+                .with_fix("Delete it and run the test again.")
+        })?;
     let diff = diff_shapes(&previous, shapes);
     if diff.is_empty() {
         return Ok(SnapshotReport {

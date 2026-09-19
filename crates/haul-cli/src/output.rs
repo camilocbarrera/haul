@@ -9,41 +9,53 @@ use std::io::{IsTerminal, Write};
 use haul_core::error::HaulError;
 use serde::Serialize;
 
-pub struct Output {
+/// Where a command's result and errors go.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Output {
     json: bool,
 }
 
 impl Output {
-    pub fn new(force_json: bool) -> Self {
+    /// JSON on stdout when asked for or when stdout is not a terminal;
+    /// otherwise words for a person.
+    pub(crate) fn new(force_json: bool) -> Self {
         Self {
             json: force_json || !std::io::stdout().is_terminal(),
         }
     }
 
+    /// For a command that owns stdout (`haul mcp` speaks its protocol there):
+    /// errors go to stderr in words, and nothing else is printed.
+    pub(crate) fn stderr_only() -> Self {
+        Self { json: false }
+    }
+
     /// Prints a JSON document, or the human rendering produced by `human`.
-    pub fn emit<T: Serialize>(&self, value: &T, human: impl FnOnce() -> String) {
+    pub(crate) fn emit<T: Serialize>(&self, value: &T, human: impl FnOnce() -> String) {
+        let mut out = std::io::stdout().lock();
         if self.json {
-            let mut out = std::io::stdout().lock();
             let _ = serde_json::to_writer_pretty(&mut out, value);
             let _ = out.write_all(b"\n");
         } else {
-            println!("{}", human());
+            let _ = writeln!(out, "{}", human());
         }
     }
 
-    pub fn error(&self, error: &HaulError) {
+    /// Prints an error: the JSON envelope on stdout, or words on stderr.
+    pub(crate) fn error(&self, error: &HaulError) {
         if self.json {
             let doc = serde_json::json!({ "ok": false, "error": error });
             let mut out = std::io::stdout().lock();
             let _ = serde_json::to_writer_pretty(&mut out, &doc);
             let _ = out.write_all(b"\n");
         } else {
-            eprintln!("error [{}]: {}", code_name(error), error.message);
+            let mut err = std::io::stderr().lock();
+            let _ = writeln!(err, "error [{}]: {}", code_name(error), error.message);
             if let Some(fix) = &error.fix {
-                eprintln!("  fix: {fix}");
+                let _ = writeln!(err, "  fix: {fix}");
             }
             for action in &error.next_actions {
-                eprintln!("  next: {action}");
+                let _ = writeln!(err, "  next: {action}");
             }
         }
     }
@@ -57,7 +69,7 @@ fn code_name(error: &HaulError) -> String {
 }
 
 /// Left-aligned columns for human tables.
-pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
+pub(crate) fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
     let mut widths: Vec<usize> = headers.iter().map(|h| h.len()).collect();
     for row in rows {
         for (i, cell) in row.iter().enumerate() {

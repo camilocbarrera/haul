@@ -2,16 +2,16 @@
 
 use std::path::Path;
 
-use haul_core::config::{yaml_placeholder_names, HaulConfig, RestManifest, SourceConfig};
+use haul_core::config::{HaulConfig, RestManifest, SourceConfig, yaml_placeholder_names};
 use haul_core::destination::Destination;
-use haul_core::error::{HaulError, Result};
+use haul_core::error::{HaulError, Result, exit};
 use haul_core::source::Source;
 use haul_core::sync::ResolvedSyncMode;
-use haul_engine::{build_destination, build_source, RunOptions};
+use haul_engine::{RunOptions, build_destination, build_source};
 use serde::Serialize;
 
-use super::{config_dir, state_store};
-use crate::output::{table, Output};
+use super::{config_dir, file_error, state_store};
+use crate::output::{Output, table};
 
 /// The config `haul init` writes: one database, one local warehouse, one
 /// pipeline. Everything it names exists, so `haul doctor` passes as soon as
@@ -49,9 +49,7 @@ fn connector_section(name: &str, secrets: &[String]) -> String {
     } else {
         format!("    # reads {}\n", secrets.join(", "))
     };
-    format!(
-        "\n  {name}:\n    type: rest\n    connector: {name}\n{reads}",
-    )
+    format!("\n  {name}:\n    type: rest\n    connector: {name}\n{reads}",)
 }
 
 fn connector_pipeline(name: &str) -> String {
@@ -75,7 +73,7 @@ const STARTER_HINTS: &str = r#"
 #   rebuild: after_sync
 "#;
 
-pub fn init(output: &Output, config_path: &Path, force: bool, connectors: &[String]) -> Result<u8> {
+pub(crate) fn init(output: &Output, config_path: &Path, force: bool, connectors: &[String]) -> Result<u8> {
     if config_path.exists() && !force {
         return Err(HaulError::config(format!("{} already exists", config_path.display()))
             .with_fix("Pass --force to overwrite it, or edit the existing file."));
@@ -84,13 +82,15 @@ pub fn init(output: &Output, config_path: &Path, force: bool, connectors: &[Stri
     let mut pipelines = vec!["app_to_local".to_string()];
     for name in connectors {
         let builtin = haul_source_rest::builtin::get(name)?;
-        let sources_end = text.find("\ndestinations:").expect("the starter config has destinations");
+        let sources_end = text
+            .find("\ndestinations:")
+            .expect("the starter config has destinations");
         text.insert_str(sources_end, &connector_section(builtin.name, &builtin.secrets()));
         text.push_str(&connector_pipeline(builtin.name));
         pipelines.push(format!("{}_to_local", builtin.name));
     }
     text.push_str(STARTER_HINTS);
-    std::fs::write(config_path, text)?;
+    std::fs::write(config_path, text).map_err(file_error("write", config_path))?;
 
     let dir = config_dir(config_path);
     append_gitignore(dir)?;
@@ -128,12 +128,12 @@ pub fn init(output: &Output, config_path: &Path, force: bool, connectors: &[Stri
         }
         text
     });
-    Ok(0)
+    Ok(exit::OK)
 }
 
 /// Every variable the config and its REST manifests reference, in order.
 fn referenced_variables(config_path: &Path) -> Result<Vec<String>> {
-    let raw = std::fs::read_to_string(config_path)?;
+    let raw = std::fs::read_to_string(config_path).map_err(file_error("read", config_path))?;
     let mut names = yaml_placeholder_names(&raw)?;
     let config = HaulConfig::load(config_path)?;
     for (source_name, source) in &config.sources {
@@ -180,7 +180,7 @@ fn append_gitignore(dir: &Path) -> Result<()> {
             body.push('\n');
         }
         body.push_str(&additions);
-        std::fs::write(path, body)?;
+        std::fs::write(&path, body).map_err(file_error("write", &path))?;
     }
     Ok(())
 }
@@ -210,7 +210,7 @@ impl Check {
     }
 }
 
-pub async fn doctor(output: &Output, config_path: &Path) -> Result<u8> {
+pub(crate) async fn doctor(output: &Output, config_path: &Path) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
     let mut checks = Vec::new();
     for name in config.sources.keys() {
@@ -296,10 +296,15 @@ pub async fn doctor(output: &Output, config_path: &Path) -> Result<u8> {
         }
         lines.join("\n")
     });
-    Ok(if report.ok { 0 } else { 1 })
+    Ok(exit::status(report.ok))
 }
 
-pub async fn discover(output: &Output, config_path: &Path, source_name: &str, pattern: Option<&str>) -> Result<u8> {
+pub(crate) async fn discover(
+    output: &Output,
+    config_path: &Path,
+    source_name: &str,
+    pattern: Option<&str>,
+) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
     let source = build_source(&config, source_name)?;
     let catalog = source.discover().await?;
@@ -373,7 +378,7 @@ pub async fn discover(output: &Output, config_path: &Path, source_name: &str, pa
             text
         },
     );
-    Ok(0)
+    Ok(exit::OK)
 }
 
 /// Discovers the source and plans against the state kept for the pipeline,
@@ -403,15 +408,15 @@ async fn load_plan(
     Ok((plan, source))
 }
 
-pub async fn plan(output: &Output, config_path: &Path, pipeline_name: &str) -> Result<u8> {
+pub(crate) async fn plan(output: &Output, config_path: &Path, pipeline_name: &str) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
     let destination = build_destination(&config, &config.pipeline(pipeline_name)?.destination)?;
     let (plan, _source) = load_plan(&config, config_path, pipeline_name, destination.as_ref()).await?;
     emit_plan(output, &plan);
-    Ok(0)
+    Ok(exit::OK)
 }
 
-pub fn mode_label(sync: &ResolvedSyncMode) -> String {
+pub(crate) fn mode_label(sync: &ResolvedSyncMode) -> String {
     match sync {
         ResolvedSyncMode::FullRefresh => "full_refresh".to_string(),
         ResolvedSyncMode::Cursor { column, .. } => format!("cursor:{column}"),
@@ -487,7 +492,7 @@ fn emit_plan(output: &Output, plan: &haul_engine::Plan) {
     });
 }
 
-pub async fn run(
+pub(crate) async fn run(
     output: &Output,
     config_path: &Path,
     pipeline_name: &str,
@@ -507,7 +512,7 @@ pub async fn run(
     };
     let ok = report.ok && models.as_ref().is_none_or(|m| m.ok);
     emit_run(output, &report, models.as_ref());
-    Ok(if ok { 0 } else { 1 })
+    Ok(exit::status(ok))
 }
 
 /// One pipeline's sync, and the destination it wrote to. Models are the
@@ -528,9 +533,9 @@ async fn sync(
 }
 
 /// `haul run --schedule <name>` and `haul run --all`: the pipelines in order,
-/// stopping at the first failure, then one models pass over everything the
-/// syncs that did land made stale.
-pub async fn run_group(
+/// each one run even when an earlier one failed, then one models pass over
+/// everything the syncs that did land made stale.
+pub(crate) async fn run_group(
     output: &Output,
     config_path: &Path,
     schedule_name: Option<&str>,
@@ -633,15 +638,18 @@ pub async fn run_group(
                 table(&["pipeline", "status", "streams", "read", "written", "took"], &rows)
             );
             for outcome in outcomes.iter().filter(|o| !o.ok) {
-                let reasons = outcome
-                    .error
-                    .iter()
-                    .map(|e| (outcome.pipeline.clone(), e))
-                    .chain(outcome.run.iter().flat_map(|r| {
-                        r.streams
-                            .iter()
-                            .filter_map(|s| s.error.as_ref().map(|e| (format!("{}/{}", outcome.pipeline, s.stream), e)))
-                    }));
+                let reasons =
+                    outcome
+                        .error
+                        .iter()
+                        .map(|e| (outcome.pipeline.clone(), e))
+                        .chain(outcome.run.iter().flat_map(|r| {
+                            r.streams.iter().filter_map(|s| {
+                                s.error
+                                    .as_ref()
+                                    .map(|e| (format!("{}/{}", outcome.pipeline, s.stream), e))
+                            })
+                        }));
                 for (where_, error) in reasons {
                     text.push_str(&format!("\n\n{where_}: {}", error.message));
                     if let Some(fix) = &error.fix {
@@ -659,19 +667,19 @@ pub async fn run_group(
     );
 
     if ok {
-        return Ok(0);
+        return Ok(exit::OK);
     }
     // When every failure is the same kind, keep its exit code, so a script
     // still sees 2 for a group that failed only on credentials.
-    let codes: Vec<i32> = outcomes
+    let codes: Vec<u8> = outcomes
         .iter()
         .filter(|o| !o.ok)
         .filter_map(|o| o.error.as_ref().map(|e| e.exit_code()))
         .collect();
     let shared = codes.first().copied().filter(|first| codes.iter().all(|c| c == first));
     Ok(match shared {
-        Some(code) if codes.len() == outcomes.iter().filter(|o| !o.ok).count() => code as u8,
-        _ => 1,
+        Some(code) if codes.len() == outcomes.iter().filter(|o| !o.ok).count() => code,
+        _ => exit::ERROR,
     })
 }
 
@@ -687,7 +695,11 @@ struct Outcome {
     error: Option<HaulError>,
 }
 
-pub fn emit_run(output: &Output, report: &haul_engine::RunReport, models: Option<&haul_engine::models::ModelsReport>) {
+pub(crate) fn emit_run(
+    output: &Output,
+    report: &haul_engine::RunReport,
+    models: Option<&haul_engine::models::ModelsReport>,
+) {
     #[derive(Serialize)]
     struct Doc<'a> {
         ok: bool,
@@ -778,7 +790,7 @@ pub fn emit_run(output: &Output, report: &haul_engine::RunReport, models: Option
     });
 }
 
-pub fn state_get(output: &Output, config_path: &Path, pipeline_name: &str) -> Result<u8> {
+pub(crate) fn state_get(output: &Output, config_path: &Path, pipeline_name: &str) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
     let destination = build_destination(&config, &config.pipeline(pipeline_name)?.destination)?;
     let files = state_store(config_path);
@@ -825,10 +837,10 @@ pub fn state_get(output: &Output, config_path: &Path, pipeline_name: &str) -> Re
             )
         },
     );
-    Ok(0)
+    Ok(exit::OK)
 }
 
-pub fn state_reset(
+pub(crate) fn state_reset(
     output: &Output,
     config_path: &Path,
     pipeline_name: &str,
@@ -857,7 +869,7 @@ pub fn state_reset(
             confirm_command: command,
         };
         output.emit(&doc, || format!("{}\n\nrun: {}", doc.message, doc.confirm_command));
-        return Ok(4);
+        return Ok(exit::CONFIRMATION_REQUIRED);
     }
     let destination = build_destination(&config, &config.pipeline(pipeline_name)?.destination)?;
     let files = state_store(config_path);
@@ -880,5 +892,5 @@ pub fn state_reset(
             None => format!("reset {pipeline_name}"),
         },
     );
-    Ok(0)
+    Ok(exit::OK)
 }

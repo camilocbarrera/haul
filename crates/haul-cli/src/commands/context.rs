@@ -8,12 +8,12 @@ use std::path::Path;
 use haul_core::config::HaulConfig;
 use haul_core::context::{self, Review, Severity, TableContext, TableKind, WarehouseContext};
 use haul_core::destination::ContextSource;
-use haul_core::error::{HaulError, Result};
+use haul_core::error::{HaulError, Result, exit};
 use haul_engine::models::{self, Sources};
 use serde::Serialize;
 
-use crate::output::{table, Output};
 use crate::ContextTarget;
+use crate::output::{Output, table};
 
 pub(crate) struct Opened {
     pub(crate) source: Box<dyn ContextSource>,
@@ -55,7 +55,7 @@ fn load_context(opened: &Opened) -> Result<WarehouseContext> {
     tokio::task::block_in_place(|| opened.source.context())
 }
 
-pub fn search(
+pub(crate) fn search(
     output: &Output,
     config_path: &Path,
     target: &ContextTarget,
@@ -102,16 +102,16 @@ pub fn search(
         }
         lines.join("\n").trim_end().to_string()
     });
-    Ok(0)
+    Ok(exit::OK)
 }
 
-pub fn describe(output: &Output, config_path: &Path, target: &ContextTarget, name: &str) -> Result<u8> {
+pub(crate) fn describe(output: &Output, config_path: &Path, target: &ContextTarget, name: &str) -> Result<u8> {
     let opened = open(config_path, target)?;
     let context = load_context(&opened)?;
     let found = context.find(name)?;
     let doc = serde_json::json!({ "ok": true, "location": context.location, "table": found });
     output.emit(&doc, || render_table(found));
-    Ok(0)
+    Ok(exit::OK)
 }
 
 #[derive(Serialize)]
@@ -123,7 +123,7 @@ struct CheckDocument<'a> {
     review: &'a Review,
 }
 
-pub fn check(output: &Output, config_path: &Path, target: &ContextTarget, file: &str) -> Result<u8> {
+pub(crate) fn check(output: &Output, config_path: &Path, target: &ContextTarget, file: &str) -> Result<u8> {
     let text = if file == "-" {
         let mut text = String::new();
         std::io::stdin().read_to_string(&mut text)?;
@@ -159,7 +159,7 @@ pub fn check(output: &Output, config_path: &Path, target: &ContextTarget, file: 
         review: &review,
     };
     output.emit(&doc, || render_review(&review));
-    Ok(if review.ok { 0 } else { 1 })
+    Ok(exit::status(review.ok))
 }
 
 /// Resolves `ref()` and `source()` the way a model run would.

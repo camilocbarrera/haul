@@ -5,11 +5,11 @@ use std::path::Path;
 
 use haul_core::config::{HaulConfig, ModelsConfig, Rebuild};
 use haul_core::destination::Destination;
-use haul_core::error::{HaulError, Result};
+use haul_core::error::{HaulError, Result, exit};
 use haul_engine::build_destination;
 use haul_engine::models::{self, ModelSet, ModelsReport, Sources};
 
-use crate::output::{table, Output};
+use crate::output::{Output, table};
 
 fn settings(config: &HaulConfig) -> Result<&ModelsConfig> {
     config.models.as_ref().ok_or_else(|| {
@@ -21,7 +21,7 @@ fn settings(config: &HaulConfig) -> Result<&ModelsConfig> {
 /// The models a config declares, for callers that want the set as context
 /// rather than as the thing they run. `None` when the config declares none;
 /// a set that does not load comes back as the error, for the caller to report.
-pub fn set(config: &HaulConfig) -> Option<Result<ModelSet>> {
+pub(crate) fn set(config: &HaulConfig) -> Option<Result<ModelSet>> {
     let settings = config.models.as_ref()?;
     Some(model_set(config, settings))
 }
@@ -44,7 +44,7 @@ fn run_set(set: &ModelSet, destination: &dyn Destination, select: &[String]) -> 
 /// Rebuilds the models a successful sync of `pipeline` made stale. `None` when
 /// models rebuild manually, run elsewhere, or none read this pipeline. Problems
 /// come back inside the report so the sync's own report still prints.
-pub fn after_sync(config: &HaulConfig, destination: &dyn Destination, pipeline: &str) -> Option<ModelsReport> {
+pub(crate) fn after_sync(config: &HaulConfig, destination: &dyn Destination, pipeline: &str) -> Option<ModelsReport> {
     let settings = config.models.as_ref()?;
     let lands_here = config.pipelines.get(pipeline)?.destination == settings.destination;
     if settings.rebuild == Rebuild::Manual || !lands_here {
@@ -63,14 +63,19 @@ pub fn after_sync(config: &HaulConfig, destination: &dyn Destination, pipeline: 
 /// Rebuilds what a batch of successful syncs made stale, in one pass, so a
 /// model fed by two of them is built once. `None` when models rebuild
 /// manually, run in another destination, or none read these pipelines.
-pub fn after_syncs(config: &HaulConfig, pipelines: &[String]) -> Option<ModelsReport> {
+pub(crate) fn after_syncs(config: &HaulConfig, pipelines: &[String]) -> Option<ModelsReport> {
     let settings = config.models.as_ref()?;
     if settings.rebuild == Rebuild::Manual {
         return None;
     }
     let landing: Vec<String> = pipelines
         .iter()
-        .filter(|name| config.pipelines.get(*name).is_some_and(|p| p.destination == settings.destination))
+        .filter(|name| {
+            config
+                .pipelines
+                .get(*name)
+                .is_some_and(|p| p.destination == settings.destination)
+        })
         .cloned()
         .collect();
     if landing.is_empty() {
@@ -87,7 +92,7 @@ pub fn after_syncs(config: &HaulConfig, pipelines: &[String]) -> Option<ModelsRe
     outcome.unwrap_or_else(|e| Some(ModelsReport::failed(&settings.schema, e)))
 }
 
-pub fn list(output: &Output, config_path: &Path) -> Result<u8> {
+pub(crate) fn list(output: &Output, config_path: &Path) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
     let set = model_set(&config, settings(&config)?)?;
     output.emit(&serde_json::json!({ "ok": true, "models": &set }), || {
@@ -127,20 +132,20 @@ pub fn list(output: &Output, config_path: &Path) -> Result<u8> {
         }
         text
     });
-    Ok(0)
+    Ok(exit::OK)
 }
 
-pub fn run(output: &Output, config_path: &Path, select: &[String]) -> Result<u8> {
+pub(crate) fn run(output: &Output, config_path: &Path, select: &[String]) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
     let settings = settings(&config)?;
     let set = model_set(&config, settings)?;
     let destination = build_destination(&config, &settings.destination)?;
     let report = run_set(&set, destination.as_ref(), select)?;
     output.emit(&report, || render(&report));
-    Ok(if report.ok { 0 } else { 1 })
+    Ok(exit::status(report.ok))
 }
 
-pub fn render(report: &ModelsReport) -> String {
+pub(crate) fn render(report: &ModelsReport) -> String {
     let rows: Vec<Vec<String>> = report
         .models
         .iter()

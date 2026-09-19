@@ -1,18 +1,44 @@
 //! `haul`: the command line. Every command has a JSON shape, prints it when
 //! stdout is not a terminal or `--json` is passed, and exits with the code the
-//! error contract defines.
+//! error contract defines (`docs/cli-contract.md`).
 
 mod commands;
 mod output;
+mod signals;
 
+use std::io::IsTerminal;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use haul_core::error::{HaulError, exit};
 use output::Output;
 
+/// What `haul --version` prints: the release, the commit and the target.
+const LONG_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("HAUL_BUILD_COMMIT"),
+    " ",
+    env!("HAUL_BUILD_TARGET"),
+    ")"
+);
+
+const AFTER_HELP: &str = "\
+Output is JSON when stdout is not a terminal, or with --json. Logs go to stderr.
+Exit codes: 0 ok, 1 error, 2 auth or missing secret, 3 validation or usage,
+4 confirmation required, 130 interrupted. See docs/cli-contract.md.";
+
 #[derive(Parser)]
-#[command(name = "haul", version, about = "Fast, agent-operated data movement", long_about = None)]
+#[command(
+    name = "haul",
+    version,
+    long_version = LONG_VERSION,
+    about = "Fast, agent-operated data movement",
+    long_about = None,
+    after_help = AFTER_HELP
+)]
 struct Cli {
     /// Path to the pipeline config.
     #[arg(long, global = true, default_value = "haul.yaml", env = "HAUL_CONFIG")]
@@ -28,6 +54,15 @@ struct Cli {
     #[arg(long, global = true, env = "HAUL_ENV_FILE")]
     env_file: Option<PathBuf>,
 
+    /// More detail on stderr: -v info, -vv debug, -vvv trace. `HAUL_LOG`
+    /// overrides it.
+    #[arg(short, long, global = true, action = ArgAction::Count)]
+    verbose: u8,
+
+    /// Only errors on stderr. `HAUL_LOG` overrides it.
+    #[arg(short, long, global = true, conflicts_with = "verbose")]
+    quiet: bool,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -35,6 +70,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Create haul.yaml and the .haul state directory in the current folder.
+    #[command(
+        after_long_help = "Examples:\n  haul init --connector clerk     # a database, Clerk and a local warehouse\n  cp .env.example .env            # then fill in the credentials\n  haul doctor"
+    )]
     Init {
         /// Also add a connector haul ships, by name. Repeatable.
         #[arg(long = "connector")]
@@ -59,6 +97,9 @@ enum Command {
         pipeline: String,
     },
     /// Move data for a pipeline, a schedule, or everything.
+    #[command(
+        after_long_help = "Examples:\n  haul run app_to_local\n  haul run app_to_local --limit 100 --stream public.requests   # a preview\n  haul run --schedule hourly      # a cadence's pipelines, then their models\n  haul run --all --dry-run"
+    )]
     Run {
         /// Pipeline name from haul.yaml.
         #[arg(required_unless_present_any = ["schedule", "all"])]
@@ -112,24 +153,39 @@ enum Command {
         #[command(flatten)]
         target: ContextTarget,
     },
+    /// Print a shell completion script, for example
+    /// `haul completions zsh > ~/.zfunc/_haul`.
+    Completions {
+        /// The shell to complete for.
+        shell: clap_complete::Shell,
+    },
+    /// Write man pages for haul and every subcommand into a directory.
+    #[command(hide = true)]
+    Man {
+        /// Where `haul.1` and the subcommand pages go.
+        dir: PathBuf,
+    },
 }
 
 /// Which warehouse a context command reads.
 #[derive(Args)]
-pub struct ContextTarget {
+pub(crate) struct ContextTarget {
     /// Destination in haul.yaml to read. Defaults to the one models run in,
     /// or the only one.
     #[arg(long)]
-    pub destination: Option<String>,
+    pub(crate) destination: Option<String>,
     /// Read a warehouse without haul.yaml: `md:<database>`, with the token
     /// from MOTHERDUCK_TOKEN, or a DuckDB file path. Opens read-only.
     #[arg(long, conflicts_with = "destination")]
-    pub warehouse: Option<String>,
+    pub(crate) warehouse: Option<String>,
 }
 
 #[derive(Subcommand)]
 enum ContextCommand {
     /// Find the tables and columns that answer a question, models first.
+    #[command(
+        after_long_help = "Examples:\n  haul context search mcp calls per organization\n  haul context search churn --warehouse md:analytics --limit 3"
+    )]
     Search {
         /// The question or keywords, for example `mcp calls per organization`.
         #[arg(required = true, num_args = 1..)]
@@ -181,7 +237,10 @@ enum ScheduleCommand {
 #[derive(Subcommand)]
 enum StateCommand {
     /// Print the saved state of a pipeline.
-    Get { pipeline: String },
+    Get {
+        /// Pipeline name from haul.yaml.
+        pipeline: String,
+    },
     /// Forget saved cursors so the next run starts over.
     Reset {
         /// Pipeline name from haul.yaml.
@@ -215,7 +274,7 @@ enum ConnectorCommand {
     /// Print the JSON Schema every manifest follows.
     Schema,
     /// Describe a connector's tables and columns from the API's OpenAPI spec,
-    /// into <manifest>.docs.yaml next to the manifest. Hand edits are kept.
+    /// into `<manifest>.docs.yaml` next to the manifest. Hand edits are kept.
     Docs {
         /// Path to the manifest YAML.
         manifest: PathBuf,
@@ -227,50 +286,96 @@ enum ConnectorCommand {
         overwrite: bool,
     },
     /// Run a connector end to end into a scratch DuckDB and report readiness.
+    #[command(
+        after_long_help = "Examples:\n  haul connector test connectors/acme.yaml --http replay        # offline, no secrets\n  haul connector test connectors/acme.yaml --http record --limit 50"
+    )]
     Test(TestArgs),
 }
 
 #[derive(Args)]
-pub struct TestArgs {
+pub(crate) struct TestArgs {
     /// Path to the manifest YAML.
-    pub manifest: PathBuf,
+    pub(crate) manifest: PathBuf,
     /// Where HTTP goes: `live` calls the API, `record` calls it and writes a
     /// cassette, `replay` answers from the cassette without network or secrets.
     #[arg(long, value_enum, default_value_t = HttpModeArg::Live)]
-    pub http: HttpModeArg,
+    pub(crate) http: HttpModeArg,
     /// Cassette path. Defaults to the manifest's `tests.cassette`.
     #[arg(long)]
-    pub cassette: Option<PathBuf>,
+    pub(crate) cassette: Option<PathBuf>,
     /// Rows per stream. Defaults to the manifest's `tests.limit`.
     #[arg(long)]
-    pub limit: Option<usize>,
+    pub(crate) limit: Option<usize>,
     /// Only these streams. Repeatable.
     #[arg(long = "stream")]
-    pub streams: Vec<String>,
+    pub(crate) streams: Vec<String>,
     /// Accept the current table shapes as the new schema snapshot.
     #[arg(long)]
-    pub update_snapshot: bool,
+    pub(crate) update_snapshot: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum HttpModeArg {
+pub(crate) enum HttpModeArg {
     Live,
     Record,
     Replay,
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let cli = Cli::parse();
-    init_tracing();
-    let output = Output::new(cli.json);
+fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => return usage_error(&error),
+    };
+    init_tracing(cli.verbose, cli.quiet);
+    // Writing to the process environment is only sound while no other thread
+    // reads it, so it happens here, before the runtime starts any.
+    haul_dest_duckdb::pin_motherduck_host();
 
+    // `haul mcp` owns stdout for protocol messages; its errors go to stderr.
+    let output = match cli.command {
+        Command::Mcp { .. } => Output::stderr_only(),
+        _ => Output::new(cli.json),
+    };
     if let Err(error) = load_env_file(&cli.config, cli.env_file.as_deref()) {
         output.error(&error);
-        return ExitCode::from(error.exit_code() as u8);
+        return ExitCode::from(error.exit_code());
     }
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            let error = HaulError::internal(format!("cannot start the async runtime: {e}")).with_source(e);
+            output.error(&error);
+            return ExitCode::from(error.exit_code());
+        }
+    };
 
-    let result = match cli.command {
+    // A panic is a bug, but the caller still gets the error contract: one
+    // JSON document and exit 1, not Rust's 101.
+    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        runtime.block_on(async {
+            signals::watch(output);
+            dispatch(cli, output).await
+        })
+    }));
+    let code = match outcome {
+        Ok(Ok(code)) => code,
+        Ok(Err(error)) => {
+            output.error(&error);
+            error.exit_code()
+        }
+        Err(panic) => {
+            let error = HaulError::internal(format!("haul crashed: {}", panic_message(panic.as_ref())))
+                .with_fix("This is a bug in haul. Run the command again with RUST_BACKTRACE=1 and report the output.");
+            output.error(&error);
+            error.exit_code()
+        }
+    };
+    ExitCode::from(code)
+}
+
+/// Runs the command. Every command returns the process exit code.
+async fn dispatch(cli: Cli, output: Output) -> haul_core::Result<u8> {
+    match cli.command {
         Command::Init { connectors, force } => commands::pipeline::init(&output, &cli.config, force, &connectors),
         Command::Doctor => commands::pipeline::doctor(&output, &cli.config).await,
         Command::Discover { source, pattern } => {
@@ -327,15 +432,58 @@ async fn main() -> ExitCode {
             } => commands::connector::docs(&output, &manifest, &openapi, overwrite).await,
             ConnectorCommand::Test(args) => commands::connector::test(&output, &args).await,
         },
-    };
-
-    match result {
-        Ok(code) => ExitCode::from(code),
-        Err(error) => {
-            output.error(&error);
-            ExitCode::from(error.exit_code() as u8)
+        Command::Completions { shell } => {
+            clap_complete::generate(shell, &mut Cli::command(), "haul", &mut std::io::stdout());
+            Ok(exit::OK)
+        }
+        Command::Man { dir } => {
+            std::fs::create_dir_all(&dir)
+                .and_then(|()| clap_mangen::generate_to(Cli::command(), &dir))
+                .map_err(|e| {
+                    HaulError::internal(format!("cannot write man pages into {}: {e}", dir.display())).with_source(e)
+                })?;
+            Ok(exit::OK)
         }
     }
+}
+
+/// A command line clap could not parse. `--help` and `--version` print and
+/// succeed; anything else is a usage error, which the contract files under
+/// validation (exit 3), as JSON when the caller reads JSON.
+fn usage_error(error: &clap::Error) -> ExitCode {
+    use clap::error::ErrorKind;
+
+    if matches!(error.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+        let _ = error.print();
+        return ExitCode::SUCCESS;
+    }
+    let json = std::env::args_os().any(|arg| arg == "--json") || !std::io::stdout().is_terminal();
+    if !json {
+        let _ = error.print();
+        return ExitCode::from(exit::VALIDATION);
+    }
+    let rendered = error.render().to_string();
+    let message = if error.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand {
+        "a command is missing".to_string()
+    } else {
+        let first = rendered.lines().next().unwrap_or_default();
+        first.strip_prefix("error: ").unwrap_or(first).to_string()
+    };
+    let fix = match rendered.lines().find_map(|line| line.trim().strip_prefix("Usage: ")) {
+        Some(usage) => format!("Usage: {usage}. Add --help for every option."),
+        None => "Run `haul --help` for the commands and flags.".to_string(),
+    };
+    Output::new(true).error(&HaulError::validation(message).with_fix(fix));
+    ExitCode::from(exit::VALIDATION)
+}
+
+/// The text a panic carried, when it carried text.
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message")
 }
 
 /// Installs the `.env` file before any command resolves a placeholder. An
@@ -355,12 +503,50 @@ fn load_env_file(config: &Path, explicit: Option<&Path>) -> haul_core::Result<()
     Ok(())
 }
 
-fn init_tracing() {
+/// The crates `-v` makes louder. Everything else stays at `warn`, so
+/// `-vvv` shows haul's own trace without every HTTP frame.
+const HAUL_TARGETS: [&str; 6] = [
+    "haul",
+    "haul_core",
+    "haul_engine",
+    "haul_source_postgres",
+    "haul_source_rest",
+    "haul_dest_duckdb",
+];
+
+/// Logs to stderr. `HAUL_LOG` (an `EnvFilter` directive) wins over the flags.
+/// Colour only on a terminal, and never with `NO_COLOR` set.
+fn init_tracing(verbose: u8, quiet: bool) {
     use tracing_subscriber::EnvFilter;
-    let filter = EnvFilter::try_from_env("HAUL_LOG").unwrap_or_else(|_| EnvFilter::new("warn"));
+
+    let filter = EnvFilter::try_from_env("HAUL_LOG").unwrap_or_else(|_| {
+        let level = match (quiet, verbose) {
+            (true, _) => return EnvFilter::new("error"),
+            (false, 0) => return EnvFilter::new("warn"),
+            (false, 1) => "info",
+            (false, 2) => "debug",
+            (false, _) => "trace",
+        };
+        let haul = HAUL_TARGETS.map(|target| format!("{target}={level}")).join(",");
+        EnvFilter::new(format!("warn,{haul}"))
+    });
+    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
+        .with_ansi(color)
         .with_target(false)
         .init();
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::Cli;
+
+    #[test]
+    fn the_command_line_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
 }

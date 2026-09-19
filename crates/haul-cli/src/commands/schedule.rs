@@ -6,11 +6,11 @@ use std::path::Path;
 
 use chrono::Utc;
 use haul_core::config::{HaulConfig, Schedule};
-use haul_core::error::{HaulError, Result};
+use haul_core::error::{HaulError, Result, exit};
 use haul_engine::models::ModelSet;
 use serde::Serialize;
 
-use crate::output::{table, Output};
+use crate::output::{Output, table};
 
 #[derive(Serialize)]
 struct Entry<'a> {
@@ -22,7 +22,7 @@ struct Entry<'a> {
     models: Vec<String>,
 }
 
-pub fn list(output: &Output, config_path: &Path) -> Result<u8> {
+pub(crate) fn list(output: &Output, config_path: &Path) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
     let schedules = config.schedules()?;
     let now = Utc::now();
@@ -35,7 +35,7 @@ pub fn list(output: &Output, config_path: &Path) -> Result<u8> {
         None => (None, None),
     };
 
-    let entries: Vec<Entry> = schedules
+    let entries: Vec<Entry<'_>> = schedules
         .iter()
         .map(|schedule| Entry {
             models: models
@@ -95,5 +95,5 @@ pub fn list(output: &Output, config_path: &Path) -> Result<u8> {
             text
         },
     );
-    Ok(0)
+    Ok(exit::OK)
 }

@@ -10,11 +10,11 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use haul_core::context::{self, WarehouseContext};
-use haul_core::error::{HaulError, Result};
-use serde_json::{json, Value};
+use haul_core::error::{HaulError, Result, exit};
+use serde_json::{Value, json};
 
-use crate::commands::context::{compile, open, Opened};
 use crate::ContextTarget;
+use crate::commands::context::{Opened, compile, open};
 
 /// Protocol versions this server speaks, newest first.
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -37,7 +37,7 @@ applies the definitions the team agreed on. When no model fits the question, \
 say so. The fix may be a new model in the haul project rather than more SQL here.";
 
 /// Serves MCP on stdin and stdout until the client closes the connection.
-pub fn serve(config_path: &Path, target: &ContextTarget) -> Result<u8> {
+pub(crate) fn serve(config_path: &Path, target: &ContextTarget) -> Result<u8> {
     let mut server = Server::new(open(config_path, target)?);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
@@ -53,21 +53,21 @@ pub fn serve(config_path: &Path, target: &ContextTarget) -> Result<u8> {
         stdout.write_all(b"\n")?;
         stdout.flush()?;
     }
-    Ok(0)
+    Ok(exit::OK)
 }
 
-pub struct Server {
+pub(crate) struct Server {
     opened: Opened,
     catalog: Option<(Instant, WarehouseContext)>,
 }
 
 impl Server {
-    pub fn new(opened: Opened) -> Self {
+    pub(crate) fn new(opened: Opened) -> Self {
         Self { opened, catalog: None }
     }
 
     /// Answers one message. `None` for a notification, which gets no reply.
-    pub fn respond(&mut self, line: &str) -> Option<Value> {
+    pub(crate) fn respond(&mut self, line: &str) -> Option<Value> {
         let message: Value = match serde_json::from_str(line) {
             Ok(message) => message,
             Err(error) => return Some(failure(Value::Null, -32700, &format!("invalid JSON: {error}"))),
@@ -90,7 +90,10 @@ impl Server {
     /// Runs one tool. Failures come back as tool results, not protocol errors,
     /// so the model reads the message and the fix.
     fn call(&mut self, params: Option<&Value>) -> Value {
-        let name = params.and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or_default();
+        let name = params
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let arguments = params.and_then(|p| p.get("arguments"));
         let argument = |key: &str| arguments.and_then(|a| a.get(key)).and_then(Value::as_str);
         let result = match name {
@@ -193,7 +196,7 @@ fn tools() -> Value {
             "name": "search_tables",
             "title": "Search the warehouse",
             "description": "Find which tables and models answer a question, ranked, with the columns that matched. \
-Models rank above the synced tables they are built from. Start here before writing SQL.",
+    Models rank above the synced tables they are built from. Start here before writing SQL.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -211,8 +214,8 @@ Models rank above the synced tables they are built from. Start here before writi
             "name": "describe_table",
             "title": "Describe a table",
             "description": "Everything haul knows about one table or model: what it is, what every column means \
-and whether it holds personal data, which source and pipeline it comes from, when it last synced, what it reads \
-and what reads it.",
+    and whether it holds personal data, which source and pipeline it comes from, when it last synced, what it reads \
+    and what reads it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -229,15 +232,15 @@ and what reads it.",
             "name": "check_sql",
             "title": "Check a query",
             "description": "Review one SELECT before it ships: whether the warehouse can plan it, whether it reads \
-a raw table a model is already built from, whether it leaves in rows deleted at the source, and whether it touches \
-personal data. Nothing runs, and nothing is written.",
+    a raw table a model is already built from, whether it leaves in rows deleted at the source, and whether it touches \
+    personal data. Nothing runs, and nothing is written.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "sql": {
                         "type": "string",
                         "description": "One SELECT statement. {{ ref() }} and {{ source() }} resolve when the \
-server runs in a haul project.",
+    server runs in a haul project.",
                     },
                 },
                 "required": ["sql"],
@@ -366,10 +369,12 @@ mod tests {
         assert_eq!(response["result"]["protocolVersion"], "2024-11-05");
         assert_eq!(response["result"]["serverInfo"]["name"], "haul");
         assert!(response["result"]["capabilities"]["tools"].is_object());
-        assert!(response["result"]["instructions"]
-            .as_str()
-            .expect("instructions")
-            .contains("search_tables"));
+        assert!(
+            response["result"]["instructions"]
+                .as_str()
+                .expect("instructions")
+                .contains("search_tables")
+        );
     }
 
     #[test]
@@ -382,9 +387,11 @@ mod tests {
 
     #[test]
     fn a_notification_is_answered_with_silence() {
-        assert!(server()
-            .respond(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
-            .is_none());
+        assert!(
+            server()
+                .respond(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+                .is_none()
+        );
     }
 
     #[test]
@@ -470,8 +477,6 @@ mod tests {
         let mut server = server();
         let response = server.respond("{not json").expect("an answer");
         assert_eq!(response["error"]["code"], -32700);
-        assert!(server
-            .respond(r#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#)
-            .is_some());
+        assert!(server.respond(r#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#).is_some());
     }
 }
