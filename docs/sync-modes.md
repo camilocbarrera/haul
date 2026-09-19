@@ -14,6 +14,9 @@ discovery found.
 | `cdc` | pgoutput logical replication, DBLog snapshot | LSN | logical replication (week 3) |
 | `xmin` | rows with `xmin` newer than the last snapshot | xmin ceiling | later |
 
+`lookback` in `haul.yaml` applies to Postgres cursors. A REST stream takes its
+`lookback` from the manifest instead (`docs/manifest.md`).
+
 ## Write modes
 
 | Mode | Behavior on the destination |
@@ -38,7 +41,8 @@ constraints; merges delete matching keys and insert, so tables stay alterable.
    with `merge`.
 4. No match: `full_refresh` with `replace`.
 
-The plan shows the chosen mode and why.
+In every case, a write mode the source hints (REST manifests can) wins over
+the default above. The plan shows the chosen mode and why.
 
 ## What each run does
 
@@ -46,9 +50,13 @@ A cursor stream decides per run:
 
 | Situation | Reads | Writes |
 |---|---|---|
-| no saved cursor | everything (initial load; Postgres splits it into block ranges) | the resolved write mode |
+| no saved cursor | everything (initial load; Postgres splits it into block ranges) | the resolved write mode, or `replace` when the stream has `full_refresh_every` |
 | `full_refresh_every` elapsed | everything | `replace`, so rows gone at the source are soft-deleted |
 | otherwise | past the saved cursor | the resolved write mode |
+
+An `append` stream stays `append` in every row: a full read adds rows and
+never soft-deletes. `haul plan` makes the same decision, so it shows a due
+refresh as the full read it is.
 
 `full_refresh_every` works for any cursor stream, Postgres or REST, set in
 `haul.yaml` or in a manifest.

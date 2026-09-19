@@ -45,11 +45,11 @@ base_url: https://api.clerk.com/v1
 auth: { type: bearer, token: "${secret:CLERK_SECRET_KEY}" }   # or api_key (header|query), basic
 headers: { Clerk-API-Version: "2026-05-12" }
 
-defaults:                         # every stream inherits these
+defaults:                         # every stream inherits these, and may override all but retry
   method: GET                     # or POST
   records: data                   # path to the record array: $, data, data.items
   paginator: { type: offset, limit_param: limit, offset_param: offset, page_size: 500 }
-  rate_limit: { rps: 50, respect: [x-ratelimit-reset] }   # Retry-After is always honored
+  rate_limit: { rps: 50, respect: [x-ratelimit-reset] }   # Retry-After is always honored; see below
   retry: { max_attempts: 6, on_status: [429, "500-599"], backoff: exponential }
   timestamps: { unit: epoch_ms, fields: ["*_at", expiration] }
   block: [private_metadata]       # removed before data leaves the extractor
@@ -72,13 +72,23 @@ streams:
 |---|---|---|
 | `none` | nothing | after one request |
 | `offset` | `limit_param`, `offset_param`, `page_size` | a page is shorter than `page_size`, or `total_path` is reached |
-| `page` | `page_param`; optional `limit_param`, `page_size`, `start_page` | an empty or short page |
+| `page` | `page_param`; optional `limit_param`, `page_size`, `start_page` | an empty page, a page shorter than `page_size` (when set), or `total_path` is reached |
 | `cursor` | `cursor_param` and `cursor_path` (response) or `cursor_from_last` (last record field) | the cursor is null or empty, `has_more_path` is false, or the cursor repeats |
 | `link_header` | optional `limit_param`, `page_size` | no `rel="next"` link |
 
-`in: body` puts paginator parameters in the JSON body. A stream-level
-`paginator` with only some fields, such as `{ page_size: 100 }`, overrides
-those fields of the default.
+`in: body` puts paginator parameters in the JSON body; `link_header` always
+uses the query string. A stream-level `paginator` with only some fields, such
+as `{ page_size: 100 }`, overrides those fields of the default.
+
+`params` always go in the query string, for `POST` as well as `GET`; a `POST`
+sends its `body` as JSON.
+
+## Rate limits and retries
+
+`rate_limit.rps` in `defaults` is one budget the streams share; a stream with
+its own `rate_limit` gets a separate budget. `rate_limit.respect` (headers
+that say when to try again) and `retry` apply to the whole connector and are
+read from `defaults` only. `Retry-After` is always honored.
 
 ## Incremental
 
@@ -87,8 +97,12 @@ those fields of the default.
   cursor. Writes merge.
 - `filter`: the endpoint filters by `cursor`. Put `"{incremental.start}"` and
   `"{incremental.end}"` in `params` or `body`. Optional `start` (first run),
-  `window` (split long ranges), `lookback`, `format` (`epoch_s`, `epoch_ms`,
-  `epoch_us`, `iso8601`, `date`).
+  `window` (split long ranges; a range that would need more than 10,000
+  windows is read as one), `lookback`, `format` (`epoch_s`, `epoch_ms`,
+  `epoch_us`, `iso8601`, `date`; defaults to the stream's `timestamps.unit`).
+
+`lookback` re-reads a margin behind the saved cursor for timestamp cursors;
+integer and text cursors resume exactly where they stopped.
 
 `write: replace` is rejected on incremental streams, because it would
 soft-delete everything the increment did not read. Use `full_refresh_every`.
@@ -96,7 +110,8 @@ soft-delete everything the increment did not read. Use `full_refresh_every`.
 ## Templates
 
 `{parent.<path>}`, `{incremental.start}`, `{incremental.end}`, `{now}` in
-`path`, `params`, `body` and `headers`. A string that is exactly one template
+`path`, `params`, `body`, and `headers` on `defaults` or a stream. Top-level
+`headers` take only `${secret:NAME}` and `${env:NAME}`. A string that is exactly one template
 keeps the value's JSON type; a template with no value drops its key.
 `${secret:NAME}` and `${env:NAME}` resolve from the environment.
 
@@ -135,6 +150,10 @@ tests:
     users: { min_records: 1, min_pages: 1, cursor_advances: true }
     api_keys: { min_parent_calls: 1 }
 ```
+
+A child stream's requests and pages include the calls spent reading its
+parents, so `min_pages` on a child counts those too. `waited_ms` in the test
+report counts waits before retrying a status, not rate-limit pacing.
 
 Cassettes never store request headers, so credentials never reach them; query
 parameters that carry API keys are replaced with `REDACTED`. Record against a

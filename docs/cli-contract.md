@@ -6,25 +6,47 @@ once a command ships.
 ## Output
 
 - JSON on stdout whenever stdout is not a terminal, or `--json` is passed. Every
-  JSON document has an `ok` boolean at the top.
+  JSON document has an `ok` boolean at the top. Two commands print something
+  other than a haul document, by design: `connector schema` prints the JSON
+  Schema itself, and `completions` prints a shell script.
 - Human output is for terminals only and may change. JSON shapes only gain
-  fields.
-- Logs go to stderr, controlled by `HAUL_LOG` (`warn` by default).
+  fields, and `error.code` only gains values.
+- Logs go to stderr: `warn` by default, `-v` for info, `-vv` debug, `-vvv`
+  trace (haul's own crates), `-q` for errors only. `HAUL_LOG` (a tracing
+  filter such as `haul_engine=debug`) overrides the flags. Colour only on a
+  terminal, never with `NO_COLOR` set.
 
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | ok |
-| 1 | error, or a failed stream or test |
+| 0 | ok, including `--help` and `--version` |
+| 1 | error, or a failed stream or test; also a crash (a bug), reported as `internal` |
 | 2 | authentication failed or a secret is missing |
-| 3 | validation or config error |
+| 3 | validation or config error, including an unknown flag or a missing argument |
 | 4 | confirmation required; the JSON carries `confirm_command` |
+| 130 | interrupted by Ctrl-C (SIGTERM ends the process as 143) |
+
+`haul_core::error::exit` holds these as constants; commands return them rather
+than bare numbers.
+
+An interrupted command prints an `interrupted` error, then ends by the signal
+itself, so a parent process sees a signal exit rather than a normal one. A sync
+commits each stream in its own transaction: streams that finished stay
+committed, and the stream in flight leaves its tables and cursor unchanged. Its
+scratch tables in `haul_stage` are dropped the next time haul opens a local
+DuckDB file; in MotherDuck, where another machine may be mid-merge, they stay
+until dropped by hand.
 
 ## Errors
 
 Every error is `{ "ok": false, "error": { "code", "message", "fix", "next_actions" } }`.
-Manifest problems also carry a JSON `pointer` into the manifest.
+Manifest problems also carry a JSON `pointer` into the manifest. Usage errors
+(an unknown flag, a missing argument) use the same shape with code
+`validation`, and the usage line as the fix.
+
+Messages never carry credentials: URLs in errors lose their query string and
+userinfo, and Postgres connections print as `postgres://user@host:port/db`.
 
 ## Secrets
 
@@ -63,10 +85,13 @@ haul connector validate <manifest>
 haul connector schema
 haul connector docs <manifest> --openapi <file|url> [--overwrite]
 haul connector test <manifest> [--http live|record|replay] [--cassette path] [--limit N] [--stream name ...] [--update-snapshot]
+haul completions <bash|zsh|fish|elvish|powershell>
 ```
 
 Global flags: `--config <path>` (also `HAUL_CONFIG`), `--env-file <path>` (also
-`HAUL_ENV_FILE`), `--json`.
+`HAUL_ENV_FILE`), `--json`, `-v`/`--verbose` (repeatable), `-q`/`--quiet`.
+`haul --version` prints the release, the commit and the target, for example
+`haul 0.0.4 (d0119590fb1d aarch64-apple-darwin)`.
 
 `run --limit N` and `run --dry-run` are previews: cursors are not advanced,
 replace degrades to merge, and the report carries `state_saved: false`.
@@ -91,7 +116,11 @@ read-only token works; `--warehouse` needs no haul.yaml. `context check` exits 1
 when the query has an error finding. See `docs/context.md`.
 
 `mcp` serves those same three answers as MCP tools over stdio, so stdout
-carries protocol messages only. See `docs/mcp.md`.
+carries protocol messages only; an error starting the server goes to stderr.
+See `docs/mcp.md`.
+
+`completions` prints a completion script for the shell named. Releases carry
+them already, with the man pages, under `share/` (see `docs/install.md`).
 
 `connector list` prints the connectors haul ships, which a source uses by name
 (`connector: clerk`) with no file in the project. `connector eject` writes one
@@ -103,4 +132,4 @@ into the project for a change, and the source then points at `manifest:`.
 ## Coming
 
 `auth set`, `connector new --from-openapi`, `connector eval`, `connector
-publish`, `preview`, `jobs`, `mcp`, `skills install`, `api`.
+publish`, `preview`, `jobs`, `skills install`, `api`.

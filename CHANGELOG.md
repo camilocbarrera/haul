@@ -1,0 +1,155 @@
+# Changelog
+
+What changed in each haul release, newest first. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); haul is pre-1.0, so
+any release may change behavior, and `docs/cli-contract.md` says which parts
+never break.
+
+## [Unreleased]
+
+### Added
+
+- Schedules: `schedule:` on a pipeline, `haul schedule list`, and
+  `haul run --schedule <name>` / `--all`, which run a cadence's pipelines and
+  then rebuild the models they made stale, once.
+- `haul completions <shell>` prints completion scripts for bash, zsh, fish,
+  elvish and PowerShell. Releases carry them and a man page per command under
+  `share/`, plus the license and a `SHA256SUMS` for every tarball.
+- `-v`/`-vv`/`-vvv` and `-q` set how much haul logs to stderr.
+- `haul --version` names the commit and target it was built from.
+- Ctrl-C and SIGTERM print an `interrupted` error (JSON when stdout is not a
+  terminal), then end the process by the signal: exit 130 or 143.
+- `--help` on `init`, `run`, `context search` and `connector test` ends with
+  examples.
+- Opening a local DuckDB file drops the staging tables a killed run left in
+  `haul_stage`. MotherDuck keeps them, since another machine may be merging.
+
+### Changed
+
+- Usage errors (an unknown flag, a missing argument) exit 3 with the JSON error
+  shape and the usage line as the fix. They used to exit 2, which the contract
+  reserves for authentication.
+- A crash (a bug) prints an `internal` error document and exits 1, rather than
+  Rust's bare panic and exit 101.
+- Durations longer than 100 years are rejected with a fix instead of
+  overflowing.
+- `haul mcp` reports a failure to start on stderr, keeping stdout for protocol
+  messages only.
+- A file haul cannot read or write is named in the error, which is a `config`
+  error (exit 3) rather than an `internal` one without a path.
+- A variable a Postgres URL or MotherDuck token needs and nobody set is an
+  `auth` error (exit 2), as the contract says for a missing secret and as REST
+  connectors already did. It used to exit 3.
+- `connector validate` warns about `rate_limit.respect` on a stream, which
+  is ignored: those headers apply to the whole connector.
+
+### Fixed
+
+- `haul plan` shows a periodic full refresh that is due as the run will do it:
+  a whole-table read split into partitions, from no cursor. It used to show an
+  incremental read from the saved cursor.
+
+### Documentation
+
+- Every public item in the library crates has a doc comment, and CI keeps it
+  so. Manifest types carry theirs into `haul connector schema`, so the JSON
+  Schema agents write manifests from now states defaults and valid values.
+- `docs/manifest.md`, `docs/sync-modes.md` and
+  `docs/system-columns-and-naming.md` corrected where they disagreed with the
+  code: `params` in POST query strings, where templates work in headers, when
+  paginators stop, which rate-limit and retry settings are connector-wide,
+  `lookback` on non-timestamp cursors, the write mode of a first run with
+  `full_refresh_every`, source-hinted write modes in auto selection, `source`
+  naming keeping case, and `_haul_index` being reserved rather than written.
+
+### Security
+
+- A REST connector that sends its API key as a query parameter no longer
+  leaks it in error messages when a request fails. URLs in messages lose their
+  query string and userinfo.
+- Postgres connections print without their password in every form Postgres
+  accepts, including `?password=` and `key=value` connection strings;
+  `haul doctor` used to print those two in full.
+- The DuckDB library that ships in releases is checked against a pinned
+  sha256 when it is downloaded.
+- `MOTHERDUCK_HOST` is pinned once, before haul starts any thread, instead of
+  being rewritten while other threads could read the environment.
+
+### Internal
+
+- Rust 2024 edition, resolver 3, a pinned toolchain (`rust-toolchain.toml`),
+  and a checked minimum Rust version of 1.88. It was declared as 1.85, which
+  no longer built.
+- A workspace lint policy: no `unsafe` without review, no `unwrap` outside
+  tests, no lossy numeric casts, `#[expect]` with a reason instead of
+  `#[allow]`.
+- CI on every pull request: formatting, clippy, tests on Linux and macOS with
+  the Postgres integration tests against a real database, docs, MSRV,
+  `cargo deny`, typos, and zizmor for the workflows. Actions are pinned to
+  commits, with read-only tokens by default.
+- The CLI contract is tested end to end against the built binary.
+- `haul-source-rest` exposes only what other crates use (`builtin`,
+  `manifest`, `metrics`, `openapi` and the source itself); the HTTP client,
+  paginators, templates and extraction are private to it.
+- `row_hash`, which gives keyless rows their `_haul_id`, has a golden-value
+  test, so a change that would duplicate those rows on the next merge fails.
+- Dependabot for Cargo and Actions; `deny.toml` for licenses, advisories and
+  sources. The crates are marked `publish = false`, and every dependency is
+  declared once in `[workspace.dependencies]`.
+
+## [0.0.4] - 2026-09-17
+
+### Added
+
+- Clerk and Autumn ship inside the binary: `connector: clerk` needs no file,
+  `haul connector list` shows them, `haul init --connector <name>` adds one,
+  and `haul connector eject` writes one out to change it.
+
+### Fixed
+
+- `haul init` writes a starter config whose every reference exists, so
+  `haul doctor` on a clean install fails only on the credentials still to
+  supply.
+
+## [0.0.3] - 2026-09-17
+
+### Fixed
+
+- `haul context` no longer reports haul's own `_haul` tables as unknown.
+
+### Removed
+
+- The Croma models and scheduled runner moved to the Croma repository; haul
+  keeps the engine, the connectors and one example.
+
+## [0.0.2] - 2026-09-17
+
+### Fixed
+
+- A `MOTHERDUCK_HOST` that haul did not ask for is ignored, so an attach no
+  longer spins forever against the Postgres endpoint. `HAUL_MOTHERDUCK_HOST`
+  points haul elsewhere on purpose.
+
+## [0.0.1] - 2026-09-17
+
+### Added
+
+- Postgres source: catalog discovery, parallel initial loads, cursor
+  incremental reads.
+- Declarative REST connectors from YAML manifests, tested offline with
+  record/replay cassettes; descriptions imported from OpenAPI.
+- DuckDB and MotherDuck destinations with schema evolution; merge, replace and
+  append with soft deletes, each stream committed in one transaction with its
+  state.
+- SQL models with `source()` and `ref()`.
+- Metadata from Postgres comments, OpenAPI, haul.yaml and models, as warehouse
+  comments and `_haul` catalog tables.
+- `haul context search`, `describe` and `check`, and the same answers as MCP
+  tools over stdio (`haul mcp`).
+- Release tarballs for macOS arm64 and Linux x64, each with its DuckDB library.
+
+[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.4...HEAD
+[0.0.4]: https://github.com/camilocbarrera/haul/compare/v0.0.3...v0.0.4
+[0.0.3]: https://github.com/camilocbarrera/haul/compare/v0.0.2...v0.0.3
+[0.0.2]: https://github.com/camilocbarrera/haul/compare/v0.0.1...v0.0.2
+[0.0.1]: https://github.com/camilocbarrera/haul/releases/tag/v0.0.1

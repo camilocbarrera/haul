@@ -4,6 +4,20 @@ A release is one tarball per platform holding the `haul` binary and the DuckDB
 library it links against. The binary finds that library through an rpath
 relative to itself, so a release works wherever it is unpacked.
 
+```
+haul-<tag>-<platform>/
+  bin/haul
+  lib/libduckdb.{so,dylib}
+  share/man/man1/haul*.1
+  share/bash-completion/completions/haul
+  share/zsh/site-functions/_haul
+  share/fish/vendor_completions.d/haul.fish
+  LICENSE
+  COMMIT
+```
+
+Each release also carries `SHA256SUMS` for every tarball.
+
 | Platform | Build |
 |---|---|
 | macOS, Apple silicon | `macos-arm64` |
@@ -24,7 +38,19 @@ unpacks it into `~/.haul/versions/<tag>`, points `~/.haul/current` at it and
 links `~/.local/bin/haul`. Installing another version leaves the old one in
 place, so `ln -sfn ~/.haul/versions/v0.0.1 ~/.haul/current` rolls back.
 
-`HAUL_HOME` and `HAUL_BIN_DIR` change where it lands. The repository is
+`HAUL_HOME` and `HAUL_BIN_DIR` change where it lands.
+
+Shell completions come with the release under `~/.haul/current/share/`, or
+from the binary itself:
+
+```sh
+haul completions zsh > ~/.zfunc/_haul          # then: fpath+=~/.zfunc; compinit
+haul completions bash > ~/.local/share/bash-completion/completions/haul
+haul completions fish > ~/.config/fish/completions/haul.fish
+```
+
+`man ~/.haul/current/share/man/man1/haul.1` has the manual, a page per
+command. The repository is
 private, so the script uses the GitHub CLI and whatever account `gh auth
 status` reports.
 
@@ -56,4 +82,8 @@ suite on each, unpacks the tarball and runs `haul --version` from it before
 publishing, so a release that cannot start never ships. To retry a tag that
 already exists, run the workflow by hand with the tag; assets are replaced.
 
-The version in the tag should match `version` in the workspace `Cargo.toml`.
+The tag must match `version` in the workspace `Cargo.toml`; the workflow stops
+before building when it does not. Release builds use the toolchain pinned in
+`rust-toolchain.toml` and no dependency cache, and `scripts/fetch-libduckdb.sh`
+checks the DuckDB library against a pinned sha256 before it goes into a
+tarball.

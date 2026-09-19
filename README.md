@@ -24,8 +24,12 @@ Working name. Private, nothing published.
   what a table means, where it comes from and whether a query reads it well,
   from any repo with a read-only token, as commands or as MCP tools
   (`haul mcp`).
-- **Releases** for macOS and Linux, each carrying its DuckDB library, so a
-  project runs haul from a pinned version (`docs/install.md`).
+- **Releases** for macOS and Linux, each carrying its DuckDB library, man pages
+  and shell completions (`haul completions zsh`), so a project runs haul from a
+  pinned version (`docs/install.md`).
+- **A CLI contract agents can rely on**: JSON whenever stdout is not a
+  terminal, errors that carry a fix, stable exit codes, and credentials that
+  never reach output (`docs/cli-contract.md`).
 - **`_haul_*` system columns**, or the `fivetran` preset for migrations.
 
 ## Install
@@ -64,4 +68,6 @@ cargo build --release
 export PATH="$PWD/target/release:$PATH"
 ```
 
-Docs are in `docs/`. Working on haul: `AGENTS.md`.
+Docs are in `docs/`. Working on haul: `AGENTS.md` and `CONTRIBUTING.md`
+(`scripts/check.sh` runs what CI runs). Changes: `CHANGELOG.md`. Security:
+`SECURITY.md`.

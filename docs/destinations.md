@@ -32,6 +32,12 @@ destinations:
 Tables with no staged rows are skipped, except under `replace`, where an empty
 full read still soft-deletes what the source no longer has.
 
+Staging tables are named for the run and dropped when the stream finishes. A
+run that is killed first leaves them in `haul_stage`: a `duckdb` file drops
+them the next time haul opens it, since no other process can be writing to it.
+A `motherduck` database keeps them, because another machine may be merging
+from its stage at that moment; drop them by hand once no run is active.
+
 ## State
 
 Sync state lives in the warehouse, in `_haul.state`: one row per pipeline and

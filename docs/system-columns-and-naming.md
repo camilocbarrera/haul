@@ -9,7 +9,7 @@ Both are presets applied at plan time. Neither is hardcoded anywhere else.
 | synced | `_haul_synced` | `_fivetran_synced` | timestamp with time zone (UTC) | every row, every write |
 | deleted | `_haul_deleted` | `_fivetran_deleted` | boolean | deletes are captured (CDC, replace mode, id-set compare) |
 | surrogate id | `_haul_id` | `_fivetran_id` | string, SHA-256 of the non-system values | only on tables without a primary key |
-| index | `_haul_index` | `_fivetran_index` | integer | only on tables without a primary key, ordering of updates |
+| index | `_haul_index` | `_fivetran_index` | integer | reserved for ordering updates on tables without a primary key once CDC lands; not written yet |
 
 `Preset::Custom { prefix }` exists for anyone who wants their own. PostHog (`_ph_deleted`, `_ph_cdc_seq`) and Airbyte (`_ab_cdc_deleted_at`, timestamp-typed) use different semantics for the delete marker and are planned as presets once the CDC path lands.
 
@@ -27,4 +27,4 @@ Two styles, chosen per source kind:
 
 Destination schema for a database source is `<connection name>_<source schema>`, so the Croma platform database lands as `platform_public`. For an application source it is the connection name.
 
-`source` naming is also available: names pass through untouched except for lowercasing. It must be chosen before the first sync of a pipeline.
+`source` naming is also available: names pass through exactly as the source spells them, case included. It must be chosen before the first sync of a pipeline.
