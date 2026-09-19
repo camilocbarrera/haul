@@ -1,6 +1,10 @@
-# Publishes a haul release: one tarball per platform, each carrying the binary
-# and the DuckDB library it links against, so installing is unpacking. Tag a
-# commit `v<version>` and push the tag, or run this by hand with the tag.
+# Publishes a haul release: one tarball per platform, each carrying the binary,
+# the DuckDB library it links against, man pages and shell completions, so
+# installing is unpacking. Tag a commit `v<version>` and push the tag, or run
+# this by hand with the tag.
+#
+# Release builds skip the dependency cache on purpose: a shipped binary is
+# built from the tag alone, never from state an earlier run left behind.
 name: release
 
 on:
@@ -13,7 +17,11 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -30,14 +38,25 @@ jobs:
             library: libduckdb.dylib
             rpath: "@loader_path/../lib"
     runs-on: ${{ matrix.os }}
+    env:
+      PLATFORM: ${{ matrix.target }}
+      LIBRARY: ${{ matrix.library }}
+      RPATH: ${{ matrix.rpath }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+          persist-credentials: false
+      - run: rustup toolchain install
       - name: Fetch the prebuilt DuckDB library
         run: scripts/fetch-libduckdb.sh
+      - name: Check the tag matches the workspace version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          if [ "v$version" != "$TAG" ]; then
+            echo "tag $TAG does not match version $version in Cargo.toml" >&2
+            exit 1
+          fi
       - name: Test
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/vendor/libduckdb
@@ -45,27 +64,33 @@ jobs:
         run: cargo test --workspace --locked
       - name: Build
         env:
-          RUSTFLAGS: "-C link-arg=-Wl,-rpath,${{ matrix.rpath }}"
-        run: cargo build --release --locked -p haul-cli
+          HAUL_BUILD_COMMIT: ${{ github.sha }}
+        run: RUSTFLAGS="-C link-arg=-Wl,-rpath,$RPATH" cargo build --release --locked -p haul-cli
       - name: Package
         run: |
           set -euo pipefail
-          tag="${{ inputs.tag || github.ref_name }}"
-          name="haul-$tag-${{ matrix.target }}"
+          name="haul-$TAG-$PLATFORM"
           dir="dist/$name"
-          mkdir -p "$dir/bin" "$dir/lib"
+          mkdir -p "$dir/bin" "$dir/lib" "$dir/share/man/man1" \
+            "$dir/share/bash-completion/completions" "$dir/share/zsh/site-functions" \
+            "$dir/share/fish/vendor_completions.d"
           cp target/release/haul "$dir/bin/"
-          cp "vendor/libduckdb/${{ matrix.library }}" "$dir/lib/"
+          cp "vendor/libduckdb/$LIBRARY" "$dir/lib/"
+          cp LICENSE "$dir/"
           echo "$GITHUB_SHA" > "$dir/COMMIT"
           # Proves the binary finds its library through the rpath, unpacked.
           "$dir/bin/haul" --version
+          "$dir/bin/haul" man "$dir/share/man/man1"
+          "$dir/bin/haul" completions bash > "$dir/share/bash-completion/completions/haul"
+          "$dir/bin/haul" completions zsh > "$dir/share/zsh/site-functions/_haul"
+          "$dir/bin/haul" completions fish > "$dir/share/fish/vendor_completions.d/haul.fish"
           tar -czf "$name.tar.gz" -C dist "$name"
           if command -v sha256sum >/dev/null; then
             sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           else
             shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ matrix.target }}
           path: |
@@ -76,23 +101,24 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: artifacts
           merge-multiple: true
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="${{ inputs.tag || github.ref_name }}"
-          ls -la artifacts
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" artifacts/* --clobber
+          cd artifacts
+          sha256sum ./*.tar.gz > SHA256SUMS
+          ls -la
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ./* --clobber
           else
-            gh release create "$tag" artifacts/* --title "haul $tag" --generate-notes
+            gh release create "$TAG" ./* --title "haul $TAG" --generate-notes --verify-tag
           fi

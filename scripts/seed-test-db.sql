@@ -50,7 +50,10 @@ CREATE TABLE organizations (
 INSERT INTO organizations (clerk_id, name) SELECT 'org_' || g, 'Org ' || g FROM generate_series(0, 20) g;
 ALTER TABLE terms_acceptances
   ADD CONSTRAINT terms_acceptances_organization_fk FOREIGN KEY (organization_clerk_id) REFERENCES organizations (clerk_id);
-COMMENT ON DATABASE haul_test IS 'Fixture database for haul integration tests.';
+-- Whatever the database is called, so CI and throwaway copies seed the same.
+DO $$ BEGIN
+  EXECUTE format('COMMENT ON DATABASE %I IS %L', current_database(), 'Fixture database for haul integration tests.');
+END $$;
 COMMENT ON TABLE requests IS 'One row per API call.';
 COMMENT ON COLUMN requests.duration_ms IS 'Time to answer, in milliseconds.';
 ANALYZE organizations;

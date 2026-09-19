@@ -1,0 +1,11 @@
+# Spell check for code, comments and docs (`typos`, run in CI).
+
+[files]
+extend-exclude = ["connectors/tests/cassettes/*.json", "Cargo.lock", "LICENSE"]
+
+[default.extend-words]
+# Misspelled on purpose: tests that unknown manifest fields are reported.
+sise = "sise"
+feilds = "feilds"
+# Both spellings are in use; the code says unparseable.
+unparseable = "unparseable"
