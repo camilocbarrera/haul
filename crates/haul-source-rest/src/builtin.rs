@@ -5,8 +5,8 @@
 //! A project that needs a change keeps its own copy: `haul connector eject
 //! clerk` writes the manifest out, and `manifest:` points at it from then on.
 
-use crate::manifest::docs::ConnectorDocs;
 use crate::manifest::Manifest;
+use crate::manifest::docs::ConnectorDocs;
 use haul_core::error::{HaulError, Result};
 use haul_core::suggest;
 
@@ -46,7 +46,10 @@ pub fn get(name: &str) -> Result<&'static Builtin> {
         let error = HaulError::config(format!("haul ships no connector named {name}"));
         match suggest::closest(name, names.iter().copied()) {
             Some(near) => error.with_fix(format!("Did you mean {near}? See haul connector list.")),
-            None => error.with_fix(format!("It ships {}. Or point `manifest:` at your own.", names.join(", "))),
+            None => error.with_fix(format!(
+                "It ships {}. Or point `manifest:` at your own.",
+                names.join(", ")
+            )),
         }
     })
 }
@@ -56,7 +59,10 @@ impl Builtin {
     /// and the tests below catch it before a release does.
     pub fn parsed(&self) -> Result<Manifest> {
         Manifest::parse(self.manifest).map_err(|issue| {
-            HaulError::internal(format!("the built-in {} connector does not parse: {}", self.name, issue.message))
+            HaulError::internal(format!(
+                "the built-in {} connector does not parse: {}",
+                self.name, issue.message
+            ))
         })
     }
 
@@ -79,10 +85,11 @@ impl Builtin {
             let Some(end) = rest.find('}') else { break };
             let inside = &rest[..end];
             rest = &rest[end + 1..];
-            if let Some((kind, name)) = inside.split_once(':') {
-                if (kind == "env" || kind == "secret") && !names.contains(&name.to_string()) {
-                    names.push(name.to_string());
-                }
+            if let Some((kind, name)) = inside.split_once(':')
+                && (kind == "env" || kind == "secret")
+                && !names.contains(&name.to_string())
+            {
+                names.push(name.to_string());
             }
         }
         names
@@ -106,7 +113,12 @@ mod tests {
                 builtin.name,
                 validation.errors
             );
-            assert!(validation.errors.is_empty(), "{}: {:?}", builtin.name, validation.errors);
+            assert!(
+                validation.errors.is_empty(),
+                "{}: {:?}",
+                builtin.name,
+                validation.errors
+            );
             builtin.parsed_docs().expect("docs");
             assert!(!builtin.secrets().is_empty(), "{} reads no secret", builtin.name);
         }

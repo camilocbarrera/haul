@@ -16,7 +16,7 @@ use crate::path;
 
 /// Values available to templates for one request.
 #[derive(Debug, Clone, Default)]
-pub struct Vars<'a> {
+pub(crate) struct Vars<'a> {
     pub parent: Option<&'a Value>,
     pub incremental_start: Option<Value>,
     pub incremental_end: Option<Value>,
@@ -49,7 +49,7 @@ fn unknown(name: &str) -> HaulError {
 }
 
 /// Every `{variable}` name in a string, skipping `${...}` secrets.
-pub fn variables(text: &str) -> Vec<String> {
+pub(crate) fn variables(text: &str) -> Vec<String> {
     let mut names = Vec::new();
     scan(text, |part| {
         if let Part::Variable(name) = part {
@@ -60,7 +60,7 @@ pub fn variables(text: &str) -> Vec<String> {
 }
 
 /// Every `{variable}` name anywhere inside a JSON value.
-pub fn variables_in_value(value: &Value) -> Vec<String> {
+pub(crate) fn variables_in_value(value: &Value) -> Vec<String> {
     match value {
         Value::String(s) => variables(s),
         Value::Array(items) => items.iter().flat_map(variables_in_value).collect(),
@@ -70,7 +70,7 @@ pub fn variables_in_value(value: &Value) -> Vec<String> {
 }
 
 /// Whether a variable name is one templates understand.
-pub fn is_known_variable(name: &str) -> bool {
+pub(crate) fn is_known_variable(name: &str) -> bool {
     matches!(name, "incremental.start" | "incremental.end" | "now")
         || name.strip_prefix("parent.").is_some_and(path::is_valid)
 }
@@ -105,7 +105,7 @@ fn whole_variable(text: &str) -> Option<&str> {
 }
 
 /// Renders a string. Missing values render as empty text.
-pub fn render_str(text: &str, vars: &Vars<'_>) -> Result<String> {
+pub(crate) fn render_str(text: &str, vars: &Vars<'_>) -> Result<String> {
     let mut out = String::with_capacity(text.len());
     let mut error = None;
     scan(text, |part| match part {
@@ -124,7 +124,7 @@ pub fn render_str(text: &str, vars: &Vars<'_>) -> Result<String> {
 }
 
 /// Renders a JSON value. `Ok(None)` means "leave this key out".
-pub fn render_value(value: &Value, vars: &Vars<'_>) -> Result<Option<Value>> {
+pub(crate) fn render_value(value: &Value, vars: &Vars<'_>) -> Result<Option<Value>> {
     match value {
         Value::String(s) => match whole_variable(s) {
             Some(name) => vars.lookup(name),

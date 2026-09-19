@@ -20,13 +20,13 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::http::client::{Call, Client, RateLimiter, Reply};
 use crate::manifest::{CompiledStream, Connector, HttpMethod, Incremental};
 use crate::metrics::Metrics;
-use crate::paginate::{query_text, PageState};
+use crate::paginate::{PageState, query_text};
 use crate::path;
 use crate::records::{self, cursor_of, render_cursor};
 use crate::template::{self, Vars};
 
 /// Everything shared by the reads of one source.
-pub struct Runtime {
+pub(crate) struct Runtime {
     pub connector: Connector,
     pub client: Client,
     pub metrics: Arc<Metrics>,
@@ -36,7 +36,7 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub fn stream(&self, name: &str) -> Result<&CompiledStream> {
+    pub(crate) fn stream(&self, name: &str) -> Result<&CompiledStream> {
         self.connector.stream(name).ok_or_else(|| {
             let known: Vec<&str> = self.connector.streams.keys().map(String::as_str).collect();
             HaulError::validation(format!("connector {} has no stream {name:?}", self.connector.name))
@@ -54,7 +54,7 @@ impl Runtime {
 
 /// One read of one stream.
 #[derive(Debug, Clone)]
-pub struct ExtractPlan {
+pub(crate) struct ExtractPlan {
     pub stream: String,
     /// Child tables to emit; others are dropped.
     pub children: Vec<String>,
@@ -71,13 +71,13 @@ pub struct ExtractPlan {
     pub seeds: HashMap<String, Vec<Column>>,
 }
 
-pub fn spawn(runtime: Arc<Runtime>, plan: ExtractPlan) -> BatchStream {
+pub(crate) fn spawn(runtime: Arc<Runtime>, plan: ExtractPlan) -> BatchStream {
     let (tx, rx) = mpsc::channel::<Result<SourceBatch>>(4);
     tokio::spawn(async move {
-        if let Err(e) = run(&runtime, &plan, &tx).await {
-            if !is_closed(&e) {
-                let _ = tx.send(Err(e)).await;
-            }
+        if let Err(e) = run(&runtime, &plan, &tx).await
+            && !is_closed(&e)
+        {
+            let _ = tx.send(Err(e)).await;
         }
     });
     Box::pin(ReceiverStream::new(rx))
@@ -217,7 +217,7 @@ fn subtract(value: &CursorValue, by: std::time::Duration) -> CursorValue {
 
 /// A range of the filter cursor for one pass over the pages.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Window {
+pub(crate) struct Window {
     pub start: Option<Value>,
     pub end: Option<Value>,
 }
@@ -226,7 +226,7 @@ pub struct Window {
 /// history cannot turn into millions of requests.
 const MAX_WINDOWS: usize = 10_000;
 
-pub fn windows(stream: &CompiledStream, cursor: Option<&CursorValue>, now: DateTime<Utc>) -> Vec<Window> {
+pub(crate) fn windows(stream: &CompiledStream, cursor: Option<&CursorValue>, now: DateTime<Utc>) -> Vec<Window> {
     let Some(Incremental::Filter {
         format,
         start,
@@ -245,7 +245,8 @@ pub fn windows(stream: &CompiledStream, cursor: Option<&CursorValue>, now: DateT
     if let (Some(CursorValue::Instant(from_t)), Some(size)) = (&from, window) {
         let step = chrono::Duration::from_std(*size).unwrap_or_default();
         if step > chrono::Duration::zero() {
-            let count = ((now - *from_t).num_milliseconds().max(0) / step.num_milliseconds().max(1)) as usize + 1;
+            let spans = (now - *from_t).num_milliseconds().max(0) / step.num_milliseconds().max(1);
+            let count = usize::try_from(spans).unwrap_or(usize::MAX).saturating_add(1);
             if count <= MAX_WINDOWS {
                 let mut out = Vec::with_capacity(count);
                 let mut lo = *from_t;
@@ -395,7 +396,7 @@ impl<'a> PageWalker<'a> {
                         return Err(
                             HaulError::validation(format!("stream {} body must be an object", stream.name))
                                 .with_fix("Write `body` as a YAML mapping."),
-                        )
+                        );
                     }
                     None => Map::new(),
                 },
@@ -436,7 +437,7 @@ impl<'a> PageWalker<'a> {
             .await?;
 
         let (value, response_headers) = match reply {
-            Reply::Skipped { .. } => return Ok(Some(Vec::new())),
+            Reply::Skipped => return Ok(Some(Vec::new())),
             Reply::Json { value, headers } => (value, headers),
         };
         let records: Vec<Value> = match path::select(&value, &stream.records) {
@@ -543,7 +544,7 @@ async fn send(tx: &mpsc::Sender<Result<SourceBatch>>, table: &str, builder: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{compile, Manifest};
+    use crate::manifest::{Manifest, compile};
 
     fn stream(incremental: &str) -> CompiledStream {
         let yaml = format!(

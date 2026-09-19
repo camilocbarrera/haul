@@ -13,7 +13,7 @@ pub fn duckdb_type(canonical: &CanonicalType, json_supported: bool) -> String {
         CanonicalType::BigDecimal {
             precision: Some(p),
             scale: Some(s),
-        } if *p <= 38 && *s >= 0 && (*s as u8) <= *p => format!("DECIMAL({p},{s})"),
+        } if *p <= 38 && u8::try_from(*s).is_ok_and(|s| s <= *p) => format!("DECIMAL({p},{s})"),
         CanonicalType::BigDecimal { .. } => "VARCHAR".into(),
         CanonicalType::Float => "FLOAT".into(),
         CanonicalType::Double => "DOUBLE".into(),
@@ -31,7 +31,7 @@ pub fn duckdb_type(canonical: &CanonicalType, json_supported: bool) -> String {
 /// Canonical type of an existing DuckDB column, as `information_schema`
 /// reports it. Types haul never creates map to String, which every DuckDB
 /// type can be cast to.
-pub fn canonical_from_duckdb(data_type: &str) -> CanonicalType {
+pub(crate) fn canonical_from_duckdb(data_type: &str) -> CanonicalType {
     let upper = data_type.trim().to_ascii_uppercase();
     if let Some(inner) = upper.strip_prefix("DECIMAL(").and_then(|r| r.strip_suffix(')')) {
         let mut parts = inner.split(',').map(str::trim);
@@ -76,7 +76,7 @@ pub fn staging_type(data_type: &DataType) -> String {
 }
 
 /// Expression that casts a staged column into the target column type.
-pub fn cast_expression(quoted_column: &str, canonical: &CanonicalType, json_supported: bool) -> String {
+pub(crate) fn cast_expression(quoted_column: &str, canonical: &CanonicalType, json_supported: bool) -> String {
     match canonical {
         CanonicalType::Json if json_supported => format!("{quoted_column}::JSON"),
         CanonicalType::BigDecimal { .. } => {

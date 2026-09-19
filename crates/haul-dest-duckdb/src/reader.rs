@@ -15,7 +15,7 @@ use haul_core::destination::ContextSource;
 use haul_core::error::{HaulError, Result};
 use serde_json::Value;
 
-use crate::{motherduck_connection, quote, STAGING_SCHEMA, STATE_SCHEMA};
+use crate::{STAGING_SCHEMA, STATE_SCHEMA, motherduck_connection, quote};
 
 /// A read-only view of one warehouse's tables and haul's catalog.
 pub struct WarehouseReader {
@@ -361,15 +361,15 @@ fn walk(node: &Value, shape: &mut SqlShape) {
                     .filter(|s| !s.is_empty())
                     .map(str::to_lowercase)
             };
-            if map.get("type").and_then(Value::as_str) == Some("BASE_TABLE") {
-                if let Some(name) = text("table_name") {
-                    shape.tables.push(TableRef {
-                        catalog: text("catalog_name"),
-                        schema: text("schema_name"),
-                        name,
-                        alias: text("alias"),
-                    });
-                }
+            if map.get("type").and_then(Value::as_str) == Some("BASE_TABLE")
+                && let Some(name) = text("table_name")
+            {
+                shape.tables.push(TableRef {
+                    catalog: text("catalog_name"),
+                    schema: text("schema_name"),
+                    name,
+                    alias: text("alias"),
+                });
             }
             match map.get("class").and_then(Value::as_str) {
                 Some("COLUMN_REF") => {

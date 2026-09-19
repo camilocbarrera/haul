@@ -159,7 +159,7 @@ impl<'a> Sources<'a> {
                 .with_fix(format!(
                     "Add a pipeline with `source: {}` and `destination: {}`.",
                     reference.source, self.destination
-                )))
+                )));
             }
             many => {
                 let names: Vec<&str> = many.iter().map(|(n, _)| n.as_str()).collect();
@@ -184,14 +184,16 @@ impl<'a> Sources<'a> {
                 .with_fix(format!(
                     "For example source('{}', 'public.{}').",
                     reference.source, reference.table
-                )))
+                )));
             }
             (false, Some(_)) => {
                 return Err(HaulError::validation(format!(
                     "{reference}: {} has no schemas, so its tables are named by stream",
                     reference.source
                 ))
-                .with_fix("Use the table name as `haul plan` lists it, for example source('clerk', 'organizations')."))
+                .with_fix(
+                    "Use the table name as `haul plan` lists it, for example source('clerk', 'organizations').",
+                ));
             }
         };
         let naming = pipeline.naming.unwrap_or(source.default_naming());
@@ -399,7 +401,7 @@ pub fn parse(name: &str, path: &Path, text: &str) -> Result<Model> {
                     "view" => Materialization::View,
                     other => {
                         return Err(at(format!("unknown materialization {other:?}"))
-                            .with_fix("Use `-- materialized: table` or `-- materialized: view`."))
+                            .with_fix("Use `-- materialized: table` or `-- materialized: view`."));
                     }
                 }
             }
@@ -831,15 +833,18 @@ pipelines:
         );
 
         let typo = resolve("clerck", "organizations").unwrap_err();
-        assert!(typo
-            .fix
-            .unwrap()
-            .contains("Did you mean source('clerk', 'organizations')"));
-        assert!(resolve("platform", "requests")
-            .unwrap_err()
-            .fix
-            .unwrap()
-            .contains("public.requests"));
+        assert!(
+            typo.fix
+                .unwrap()
+                .contains("Did you mean source('clerk', 'organizations')")
+        );
+        assert!(
+            resolve("platform", "requests")
+                .unwrap_err()
+                .fix
+                .unwrap()
+                .contains("public.requests")
+        );
         assert!(resolve("clerk", "public.users").is_err());
         let elsewhere = resolve("autumn", "customers").unwrap_err();
         assert!(elsewhere.message.contains("no pipeline syncs autumn into local"));
@@ -895,11 +900,13 @@ pipelines:
             model("overview", "select * from {{ ref('usage_daly') }}"),
             model("usage_daily", "select 1"),
         ]);
-        assert!(unknown
-            .unwrap_err()
-            .fix
-            .unwrap()
-            .contains("Did you mean ref('usage_daily')"));
+        assert!(
+            unknown
+                .unwrap_err()
+                .fix
+                .unwrap()
+                .contains("Did you mean ref('usage_daily')")
+        );
     }
 
     #[test]

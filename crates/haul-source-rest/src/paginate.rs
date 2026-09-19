@@ -8,7 +8,7 @@ use crate::manifest::{PaginatorField, PaginatorKeyword, PaginatorKind, Paginator
 use crate::path;
 
 /// Hard stop for endpoints that never say they are done.
-pub const MAX_PAGES_SAFETY: u64 = 1_000_000;
+pub(crate) const MAX_PAGES_SAFETY: u64 = 1_000_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -54,7 +54,7 @@ pub enum CursorSource {
 
 /// A resolution problem: the paginator field at fault, and what to do.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PaginatorProblem {
+pub(crate) struct PaginatorProblem {
     pub field: &'static str,
     pub message: String,
     pub fix: String,
@@ -63,7 +63,7 @@ pub struct PaginatorProblem {
 /// Stream paginator over the default one. A stream `none` wins outright; a
 /// stream spec with a different `type` replaces the default; otherwise fields
 /// merge one by one.
-pub fn merge(default: Option<&PaginatorField>, stream: Option<&PaginatorField>) -> Option<PaginatorField> {
+pub(crate) fn merge(default: Option<&PaginatorField>, stream: Option<&PaginatorField>) -> Option<PaginatorField> {
     match (default, stream) {
         (_, Some(PaginatorField::Keyword(k))) => Some(PaginatorField::Keyword(*k)),
         (Some(PaginatorField::Spec(base)), Some(PaginatorField::Spec(over))) => {
@@ -90,7 +90,7 @@ pub fn merge(default: Option<&PaginatorField>, stream: Option<&PaginatorField>) 
     }
 }
 
-pub fn resolve(field: Option<&PaginatorField>) -> Result<Paginator, PaginatorProblem> {
+pub(crate) fn resolve(field: Option<&PaginatorField>) -> Result<Paginator, PaginatorProblem> {
     let spec = match field {
         None | Some(PaginatorField::Keyword(PaginatorKeyword::None)) => return Ok(Paginator::None),
         Some(PaginatorField::Spec(spec)) => spec,
@@ -120,14 +120,14 @@ pub fn resolve(field: Option<&PaginatorField>) -> Result<Paginator, PaginatorPro
         (&spec.has_more_path, "has_more_path"),
         (&spec.total_path, "total_path"),
     ] {
-        if let Some(p) = value {
-            if !path::is_valid(p) {
-                return Err(PaginatorProblem {
-                    field,
-                    message: format!("invalid path {p:?}"),
-                    fix: "Use a dotted path such as `meta.next_cursor`, or `$` for the whole body.".into(),
-                });
-            }
+        if let Some(p) = value
+            && !path::is_valid(p)
+        {
+            return Err(PaginatorProblem {
+                field,
+                message: format!("invalid path {p:?}"),
+                fix: "Use a dotted path such as `meta.next_cursor`, or `$` for the whole body.".into(),
+            });
         }
     }
 
@@ -215,7 +215,7 @@ impl PageParams {
     }
 }
 
-pub fn query_text(value: &Value) -> String {
+pub(crate) fn query_text(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         other => other.to_string(),
@@ -329,10 +329,9 @@ impl Paginator {
                     .as_deref()
                     .and_then(|p| path::select(response, p))
                     .and_then(Value::as_u64)
+                    && next.offset >= total
                 {
-                    if next.offset >= total {
-                        return None;
-                    }
+                    return None;
                 }
                 Some(next)
             }
@@ -359,10 +358,10 @@ impl Paginator {
             Paginator::Cursor {
                 source, has_more_path, ..
             } => {
-                if let Some(more) = has_more_path.as_deref().and_then(|p| path::select(response, p)) {
-                    if more == &Value::Bool(false) {
-                        return None;
-                    }
+                if let Some(more) = has_more_path.as_deref().and_then(|p| path::select(response, p))
+                    && more == &Value::Bool(false)
+                {
+                    return None;
                 }
                 let cursor = match source {
                     CursorSource::Path(p) => path::select(response, p).cloned(),
@@ -463,9 +462,10 @@ mod tests {
             .next(&first, &json!({"next_cursor": "abc"}), &[], &records, Some(5000))
             .unwrap();
         assert_eq!(p.params(&second, None).body[0], ("start_cursor".into(), json!("abc")));
-        assert!(p
-            .next(&second, &json!({"next_cursor": null}), &[], &records, Some(5000))
-            .is_none());
+        assert!(
+            p.next(&second, &json!({"next_cursor": null}), &[], &records, Some(5000))
+                .is_none()
+        );
     }
 
     #[test]
@@ -479,9 +479,10 @@ mod tests {
             .next(&PageState::default(), &json!({"has_more": true}), &[], &records, None)
             .unwrap();
         assert_eq!(next.cursor, Some(json!("b")));
-        assert!(p
-            .next(&next, &json!({"has_more": false}), &[], &records, None)
-            .is_none());
+        assert!(
+            p.next(&next, &json!({"has_more": false}), &[], &records, None)
+                .is_none()
+        );
     }
 
     #[test]

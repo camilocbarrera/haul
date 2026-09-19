@@ -6,12 +6,12 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use duckdb::{params, Connection};
+use duckdb::{Connection, params};
 use haul_core::destination::StateUpdate;
 use haul_core::error::{HaulError, Result};
 use haul_core::state::{PipelineState, StateBackend, StreamState};
 
-use crate::{quote, Layout};
+use crate::{Layout, quote};
 
 /// Schema that holds haul's own tables in the warehouse.
 pub const STATE_SCHEMA: &str = "_haul";

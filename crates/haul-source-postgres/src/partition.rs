@@ -31,12 +31,13 @@ impl CtidRange {
 /// Splits `blocks` into at most `partitions` ranges. Returns a single unbounded
 /// range when the table is too small to be worth splitting.
 pub fn ranges(blocks: u64, partitions: usize) -> Vec<CtidRange> {
-    let partitions = partitions.max(1) as u64;
+    let count = partitions.max(1);
+    let partitions = count as u64;
     if partitions == 1 || blocks < partitions * MIN_BLOCKS_PER_PARTITION {
         return vec![CtidRange { start: 0, end: None }];
     }
     let size = blocks.div_ceil(partitions);
-    let mut out = Vec::with_capacity(partitions as usize);
+    let mut out = Vec::with_capacity(count);
     let mut start = 0;
     for i in 0..partitions {
         let last = i == partitions - 1;
@@ -49,7 +50,7 @@ pub fn ranges(blocks: u64, partitions: usize) -> Vec<CtidRange> {
 
 /// Blocks in a table given its main-fork size in bytes.
 pub fn blocks_for_bytes(bytes: i64) -> u64 {
-    (bytes.max(0) as u64).div_ceil(BLOCK_SIZE)
+    u64::try_from(bytes).unwrap_or(0).div_ceil(BLOCK_SIZE)
 }
 
 #[cfg(test)]

@@ -131,10 +131,10 @@ impl<'a> Spec<'a> {
         for prefix in self.server_prefixes() {
             for (path, item) in paths {
                 let candidate = format!("{prefix}{path}");
-                if same_route(&segments(&candidate), &wanted) {
-                    if let Some(operation) = self.resolve(item).get(&method) {
-                        return Ok(operation);
-                    }
+                if same_route(&segments(&candidate), &wanted)
+                    && let Some(operation) = self.resolve(item).get(&method)
+                {
+                    return Ok(operation);
                 }
             }
         }
@@ -374,7 +374,7 @@ fn same_route(spec: &[&str], manifest: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{compile, Manifest};
+    use crate::manifest::{Manifest, compile};
 
     const MANIFEST: &str = r#"
 version: 1

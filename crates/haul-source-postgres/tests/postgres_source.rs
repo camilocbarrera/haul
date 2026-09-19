@@ -2,6 +2,8 @@
 //! and skip when it is unset. The `haul_test` database is expected to hold the
 //! tables created by `scripts/seed-test-db.sql`.
 
+#![expect(clippy::unwrap_used, reason = "a failed setup step should fail the test loudly")]
+
 use futures::StreamExt;
 use haul_core::config::ReadOptions;
 use haul_core::schema::TableKind;
@@ -104,18 +106,18 @@ async fn full_refresh_reads_every_row_across_partitions() {
         .await
         .unwrap();
 
-    let mut rows = 0i64;
+    let mut rows = 0usize;
     let mut batches = 0usize;
     while let Some(batch) = stream.next().await {
         let batch = batch.unwrap();
         assert_eq!(batch.batch.num_columns(), table.columns.len());
         assert_eq!(batch.table, "public.requests");
-        rows += batch.batch.num_rows() as i64;
+        rows += batch.batch.num_rows();
         batches += 1;
     }
-    assert_eq!(rows, expected);
+    assert_eq!(i64::try_from(rows), Ok(expected));
     assert!(
-        batches >= (expected / 20_000) as usize,
+        batches >= rows / 20_000,
         "expected batches of at most 20k rows, got {batches}"
     );
 }
@@ -154,11 +156,11 @@ async fn cursor_read_returns_only_newer_rows() {
         .await
         .unwrap();
 
-    let mut rows = 0i64;
+    let mut rows = 0usize;
     while let Some(batch) = stream.next().await {
-        rows += batch.unwrap().batch.num_rows() as i64;
+        rows += batch.unwrap().batch.num_rows();
     }
-    assert_eq!(rows, expected);
+    assert_eq!(i64::try_from(rows), Ok(expected));
 }
 
 #[tokio::test(flavor = "multi_thread")]

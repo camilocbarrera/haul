@@ -2,6 +2,8 @@
 //! file: the cursor lives in the warehouse, advances only with committed data,
 //! and previews leave it alone.
 
+#![expect(clippy::unwrap_used, reason = "a failed setup step should fail the test loudly")]
+
 use std::sync::{Arc, Mutex};
 
 use arrow::array::Int64Array;
@@ -20,7 +22,7 @@ use haul_core::sync::SyncMode;
 use haul_core::system_columns::Preset;
 use haul_core::types::{self, CanonicalType, CursorKind};
 use haul_dest_duckdb::DuckDbDestination;
-use haul_engine::{plan, run, state_backend, RunOptions};
+use haul_engine::{RunOptions, plan, run, state_backend};
 
 /// A table of `(id, version)` rows that reads everything newer than the cursor.
 struct Items {

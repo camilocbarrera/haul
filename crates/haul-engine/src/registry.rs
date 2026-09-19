@@ -2,7 +2,7 @@
 //! connector means adding one arm here and one crate. Secrets are resolved
 //! here, at build time, and only for what is built.
 
-use haul_core::config::{resolve_placeholders, DestinationConfig, HaulConfig, RestManifest, SourceConfig};
+use haul_core::config::{DestinationConfig, HaulConfig, RestManifest, SourceConfig, resolve_placeholders};
 use haul_core::destination::{ContextSource, Destination};
 use haul_core::error::{HaulError, Result};
 use haul_core::source::Source;

@@ -16,9 +16,9 @@ use crate::extract::{self, ExtractPlan, Runtime};
 use crate::manifest::{CompiledStream, FlattenKind};
 
 /// Records sampled per stream.
-pub const SAMPLE_ROWS: usize = 200;
+pub(crate) const SAMPLE_ROWS: usize = 200;
 
-pub async fn discover(rt: Arc<Runtime>, now: DateTime<Utc>) -> Result<Catalog> {
+pub(crate) async fn discover(rt: Arc<Runtime>, now: DateTime<Utc>) -> Result<Catalog> {
     let mut catalog = Catalog::default();
     let streams: Vec<CompiledStream> = rt.connector.enabled_streams().cloned().collect();
     for stream in &streams {
@@ -44,7 +44,13 @@ pub async fn discover(rt: Arc<Runtime>, now: DateTime<Utc>) -> Result<Catalog> {
                         .fields()
                         .iter()
                         .enumerate()
-                        .map(|(i, f)| Column::inferred(f.name(), types::canonical_of(f), i as i32 + 1))
+                        .map(|(i, f)| {
+                            Column::inferred(
+                                f.name(),
+                                types::canonical_of(f),
+                                i32::try_from(i + 1).unwrap_or(i32::MAX),
+                            )
+                        })
                         .collect();
                     sampled.insert(item.table, columns);
                 }
@@ -71,7 +77,7 @@ pub async fn discover(rt: Arc<Runtime>, now: DateTime<Utc>) -> Result<Catalog> {
 
 /// Root and child tables of a stream, from sampled columns plus every column
 /// the manifest guarantees: keys, derived columns, the cursor.
-pub fn tables_for(stream: &CompiledStream, sampled: &mut HashMap<String, Vec<Column>>) -> Vec<TableSchema> {
+pub(crate) fn tables_for(stream: &CompiledStream, sampled: &mut HashMap<String, Vec<Column>>) -> Vec<TableSchema> {
     let mut root = TableSchema::new("", &stream.name);
     root.description = stream.description.clone();
     root.columns = sampled.remove(&stream.name).unwrap_or_default();
@@ -153,7 +159,7 @@ pub fn tables_for(stream: &CompiledStream, sampled: &mut HashMap<String, Vec<Col
 
 fn ensure(table: &mut TableSchema, name: &str, canonical: CanonicalType) {
     if table.column(name).is_none() {
-        let position = table.columns.len() as i32 + 1;
+        let position = i32::try_from(table.columns.len() + 1).unwrap_or(i32::MAX);
         table.columns.push(Column::inferred(name, canonical, position));
     }
 }

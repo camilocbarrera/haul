@@ -22,7 +22,7 @@ use indexmap::IndexMap;
 
 use crate::catalog::{ColumnEntry, TableEntry, WarehouseCatalog};
 use crate::types::{cast_expression, duckdb_type, staging_type};
-use crate::{literal, quote, state, Layout, STAGING_SCHEMA};
+use crate::{Layout, STAGING_SCHEMA, literal, quote, state};
 
 /// Column added to uploaded stages so "newest staged row" survives the copy.
 const STAGE_ORDER: &str = "__haul_stage_row";

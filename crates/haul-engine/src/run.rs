@@ -15,10 +15,10 @@ use haul_core::error::{HaulError, Result};
 use haul_core::mapping::ColumnMapper;
 use haul_core::source::{ReadRequest, Source};
 use haul_core::state::{CursorValue, StateBackend, StateStore, StreamState};
-use haul_core::sync::{decide_run, RunDecision, WriteMode};
+use haul_core::sync::{RunDecision, WriteMode, decide_run};
 use serde::Serialize;
 
-use crate::plan::{mapper_for, Plan, StreamPlan, TablePlan};
+use crate::plan::{Plan, StreamPlan, TablePlan, mapper_for};
 
 /// How far one run goes: a row limit or dry run for previews, and which
 /// streams it covers.
@@ -302,15 +302,14 @@ impl StreamRun<'_> {
             })?;
             let is_root = sink_index == 0;
             if is_root {
-                if let Some(column) = &cursor_column {
-                    if item.batch.schema().index_of(column).is_ok() {
-                        if let Some(value) = max_cursor(&item.batch, column)? {
-                            cursor_seen = Some(match cursor_seen.take() {
-                                Some(current) => current.max(value),
-                                None => value,
-                            });
-                        }
-                    }
+                if let Some(column) = &cursor_column
+                    && item.batch.schema().index_of(column).is_ok()
+                    && let Some(value) = max_cursor(&item.batch, column)?
+                {
+                    cursor_seen = Some(match cursor_seen.take() {
+                        Some(current) => current.max(value),
+                        None => value,
+                    });
                 }
                 result.rows_read += item.batch.num_rows() as u64;
             }

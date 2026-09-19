@@ -7,16 +7,16 @@
 //! incremental walks at the saved cursor, and emit root and child tables.
 
 pub mod builtin;
-pub mod discover;
-pub mod extract;
-pub mod http;
+pub(crate) mod discover;
+pub(crate) mod extract;
+pub(crate) mod http;
 pub mod manifest;
 pub mod metrics;
 pub mod openapi;
-pub mod paginate;
-pub mod path;
-pub mod records;
-pub mod template;
+pub(crate) mod paginate;
+pub(crate) mod path;
+pub(crate) mod records;
+pub(crate) mod template;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -33,11 +33,11 @@ use haul_core::sync::ResolvedSyncMode;
 use serde::Serialize;
 
 use crate::extract::{ExtractPlan, Runtime};
+use crate::http::Transport;
 use crate::http::cassette::{RecordingTransport, ReplayTransport, Scrub};
 use crate::http::client::{Client, RateLimiter, ResolvedAuth};
 use crate::http::live::LiveTransport;
-use crate::http::Transport;
-use crate::manifest::{compile, Auth, Connector, Issue, KeyLocation, Manifest, Validation};
+use crate::manifest::{Auth, Connector, Issue, KeyLocation, Manifest, Validation, compile};
 use crate::metrics::{Metrics, StreamMetrics};
 
 /// Where HTTP goes.
@@ -153,7 +153,7 @@ pub fn validate_manifest(path: &Path) -> Result<ValidationReport> {
                 secrets: vec![],
                 errors: vec![issue],
                 warnings: vec![],
-            })
+            });
         }
     };
     let (connector, mut validation) = compile(&manifest);
@@ -167,7 +167,7 @@ pub fn validate_manifest(path: &Path) -> Result<ValidationReport> {
         Ok(None) => {}
         Err(e) => validation
             .errors
-            .push(manifest::Issue::new("/docs", e.message, e.fix.unwrap_or_default())),
+            .push(Issue::new("/docs", e.message, e.fix.unwrap_or_default())),
     }
     let secrets = connector
         .as_ref()

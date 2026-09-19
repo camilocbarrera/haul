@@ -4,7 +4,7 @@
 use serde_json::{Map, Value};
 
 /// Whether a path is syntactically valid.
-pub fn is_valid(path: &str) -> bool {
+pub(crate) fn is_valid(path: &str) -> bool {
     let trimmed = strip_root(path);
     trimmed.is_empty() || trimmed.split('.').all(|s| !s.is_empty())
 }
@@ -21,7 +21,7 @@ fn strip_root(path: &str) -> &str {
 }
 
 /// The value at `path`, if every segment exists.
-pub fn select<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+pub(crate) fn select<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     let trimmed = strip_root(path);
     if trimmed.is_empty() {
         return Some(value);
@@ -34,7 +34,7 @@ pub fn select<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
 }
 
 /// The value at `path` inside an object, without wrapping it in a `Value`.
-pub fn select_in<'a>(object: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
+pub(crate) fn select_in<'a>(object: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
     let trimmed = strip_root(path);
     let (first, rest) = match trimmed.split_once('.') {
         Some((first, rest)) => (first, Some(rest)),
@@ -48,7 +48,7 @@ pub fn select_in<'a>(object: &'a Map<String, Value>, path: &str) -> Option<&'a V
 }
 
 /// Removes the value at `path` from an object and returns it.
-pub fn remove(object: &mut Map<String, Value>, path: &str) -> Option<Value> {
+pub(crate) fn remove(object: &mut Map<String, Value>, path: &str) -> Option<Value> {
     let trimmed = strip_root(path);
     match trimmed.rsplit_once('.') {
         None => object.shift_remove(trimmed),
@@ -63,7 +63,7 @@ pub fn remove(object: &mut Map<String, Value>, path: &str) -> Option<Value> {
 }
 
 /// Sets `value` at a dotted path inside an object, creating objects on the way.
-pub fn set(object: &mut Map<String, Value>, path: &str, value: Value) {
+pub(crate) fn set(object: &mut Map<String, Value>, path: &str, value: Value) {
     let trimmed = strip_root(path);
     match trimmed.rsplit_once('.') {
         None => {

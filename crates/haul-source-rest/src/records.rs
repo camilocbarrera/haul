@@ -12,14 +12,14 @@ use crate::path;
 /// A record split into its root row and child rows, each child tagged with the
 /// index of its flatten rule.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Shaped {
+pub(crate) struct Shaped {
     pub root: Map<String, Value>,
     pub children: Vec<(usize, Map<String, Value>)>,
 }
 
 /// Derive, then block, then flatten. Records that are not objects become
 /// `{ "value": <record> }`.
-pub fn shape(stream: &CompiledStream, record: Value) -> Shaped {
+pub(crate) fn shape(stream: &CompiledStream, record: Value) -> Shaped {
     let mut root = into_object(record);
 
     for (column, source) in &stream.derive {
@@ -97,7 +97,7 @@ fn into_object(value: Value) -> Map<String, Value> {
 
 /// The cursor value of a shaped root row, typed the way the engine will see
 /// the same column once it is an Arrow batch.
-pub fn cursor_of(row: &Map<String, Value>, cursor: &str, hints: &TimestampHints) -> Option<CursorValue> {
+pub(crate) fn cursor_of(row: &Map<String, Value>, cursor: &str, hints: &TimestampHints) -> Option<CursorValue> {
     let value = path::select_in(row, cursor)?;
     if let Some(micros) = hints.micros(cursor, value) {
         return DateTime::from_timestamp_micros(micros).map(CursorValue::Instant);
@@ -110,7 +110,7 @@ pub fn cursor_of(row: &Map<String, Value>, cursor: &str, hints: &TimestampHints)
 }
 
 /// A cursor rendered for a request parameter or body field.
-pub fn render_cursor(value: &CursorValue, format: CursorFormat) -> Value {
+pub(crate) fn render_cursor(value: &CursorValue, format: CursorFormat) -> Value {
     let instant = match value {
         CursorValue::Instant(t) => Some(*t),
         CursorValue::Timestamp(t) => Some(t.and_utc()),
@@ -131,7 +131,7 @@ pub fn render_cursor(value: &CursorValue, format: CursorFormat) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{compile, Manifest};
+    use crate::manifest::{Manifest, compile};
     use serde_json::json;
 
     fn stream(yaml: &str) -> CompiledStream {

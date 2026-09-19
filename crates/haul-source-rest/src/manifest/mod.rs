@@ -6,7 +6,7 @@
 mod compile;
 pub mod docs;
 
-pub use compile::{compile, CompiledFlatten, CompiledStream, Connector, Incremental, Issue, Validation};
+pub use compile::{CompiledFlatten, CompiledStream, Connector, Incremental, Issue, Validation, compile};
 
 use std::path::Path;
 
@@ -106,7 +106,10 @@ fn to_pointer(path: &str) -> String {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Auth {
     /// `Authorization: Bearer <token>`. Use `${secret:NAME}` for the token.
-    Bearer { token: String },
+    Bearer {
+        /// The token, such as `${secret:CLERK_SECRET_KEY}`.
+        token: String,
+    },
     /// A key sent in a header or a query parameter.
     ApiKey {
         /// Header or query parameter name, such as `X-API-Key`.

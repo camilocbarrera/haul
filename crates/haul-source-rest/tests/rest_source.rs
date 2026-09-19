@@ -1,17 +1,19 @@
 //! RestSource against a local mock HTTP server: real requests, real
 //! pagination, no external network.
 
+#![expect(clippy::unwrap_used, reason = "a failed setup step should fail the test loudly")]
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
+use haul_core::ErrorCode;
 use haul_core::config::ReadOptions;
 use haul_core::source::{ReadRequest, Source};
 use haul_core::state::{CursorValue, StreamState};
 use haul_core::sync::ResolvedSyncMode;
 use haul_core::types::CursorKind;
-use haul_core::ErrorCode;
 use haul_source_rest::{HttpMode, RestOptions, RestSource};
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
@@ -20,7 +22,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const KEY_VAR: &str = "HAUL_REST_TEST_KEY";
 
 fn manifest(name: &str, body: &str) -> PathBuf {
-    std::env::set_var(KEY_VAR, "test-key");
+    // The key comes from an installed .env rather than the process
+    // environment, which tests running on other threads may be reading.
+    haul_core::env::install(haul_core::env::parse(&format!("{KEY_VAR}=test-key")).unwrap());
     let dir = std::env::temp_dir().join(format!("haul-rest-{}-{}", name, std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(format!("{name}.yaml"));

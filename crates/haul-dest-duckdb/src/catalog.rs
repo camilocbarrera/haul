@@ -13,7 +13,7 @@ use haul_core::metadata::ColumnMeta;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::{literal, quote, STATE_SCHEMA};
+use crate::{STATE_SCHEMA, literal, quote};
 
 /// What haul knows about one warehouse table or model.
 #[derive(Debug, Clone, Serialize)]

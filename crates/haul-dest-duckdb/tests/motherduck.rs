@@ -3,12 +3,15 @@
 //! `MOTHERDUCK_TOKEN` is set in the environment. Works in a throwaway database
 //! that it drops at the end.
 
+#![expect(clippy::unwrap_used, reason = "a failed setup step should fail the test loudly")]
+
 use std::sync::Arc;
 
 use arrow::array::{Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use chrono::Utc;
+use haul_core::ErrorCode;
 use haul_core::batch::stamp_system_columns;
 use haul_core::destination::{Destination, DestinationTable, ModelSpec, StateUpdate, StreamTarget, StreamWriter};
 use haul_core::schema::Column;
@@ -16,7 +19,6 @@ use haul_core::state::{CursorValue, StreamState};
 use haul_core::sync::WriteMode;
 use haul_core::system_columns::SystemColumns;
 use haul_core::types::CanonicalType;
-use haul_core::ErrorCode;
 use haul_dest_duckdb::DuckDbDestination;
 
 fn token() -> Option<String> {
@@ -189,9 +191,11 @@ fn motherduck_round_trip() {
     let described = dest.describe().unwrap();
     let accounts = described.iter().find(|t| t.name == "accounts").unwrap();
     assert_eq!(accounts.rows, 20_001);
-    assert!(described
-        .iter()
-        .all(|t| t.namespace != "_haul" && t.namespace != "haul_stage"));
+    assert!(
+        described
+            .iter()
+            .all(|t| t.namespace != "_haul" && t.namespace != "haul_stage")
+    );
     let contacts = described.iter().find(|t| t.namespace == "crm").unwrap();
     assert_eq!(contacts.rows, 1, "tables haul does not own are left alone");
     drop(dest);

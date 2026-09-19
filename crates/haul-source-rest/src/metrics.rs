@@ -67,7 +67,8 @@ impl Metrics {
     }
     /// Adds time slept before a retry.
     pub fn waited(&self, stream: &str, wait: Duration) {
-        self.with(stream, |m| m.waited_ms += wait.as_millis() as u64);
+        let ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        self.with(stream, |m| m.waited_ms = m.waited_ms.saturating_add(ms));
     }
     /// Counts a response status.
     pub fn status(&self, stream: &str, status: u16) {
