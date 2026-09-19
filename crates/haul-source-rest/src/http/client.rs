@@ -16,7 +16,7 @@ use crate::metrics::Metrics;
 
 /// Credentials with secrets already resolved.
 #[derive(Clone)]
-pub enum ResolvedAuth {
+pub(crate) enum ResolvedAuth {
     None,
     Header(String, String),
     Query(String, String),
@@ -112,20 +112,20 @@ impl RetryPolicy {
 
 /// Spaces requests evenly to stay under a requests-per-second budget.
 #[derive(Debug)]
-pub struct RateLimiter {
+pub(crate) struct RateLimiter {
     interval: Option<Duration>,
     next: Mutex<Instant>,
 }
 
 impl RateLimiter {
-    pub fn new(rps: Option<f64>) -> Self {
+    pub(crate) fn new(rps: Option<f64>) -> Self {
         Self {
             interval: rps.filter(|r| *r > 0.0).map(|r| Duration::from_secs_f64(1.0 / r)),
             next: Mutex::new(Instant::now()),
         }
     }
 
-    pub async fn acquire(&self) {
+    pub(crate) async fn acquire(&self) {
         let Some(interval) = self.interval else { return };
         let mut next = self.next.lock().await;
         let now = Instant::now();
@@ -137,7 +137,7 @@ impl RateLimiter {
 }
 
 /// One logical call: the client may send it several times.
-pub struct Call<'a> {
+pub(crate) struct Call<'a> {
     pub stream: &'a str,
     pub method: &'a str,
     pub path: String,
@@ -150,16 +150,16 @@ pub struct Call<'a> {
     pub limiter: &'a RateLimiter,
 }
 
-pub enum Reply {
+pub(crate) enum Reply {
     Json {
         value: Value,
         headers: Vec<(String, String)>,
     },
     /// The status was configured as `skip`.
-    Skipped { status: u16 },
+    Skipped,
 }
 
-pub struct Client {
+pub(crate) struct Client {
     transport: Arc<dyn Transport>,
     base_url: String,
     auth: ResolvedAuth,
@@ -171,7 +171,7 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(
+    pub(crate) fn new(
         transport: Arc<dyn Transport>,
         base_url: &str,
         auth: ResolvedAuth,
@@ -191,11 +191,11 @@ impl Client {
         }
     }
 
-    pub fn transport(&self) -> &Arc<dyn Transport> {
+    pub(crate) fn transport(&self) -> &Arc<dyn Transport> {
         &self.transport
     }
 
-    pub fn url_for(&self, path: &str) -> String {
+    pub(crate) fn url_for(&self, path: &str) -> String {
         if path.starts_with("http://") || path.starts_with("https://") {
             path.to_string()
         } else {
@@ -226,7 +226,7 @@ impl Client {
         }
     }
 
-    pub async fn call(&self, call: Call<'_>) -> Result<Reply> {
+    pub(crate) async fn call(&self, call: Call<'_>) -> Result<Reply> {
         let request = self.request(&call);
         let realtime = self.transport.realtime();
         let mut attempt = 0;
@@ -253,7 +253,7 @@ impl Client {
             let action = call.on_status.get(&status).copied();
             if action == Some(StatusAction::Skip) {
                 self.metrics.skipped(call.stream);
-                return Ok(Reply::Skipped { status });
+                return Ok(Reply::Skipped);
             }
             if (200..300).contains(&status) && action != Some(StatusAction::Fail) {
                 return Ok(Reply::Json {
@@ -279,7 +279,7 @@ impl Client {
     }
 
     fn status_error(&self, request: &HttpRequest, response: &HttpResponse, attempts: u32) -> HaulError {
-        let target = format!("{} {}", request.method, request.url);
+        let target = format!("{} {}", request.method, super::display_url(&request.url));
         let status = response.status;
         match status {
             401 | 403 => {

@@ -5,14 +5,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use haul_core::error::{HaulError, Result};
 
-use super::{HttpRequest, HttpResponse, Transport};
+use super::{HttpRequest, HttpResponse, Transport, display_url};
 
-pub struct LiveTransport {
+pub(crate) struct LiveTransport {
     client: reqwest::Client,
 }
 
 impl LiveTransport {
-    pub fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let client = reqwest::Client::builder()
             .tls_backend_preconfigured(haul_core::tls::client_config()?)
             .timeout(Duration::from_secs(120))
@@ -24,22 +24,23 @@ impl LiveTransport {
     }
 
     /// GETs a document as text, such as an OpenAPI spec.
-    pub async fn fetch_text(&self, url: &str) -> Result<String> {
+    pub(crate) async fn fetch_text(&self, url: &str) -> Result<String> {
+        let shown = display_url(url);
         let response = self
             .client
             .get(url)
             .send()
             .await
-            .map_err(|e| HaulError::connection(format!("cannot fetch {url}: {e}")))?;
+            .map_err(|e| HaulError::connection(format!("cannot fetch {shown}: {}", e.without_url())))?;
         let status = response.status();
         if !status.is_success() {
-            return Err(HaulError::connection(format!("{url} answered {status}"))
+            return Err(HaulError::connection(format!("{shown} answered {status}"))
                 .with_fix("Check the URL points at the raw file."));
         }
         response
             .text()
             .await
-            .map_err(|e| HaulError::connection(format!("cannot read {url}: {e}")))
+            .map_err(|e| HaulError::connection(format!("cannot read {shown}: {}", e.without_url())))
     }
 }
 
@@ -47,7 +48,7 @@ impl LiveTransport {
 impl Transport for LiveTransport {
     async fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
         let mut url = url::Url::parse(&request.url).map_err(|e| {
-            HaulError::config(format!("invalid request url {}: {e}", request.url))
+            HaulError::config(format!("invalid request url {}: {e}", display_url(&request.url)))
                 .with_fix("Check `base_url` and the stream `path` in the manifest.")
         })?;
         if !request.raw_url && !request.query.is_empty() {
@@ -66,9 +67,16 @@ impl Transport for LiveTransport {
                 .header("content-type", "application/json")
                 .body(serde_json::to_vec(body)?);
         }
+        // reqwest puts the full URL, query string included, into its errors;
+        // an API key sent as a query parameter would ride along.
         let response = builder.send().await.map_err(|e| {
-            HaulError::connection(format!("{} {} failed: {e}", request.method, request.url))
-                .with_fix("Check network access to the API host.")
+            HaulError::connection(format!(
+                "{} {} failed: {}",
+                request.method,
+                display_url(&request.url),
+                e.without_url()
+            ))
+            .with_fix("Check network access to the API host.")
         })?;
         let status = response.status().as_u16();
         let headers = response
@@ -83,8 +91,30 @@ impl Transport for LiveTransport {
         let body = response
             .bytes()
             .await
-            .map_err(|e| HaulError::connection(format!("reading response body failed: {e}")))?
+            .map_err(|e| HaulError::connection(format!("reading response body failed: {}", e.without_url())))?
             .to_vec();
         Ok(HttpResponse { status, headers, body })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_request_never_prints_its_credentials() {
+        let transport = LiveTransport::new().unwrap();
+        let request = HttpRequest {
+            method: "GET".into(),
+            // Nothing listens on the discard port, so the connection fails.
+            url: "http://127.0.0.1:9/v1/users".into(),
+            query: vec![("api_key".into(), "SECRET".into())],
+            headers: vec![],
+            body: None,
+            raw_url: false,
+        };
+        let error = transport.send(&request).await.unwrap_err();
+        assert!(!error.message.contains("SECRET"), "{}", error.message);
+        assert!(error.message.contains("127.0.0.1:9/v1/users"), "{}", error.message);
     }
 }

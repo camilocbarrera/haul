@@ -16,13 +16,13 @@ use sha2::{Digest, Sha256};
 
 use super::{HttpRequest, HttpResponse, Transport};
 
-pub const CASSETTE_VERSION: u32 = 1;
+pub(crate) const CASSETTE_VERSION: u32 = 1;
 
 /// Response headers worth keeping: they drive pagination and rate limiting.
 const KEPT_HEADERS: &[&str] = &["content-type", "retry-after", "link"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Cassette {
+pub(crate) struct Cassette {
     pub version: u32,
     pub connector: String,
     /// Replays use this as "now", so time-windowed requests match.
@@ -36,13 +36,13 @@ pub struct Cassette {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Interaction {
+pub(crate) struct Interaction {
     pub request: RecordedRequest,
     pub response: RecordedResponse,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RecordedRequest {
+pub(crate) struct RecordedRequest {
     pub method: String,
     /// URL path, including any base path such as `/v1`.
     pub path: String,
@@ -54,7 +54,7 @@ pub struct RecordedRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RecordedResponse {
+pub(crate) struct RecordedResponse {
     pub status: u16,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
@@ -65,7 +65,7 @@ pub struct RecordedResponse {
 
 /// Rules applied to everything written to or matched against a cassette.
 #[derive(Debug, Clone, Default)]
-pub struct Scrub {
+pub(crate) struct Scrub {
     /// Query parameters whose values are replaced with `REDACTED`.
     pub query_params: Vec<String>,
     /// Response field names whose string values are hashed.
@@ -75,7 +75,7 @@ pub struct Scrub {
 impl Scrub {
     fn request(&self, request: &HttpRequest) -> Result<RecordedRequest> {
         let url = url::Url::parse(&request.url)
-            .map_err(|e| HaulError::internal(format!("invalid url {}: {e}", request.url)))?;
+            .map_err(|e| HaulError::internal(format!("invalid url {}: {e}", super::display_url(&request.url))))?;
         let mut query: Vec<(String, String)> = if request.raw_url {
             url.query_pairs()
                 .map(|(k, v)| (k.into_owned(), v.into_owned()))
@@ -121,11 +121,11 @@ impl Scrub {
         match value {
             Value::Object(map) => {
                 for (key, item) in map.iter_mut() {
-                    if let Value::String(s) = item {
-                        if self.response_fields.iter().any(|f| f == key) {
-                            *s = stable_hash(s);
-                            continue;
-                        }
+                    if let Value::String(s) = item
+                        && self.response_fields.iter().any(|f| f == key)
+                    {
+                        *s = stable_hash(s);
+                        continue;
                     }
                     self.redact(item);
                 }
@@ -144,7 +144,7 @@ fn stable_hash(text: &str) -> String {
 }
 
 impl Cassette {
-    pub fn load(path: &Path) -> Result<Cassette> {
+    pub(crate) fn load(path: &Path) -> Result<Cassette> {
         let raw = std::fs::read_to_string(path).map_err(|e| {
             HaulError::config(format!("cannot read cassette {}: {e}", path.display()))
                 .with_fix("Record one first with `haul connector test <manifest> --record`.")
@@ -178,7 +178,7 @@ impl Cassette {
 }
 
 /// Sends through a live transport and writes every interaction on `finish`.
-pub struct RecordingTransport {
+pub(crate) struct RecordingTransport {
     inner: Arc<dyn Transport>,
     path: PathBuf,
     connector: String,
@@ -188,7 +188,7 @@ pub struct RecordingTransport {
 }
 
 impl RecordingTransport {
-    pub fn new(
+    pub(crate) fn new(
         inner: Arc<dyn Transport>,
         path: PathBuf,
         connector: &str,
@@ -245,7 +245,7 @@ impl Transport for RecordingTransport {
 
 /// Answers from a cassette. Each recorded interaction is used once in order;
 /// once every match is used, the last one repeats.
-pub struct ReplayTransport {
+pub(crate) struct ReplayTransport {
     cassette: Cassette,
     path: PathBuf,
     scrub: Scrub,
@@ -253,7 +253,7 @@ pub struct ReplayTransport {
 }
 
 impl ReplayTransport {
-    pub fn open(path: &Path, scrub: Scrub) -> Result<Self> {
+    pub(crate) fn open(path: &Path, scrub: Scrub) -> Result<Self> {
         let cassette = Cassette::load(path)?;
         let used = vec![false; cassette.interactions.len()];
         Ok(Self {
@@ -264,7 +264,7 @@ impl ReplayTransport {
         })
     }
 
-    pub fn recorded_at(&self) -> DateTime<Utc> {
+    pub(crate) fn recorded_at(&self) -> DateTime<Utc> {
         self.cassette.recorded_at
     }
 }

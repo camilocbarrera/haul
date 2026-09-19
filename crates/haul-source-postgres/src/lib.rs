@@ -36,13 +36,13 @@ impl PostgresSource {
                 .with_fix("Use the form postgres://user:password@host:5432/dbname?sslmode=require.")
         })?;
         Ok(Self {
+            redacted_url: connect::describe(&config),
             config,
             tls: haul_core::tls::client_config()?,
-            redacted_url: connect::redact(url),
         })
     }
 
-    /// The URL with the password replaced, safe to print.
+    /// The connection without its password, safe to print.
     pub fn redacted_url(&self) -> &str {
         &self.redacted_url
     }

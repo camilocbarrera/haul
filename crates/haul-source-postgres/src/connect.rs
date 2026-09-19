@@ -2,6 +2,7 @@
 //! mapping that tells auth failures from network failures.
 
 use haul_core::error::{HaulError, Result};
+use tokio_postgres::config::{Host, SslMode};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -36,34 +37,62 @@ fn map_connect_error(e: tokio_postgres::Error) -> HaulError {
     }
 }
 
-/// Replaces the password in a connection url with `***`.
-pub(crate) fn redact(url: &str) -> String {
-    let Some(scheme_end) = url.find("://") else {
-        return url.to_string();
+/// The connection as messages show it, `postgres://user@host:port/dbname`,
+/// built from the parsed config rather than edited out of the string. A
+/// password can sit in the userinfo, in a `password=` URL parameter or in a
+/// `key=value` string; none of them survives parsing into this.
+pub(crate) fn describe(config: &Config) -> String {
+    let user = config.get_user().map(|user| format!("{user}@")).unwrap_or_default();
+    let ports = config.get_ports();
+    let hosts: Vec<String> = config
+        .get_hosts()
+        .iter()
+        .enumerate()
+        .map(|(i, host)| {
+            let name = match host {
+                Host::Tcp(name) => name.clone(),
+                #[cfg(unix)]
+                Host::Unix(dir) => dir.display().to_string(),
+            };
+            // One port for every host, one per host, or none (5432).
+            match ports.get(i).or(ports.first()) {
+                Some(port) => format!("{name}:{port}"),
+                None => name,
+            }
+        })
+        .collect();
+    let dbname = config.get_dbname().unwrap_or_default();
+    let sslmode = match config.get_ssl_mode() {
+        SslMode::Disable => "?sslmode=disable",
+        SslMode::Require => "?sslmode=require",
+        _ => "",
     };
-    let rest = &url[scheme_end + 3..];
-    let Some(at) = rest.rfind('@') else {
-        return url.to_string();
-    };
-    let userinfo = &rest[..at];
-    let redacted_userinfo = match userinfo.split_once(':') {
-        Some((user, _)) => format!("{user}:***"),
-        None => userinfo.to_string(),
-    };
-    format!("{}://{}{}", &url[..scheme_end], redacted_userinfo, &rest[at..])
+    format!("postgres://{user}{}/{dbname}{sslmode}", hosts.join(","))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn shown(connection: &str) -> String {
+        describe(&connection.parse::<Config>().unwrap())
+    }
+
     #[test]
-    fn redact_hides_only_the_password() {
+    fn no_form_of_password_reaches_the_description() {
         assert_eq!(
-            redact("postgres://user:p@ss@host:5432/db?sslmode=require"),
-            "postgres://user:***@host:5432/db?sslmode=require"
+            shown("postgres://user:SECRET@host:5432/db?sslmode=require"),
+            "postgres://user@host:5432/db?sslmode=require"
         );
-        assert_eq!(redact("postgres://host/db"), "postgres://host/db");
-        assert_eq!(redact("postgres://user@host/db"), "postgres://user@host/db");
+        assert_eq!(
+            shown("postgres://user@host/db?password=SECRET"),
+            "postgres://user@host:5432/db"
+        );
+        assert_eq!(
+            shown("host=host port=6543 user=user password='SE CRET' dbname=db"),
+            "postgres://user@host:6543/db"
+        );
+        assert_eq!(shown("postgres://host/db"), "postgres://host:5432/db");
+        assert_eq!(shown("postgres://a,b:5433/db"), "postgres://a:5432,b:5433/db");
     }
 }
