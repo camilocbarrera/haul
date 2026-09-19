@@ -129,8 +129,10 @@ impl SourceConfig {
                 "source {source} names both a built-in connector and a manifest file"
             ))
             .with_fix("Keep one: `connector: <name>` for a connector haul ships, or `manifest: <path>` for your own.")),
-            (None, None) => Err(HaulError::config(format!("source {source} has no connector or manifest"))
-                .with_fix("Add `connector: clerk` (haul connector list) or `manifest: connectors/<name>.yaml`.")),
+            (None, None) => Err(
+                HaulError::config(format!("source {source} has no connector or manifest"))
+                    .with_fix("Add `connector: clerk` (haul connector list) or `manifest: connectors/<name>.yaml`."),
+            ),
         }
     }
 
@@ -163,7 +165,10 @@ impl SourceConfig {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DestinationConfig {
     /// A local DuckDB file.
-    Duckdb { path: String },
+    Duckdb {
+        /// File path relative to haul.yaml, or `:memory:`. May hold a placeholder.
+        path: String,
+    },
     /// A MotherDuck database. Batches stage in local memory and merge inside
     /// MotherDuck.
     Motherduck {
@@ -378,9 +383,14 @@ impl HaulConfig {
     pub fn schedules(&self) -> Result<Vec<Schedule>> {
         let mut schedules: Vec<Schedule> = Vec::new();
         for (name, pipeline) in &self.pipelines {
-            let Some(text) = pipeline.schedule.as_deref() else { continue };
+            let Some(text) = pipeline.schedule.as_deref() else {
+                continue;
+            };
             let cron = cron::parse(text).map_err(|e| {
-                let fix = format!("Pipeline {name:?} has `schedule: {text}`. {}", e.fix.as_deref().unwrap_or_default());
+                let fix = format!(
+                    "Pipeline {name:?} has `schedule: {text}`. {}",
+                    e.fix.as_deref().unwrap_or_default()
+                );
                 e.with_fix(fix)
             })?;
             match schedules.iter_mut().find(|s| s.cron == cron) {
@@ -497,7 +507,9 @@ pub fn resolve_placeholders(text: &str) -> Result<String> {
                         .and_then(|e| e.path.as_ref())
                         .map(|p| p.display().to_string())
                         .unwrap_or_else(|| "a .env file next to haul.yaml".into());
-                    HaulError::config(format!("variable {name} is not set"))
+                    // A missing secret is exit 2 under the CLI contract,
+                    // whichever source or destination reads it.
+                    HaulError::auth(format!("variable {name} is not set"))
                         .with_fix(format!("Add `{name}=...` to {file}, or export it in the shell."))
                 })?;
                 out.push_str(&value);
@@ -505,7 +517,7 @@ pub fn resolve_placeholders(text: &str) -> Result<String> {
             other => {
                 return Err(
                     HaulError::config(format!("unknown placeholder kind {other:?}")).with_fix("Use `env` or `secret`.")
-                )
+                );
             }
         }
         rest = &after[end + 1..];
@@ -545,10 +557,10 @@ pub fn placeholder_names(text: &str) -> Vec<String> {
     while let Some(start) = rest.find("${") {
         let after = &rest[start + 2..];
         let Some(end) = after.find('}') else { break };
-        if let Some((_, name)) = after[..end].split_once(':') {
-            if !names.iter().any(|n| n == name) {
-                names.push(name.to_string());
-            }
+        if let Some((_, name)) = after[..end].split_once(':')
+            && !names.iter().any(|n| n == name)
+        {
+            names.push(name.to_string());
         }
         rest = &after[end + 1..];
     }
@@ -591,7 +603,9 @@ pipelines: {}
             config.sources["mine"].rest_manifest("mine").unwrap(),
             RestManifest::File("connectors/mine.yaml")
         );
-        let both = config.sources["both"].rest_manifest("both").expect_err("one or the other");
+        let both = config.sources["both"]
+            .rest_manifest("both")
+            .expect_err("one or the other");
         assert!(both.message.contains("both"), "{}", both.message);
         let neither = config.sources["neither"]
             .rest_manifest("neither")
@@ -628,7 +642,6 @@ pipelines:
 
     #[test]
     fn parses_without_resolving_placeholders() {
-        std::env::remove_var("HAUL_TEST_URL");
         let cfg = HaulConfig::parse(SAMPLE).unwrap();
         assert_eq!(
             cfg.sources["platform"],
@@ -663,14 +676,14 @@ pipelines:
 
     #[test]
     fn placeholders_resolve_on_demand() {
-        std::env::set_var("HAUL_TEST_RESOLVE", "postgres://x");
+        // Cargo sets CARGO_PKG_NAME for every test process, so this reads
+        // the environment without writing to it.
         assert_eq!(
-            resolve_placeholders("${env:HAUL_TEST_RESOLVE}/db").unwrap(),
-            "postgres://x/db"
+            resolve_placeholders("${env:CARGO_PKG_NAME}/db").unwrap(),
+            concat!(env!("CARGO_PKG_NAME"), "/db")
         );
-        std::env::remove_var("HAUL_DEFINITELY_MISSING");
         let err = resolve_placeholders("url: ${env:HAUL_DEFINITELY_MISSING}").unwrap_err();
-        assert_eq!(err.code, crate::ErrorCode::Config);
+        assert_eq!(err.code, crate::ErrorCode::Auth, "a missing secret exits 2");
         assert!(err.fix.unwrap().contains("HAUL_DEFINITELY_MISSING"));
         assert_eq!(
             placeholder_names("Bearer ${secret:A} and ${env:B} and ${secret:A}"),
@@ -782,7 +795,10 @@ mod schedule_tests {
         let config = config(&[("adhoc", "")]);
         assert!(config.schedules().unwrap().is_empty());
         let error = config.schedule("hourly").expect_err("nothing is scheduled");
-        assert!(error.fix.as_deref().unwrap_or_default().contains("schedule: hourly"), "{error:?}");
+        assert!(
+            error.fix.as_deref().unwrap_or_default().contains("schedule: hourly"),
+            "{error:?}"
+        );
     }
 
     #[test]

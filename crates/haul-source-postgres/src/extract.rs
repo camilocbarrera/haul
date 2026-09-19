@@ -11,7 +11,7 @@ use arrow::array::{
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use arrow::record_batch::RecordBatch;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
-use futures::{pin_mut, TryStreamExt};
+use futures::{TryStreamExt, pin_mut};
 use haul_core::error::{HaulError, Result};
 use haul_core::schema::{Column, TableKind, TableSchema};
 use haul_core::source::{BatchStream, ReadRequest, SourceBatch};
@@ -22,9 +22,9 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Row};
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::partition::{blocks_for_bytes, ranges};
-use crate::types::{map_type, Decode};
 use crate::PostgresSource;
+use crate::partition::{blocks_for_bytes, ranges};
+use crate::types::{Decode, map_type};
 
 /// Entry point used by `Source::read`.
 pub(crate) async fn read(source: PostgresSource, request: ReadRequest) -> Result<BatchStream> {
@@ -151,7 +151,13 @@ impl Param {
 }
 
 fn cursor_param(cursor: CursorValue, column: &Column, lookback_seconds: u64) -> Result<Param> {
-    let lookback = Duration::seconds(lookback_seconds as i64);
+    let lookback = i64::try_from(lookback_seconds)
+        .ok()
+        .and_then(Duration::try_seconds)
+        .ok_or_else(|| {
+            HaulError::validation(format!("a lookback of {lookback_seconds}s is too long"))
+                .with_fix("Use a lookback of hours or days, for example `1h`.")
+        })?;
     let source_type = column.source_type.to_lowercase();
     Ok(match cursor {
         CursorValue::Integer(v) => {
@@ -424,8 +430,7 @@ impl ColumnBuilder {
 }
 
 fn days_since_epoch(date: NaiveDate) -> i32 {
-    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch");
-    (date - epoch).num_days() as i32
+    date.to_epoch_days()
 }
 
 fn micros_since_midnight(time: NaiveTime) -> i64 {

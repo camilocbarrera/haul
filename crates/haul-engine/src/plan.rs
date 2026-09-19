@@ -7,11 +7,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use arrow::datatypes::Schema;
+use chrono::Utc;
 use haul_core::config::{PipelineConfig, StreamConfig};
 use haul_core::destination::DestinationTable;
 use haul_core::error::{HaulError, Result};
 use haul_core::mapping::ColumnMapper;
-use haul_core::naming::{destination_table_name, normalize, NamingStyle};
+use haul_core::naming::{NamingStyle, destination_table_name, normalize};
 use haul_core::schema::{Catalog, Column, TableKind, TableSchema};
 use haul_core::state::{CursorValue, PipelineState};
 use haul_core::sync::{self, Resolution, ResolvedSyncMode, WriteMode};
@@ -242,11 +243,13 @@ fn plan_stream(
         }
     }
 
-    // Full reads of heap tables are split into block ranges; the count only
-    // depends on size, so sources without size estimates read in one piece.
-    let scans_whole_table = matches!(resolution.sync, ResolvedSyncMode::FullRefresh) || stream_state.cursor.is_none();
+    // The decision a run made now would take, so the plan shows the same read:
+    // a first run or a due periodic refresh reads the whole table, from no
+    // cursor. Full reads of heap tables are split into block ranges; the count
+    // only depends on size, so sources without size estimates read in one piece.
+    let decision = sync::decide_run(&resolution, &stream_state, Utc::now(), false);
     let partitions = match table.estimated_bytes {
-        Some(bytes) if scans_whole_table && table.kind == TableKind::Table => {
+        Some(bytes) if decision.full_read && table.kind == TableKind::Table => {
             let blocks = haul_source_postgres::partition::blocks_for_bytes(bytes);
             haul_source_postgres::partition::ranges(blocks, ctx.pipeline.read.partitions).len()
         }
@@ -269,7 +272,7 @@ fn plan_stream(
         write: resolution.write,
         reason: resolution.reason.clone(),
         full_refresh_every_seconds: resolution.full_refresh_every_seconds,
-        cursor_from: stream_state.cursor,
+        cursor_from: if decision.full_read { None } else { stream_state.cursor },
         partitions,
         estimated_rows: table.estimated_rows,
         columns: table.columns.len(),
@@ -465,6 +468,42 @@ mod tests {
     }
 
     #[test]
+    fn a_due_periodic_refresh_is_planned_as_the_full_read_it_is() {
+        let mut big = table("public", "requests", &["_id"]);
+        big.estimated_bytes = Some(1 << 30);
+        let c = catalog(vec![big]);
+        let p = pipeline(vec![(
+            "public.requests",
+            StreamConfig {
+                full_refresh_every: Some("24h".into()),
+                ..Default::default()
+            },
+        )]);
+        let saved = |last_full: chrono::DateTime<Utc>| {
+            let mut state = PipelineState::default();
+            state.streams.insert(
+                "public.requests".into(),
+                haul_core::state::StreamState {
+                    cursor: Some(CursorValue::Integer(42)),
+                    last_full_refresh_at: Some(last_full),
+                    ..Default::default()
+                },
+            );
+            state
+        };
+
+        let recent = saved(Utc::now() - chrono::Duration::hours(1));
+        let incremental = &plan("p", &p, &c, &recent, NamingStyle::Database).unwrap().streams[0];
+        assert_eq!(incremental.partitions, 1);
+        assert_eq!(incremental.cursor_from, Some(CursorValue::Integer(42)));
+
+        let stale = saved(Utc::now() - chrono::Duration::hours(25));
+        let refresh = &plan("p", &p, &c, &stale, NamingStyle::Database).unwrap().streams[0];
+        assert!(refresh.partitions > 1, "a whole-table read is split into block ranges");
+        assert_eq!(refresh.cursor_from, None, "the refresh ignores the saved cursor");
+    }
+
+    #[test]
     fn an_empty_stream_map_selects_everything() {
         let c = catalog(vec![table("public", "a", &["_id"]), table("public", "b", &[])]);
         let plan = plan(
@@ -564,12 +603,14 @@ mod tests {
         assert_eq!(users.destination, "clerk.users");
         assert_eq!(users.children.len(), 1, "a disabled child is left out");
         assert_eq!(users.children[0].destination, "clerk.user_email_addresses");
-        assert!(users
-            .root
-            .destination_table
-            .columns
-            .iter()
-            .any(|c| c.name == "first_name"));
+        assert!(
+            users
+                .root
+                .destination_table
+                .columns
+                .iter()
+                .any(|c| c.name == "first_name")
+        );
     }
 
     #[test]

@@ -116,7 +116,9 @@ pub struct StateUpdate<'a> {
 /// Receives the batches of one stream run, for the tables it was opened with.
 /// Batches may carry columns a table does not have yet, or wider types; the
 /// writer evolves the destination instead of failing, following the widening
-/// rules of `CanonicalType::widen`. Nothing is applied until `commit`.
+/// rules of `CanonicalType::widen`. Rows and state land only at `commit`;
+/// schema changes (a new table, a new or wider column) apply when they are
+/// needed and stay even if the stream then fails.
 pub trait StreamWriter: Send {
     /// Stages a batch for the table at `table`, an index into the tables the
     /// writer was opened with.

@@ -225,7 +225,7 @@ pub struct CompiledStream {
 }
 
 /// Parent calls in flight at once when a stream fans out.
-pub const DEFAULT_CONCURRENCY: usize = 8;
+pub(super) const DEFAULT_CONCURRENCY: usize = 8;
 const MAX_CONCURRENCY: u32 = 64;
 
 const DEFAULT_TIMESTAMP_FIELDS: &[&str] = &["*_at", "timestamp"];
@@ -611,6 +611,13 @@ pub fn compile(manifest: &Manifest) -> (Option<Connector>, Validation) {
 
         if let Some(rl) = &spec.rate_limit {
             check_rate_limit(rl, &format!("{at}/rate_limit"), &mut v);
+            if !rl.respect.is_empty() {
+                v.warn(
+                    format!("{at}/rate_limit/respect"),
+                    "`respect` on a stream is ignored: those headers apply to the whole connector",
+                    "Move `respect` to `defaults.rate_limit`; keep `rps` here for this stream's own budget.",
+                );
+            }
         }
         if let Some(c) = spec.concurrency {
             if c == 0 || c > MAX_CONCURRENCY {
@@ -925,6 +932,20 @@ mod tests {
     }
 
     #[test]
+    fn respect_on_a_stream_warns_that_it_is_connector_wide() {
+        let yaml = format!(
+            "{BASE}streams:\n  users:\n    path: /users\n    primary_key: id\n    rate_limit: {{ rps: 5, respect: [x-ratelimit-reset] }}\n"
+        );
+        let (_, v) = check(&yaml);
+        assert!(v.errors.is_empty(), "{:?}", v.errors);
+        let warning = v
+            .warnings
+            .iter()
+            .find(|w| w.pointer == "/streams/users/rate_limit/respect");
+        assert!(warning.is_some(), "{:?}", v.warnings);
+    }
+
+    #[test]
     fn errors_point_at_the_field_and_carry_a_fix() {
         let yaml = format!(
             "{BASE}streams:\n  keys:\n    path: /api_keys/{{parent.id}}\n    primary_key: id\n    parent: orgs\n    incremental: {{ mode: ordered_walk, cursor: updated_at }}\n    write: replace\n    params: {{ since: \"{{incremental.start}}\" }}\n"
@@ -973,7 +994,9 @@ mod tests {
 
     #[test]
     fn parent_cycles_are_rejected() {
-        let yaml = format!("{BASE}streams:\n  a: {{ path: /a, primary_key: id, parent: b }}\n  b: {{ path: /b, primary_key: id, parent: a }}\n");
+        let yaml = format!(
+            "{BASE}streams:\n  a: {{ path: /a, primary_key: id, parent: b }}\n  b: {{ path: /b, primary_key: id, parent: a }}\n"
+        );
         let (c, v) = check(&yaml);
         assert!(c.is_none());
         assert!(v.errors.iter().any(|e| e.message.contains("cycle")));

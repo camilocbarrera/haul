@@ -49,10 +49,10 @@ pub fn map_type(format_type: &str, typtype: &str, typcategory: &str, base_type: 
     if is_array {
         return Mapped::new(CanonicalType::Json, Decode::ToJsonText);
     }
-    if typtype == "d" {
-        if let Some(base) = base_type {
-            return map_type(base, "b", typcategory, None);
-        }
+    if typtype == "d"
+        && let Some(base) = base_type
+    {
+        return map_type(base, "b", typcategory, None);
     }
     if typtype == "e" {
         return Mapped::new(CanonicalType::String, Decode::CastText);
@@ -110,7 +110,10 @@ fn split(format_type: &str) -> (String, Option<String>, bool) {
     match without_array.find('(') {
         Some(open) => {
             let name = without_array[..open].trim().to_string();
-            let close = without_array.rfind(')').unwrap_or(without_array.len());
+            let close = without_array
+                .rfind(')')
+                .filter(|&close| close > open)
+                .unwrap_or(without_array.len());
             let modifiers = without_array[open + 1..close].to_string();
             // `timestamp(3) without time zone`: the modifier sits before the suffix.
             let suffix = without_array[close.min(without_array.len() - 1) + 1..].trim();
@@ -141,6 +144,13 @@ mod tests {
 
     fn m(t: &str) -> Mapped {
         map_type(t, "b", "S", None)
+    }
+
+    #[test]
+    fn malformed_type_names_do_not_panic() {
+        for odd in ["foo)bar(", "numeric(", ")(", "x(3"] {
+            let _ = split(odd);
+        }
     }
 
     #[test]

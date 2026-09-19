@@ -67,7 +67,8 @@ pub trait Source: Send + Sync {
     /// Short kind name, for example `postgres`.
     fn kind(&self) -> &'static str;
 
-    /// Connects and reports what it found without reading data.
+    /// Connects and reports what it found. Reads at most one row, as a probe,
+    /// where connecting alone proves nothing (a REST API).
     async fn check(&self) -> Result<CheckReport>;
 
     /// Reads the source catalog. Never hardcodes a table.
@@ -75,6 +76,7 @@ pub trait Source: Send + Sync {
     async fn discover(&self) -> Result<Catalog>;
 
     /// Streams one root table and its requested children under a resolved
-    /// sync mode.
+    /// sync mode. Every batch names the root or one of `request.children`, and
+    /// a cursor read with no saved cursor reads the whole table.
     async fn read(&self, request: ReadRequest) -> Result<BatchStream>;
 }
