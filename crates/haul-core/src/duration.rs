@@ -4,11 +4,19 @@ use std::time::Duration;
 
 use crate::error::{HaulError, Result};
 
+/// The longest duration haul accepts: 100 years. Anything longer is a typo,
+/// and the cap keeps every later conversion (to seconds, to chrono) in range.
+pub const MAX: Duration = Duration::from_secs(100 * 365 * 86_400);
+
 /// Parses a sequence of `<integer><unit>` parts, units `ms`, `s`, `m`, `h`, `d`.
 pub fn parse(text: &str) -> Result<Duration> {
     let invalid = || {
         HaulError::validation(format!("invalid duration {text:?}"))
             .with_fix("Use an integer followed by ms, s, m, h or d, for example `30s`, `24h` or `1h30m`.")
+    };
+    let too_long = || {
+        HaulError::validation(format!("duration {text:?} is longer than 100 years"))
+            .with_fix("Use a shorter duration, for example `24h` or `30d`.")
     };
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -26,15 +34,19 @@ pub fn parse(text: &str) -> Result<Duration> {
         let unit_len = rest.find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len());
         let unit = &rest[..unit_len];
         rest = &rest[unit_len..];
+        let seconds = |per_unit: u64| value.checked_mul(per_unit).map(Duration::from_secs);
         let part = match unit {
-            "ms" => Duration::from_millis(value),
-            "s" => Duration::from_secs(value),
-            "m" => Duration::from_secs(value * 60),
-            "h" => Duration::from_secs(value * 3600),
-            "d" => Duration::from_secs(value * 86_400),
+            "ms" => Some(Duration::from_millis(value)),
+            "s" => seconds(1),
+            "m" => seconds(60),
+            "h" => seconds(3600),
+            "d" => seconds(86_400),
             _ => return Err(invalid()),
         };
-        total += part;
+        total = part
+            .and_then(|part| total.checked_add(part))
+            .filter(|total| *total <= MAX)
+            .ok_or_else(too_long)?;
     }
     Ok(total)
 }
@@ -50,6 +62,16 @@ mod tests {
         assert_eq!(parse("1h30m").unwrap(), Duration::from_secs(5_400));
         assert_eq!(parse("250ms").unwrap(), Duration::from_millis(250));
         assert_eq!(parse("7d").unwrap(), Duration::from_secs(604_800));
+    }
+
+    #[test]
+    fn rejects_durations_past_the_cap_instead_of_overflowing() {
+        assert_eq!(parse("36500d").unwrap(), MAX);
+        for long in ["36501d", "18446744073709551615d", "36500d1s"] {
+            let err = parse(long).unwrap_err();
+            assert!(err.message.contains("100 years"), "{long}: {}", err.message);
+        }
+        assert!(parse("99999999999999999999s").is_err(), "more digits than u64 holds");
     }
 
     #[test]

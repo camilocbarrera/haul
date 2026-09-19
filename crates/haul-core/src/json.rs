@@ -46,14 +46,6 @@ impl EpochUnit {
             EpochUnit::Microseconds => Some(value),
         }
     }
-
-    pub fn from_micros(self, micros: i64) -> i64 {
-        match self {
-            EpochUnit::Seconds => micros / 1_000_000,
-            EpochUnit::Milliseconds => micros / 1_000,
-            EpochUnit::Microseconds => micros,
-        }
-    }
 }
 
 /// Which fields hold timestamps. Numbers in `numeric` fields are epoch values
@@ -122,10 +114,6 @@ impl TimestampHints {
     /// Whether a field is declared a timestamp, as a number or as a string.
     pub fn is_timestamp(&self, field: &str) -> bool {
         self.numeric.is_match(field) || self.strings.is_match(field)
-    }
-
-    pub fn patterns(&self) -> &[String] {
-        &self.patterns
     }
 
     /// Microseconds since the epoch, when `value` is a timestamp for `field`.
@@ -204,7 +192,9 @@ impl JsonTableBuilder {
         self.columns
             .iter()
             .enumerate()
-            .map(|(i, (name, canonical))| Column::inferred(name, canonical.clone(), i as i32 + 1))
+            .map(|(i, (name, canonical))| {
+                Column::inferred(name, canonical.clone(), i32::try_from(i + 1).unwrap_or(i32::MAX))
+            })
             .collect()
     }
 
@@ -370,6 +360,25 @@ mod tests {
         assert_eq!(second.num_columns(), 3);
         assert!(second.column(0).is_null(0));
         assert!(b.finish().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_value_too_big_for_a_seeded_narrow_column_widens_it_instead_of_nulling() {
+        let seed = vec![Column::inferred("n", CanonicalType::Int, 1)];
+        let mut b = JsonTableBuilder::with_columns(hints(), &seed);
+        b.push(obj(json!({"n": 5_000_000_000_i64})));
+        b.push(obj(json!({"n": null})));
+        let batch = b.finish().unwrap().unwrap();
+        assert_eq!(b.columns()[0].canonical, CanonicalType::Long);
+        let n = batch.column(0).as_any().downcast_ref::<Int64Array>().unwrap();
+        assert_eq!(n.value(0), 5_000_000_000);
+        assert!(arrow::array::Array::is_null(n, 1));
+
+        // Only an all-null batch keeps the narrow seed, and it casts cleanly.
+        let mut quiet = JsonTableBuilder::with_columns(hints(), &seed);
+        quiet.push(obj(json!({"n": null})));
+        let batch = quiet.finish().unwrap().unwrap();
+        assert_eq!(batch.column(0).null_count(), 1);
     }
 
     #[test]
