@@ -61,12 +61,12 @@ pub(crate) struct Layout {
 impl Layout {
     /// Whether staged rows have to be uploaded into the warehouse before a
     /// merge.
-    pub fn is_split(&self) -> bool {
+    pub(crate) fn is_split(&self) -> bool {
         self.warehouse != self.stage
     }
 
     /// `"catalog"."schema"."name"`.
-    pub fn name(catalog: &str, schema: &str, name: &str) -> String {
+    pub(crate) fn name(catalog: &str, schema: &str, name: &str) -> String {
         format!("{}.{}.{}", quote(catalog), quote(schema), quote(name))
     }
 }
@@ -153,6 +153,9 @@ impl DuckDbDestination {
             ))
             .map_err(fail)?;
         }
+        if kind == "duckdb" {
+            drop_leftover_stages(&conn, &layout.warehouse, &location)?;
+        }
         let state = state::DuckDbState::create(conn.try_clone().map_err(fail)?, &layout.warehouse, location.clone())?;
         let catalog = Arc::new(catalog::WarehouseCatalog::create(&conn, &layout.warehouse)?);
         Ok(Self {
@@ -211,7 +214,7 @@ impl DuckDbDestination {
                 "SELECT count(*) FROM {}",
                 Layout::name(&self.layout.warehouse, &table.namespace, &table.name)
             );
-            table.rows = conn.query_row(&sql, [], |r| r.get::<_, i64>(0)).map_err(fail)? as u64;
+            table.rows = conn.query_row(&sql, [], |r| r.get::<_, u64>(0)).map_err(fail)?;
         }
         Ok(tables)
     }
@@ -259,6 +262,9 @@ pub(crate) fn motherduck_connection(database: &str, token: &str, create_missing:
         .with("custom_user_agent", &user_agent)
         .map_err(|e| HaulError::internal(format!("cannot configure duckdb: {e}")).with_source(e))?;
     pin_motherduck_host();
+    if let Some(pin) = HOST_PIN.get() {
+        pin.report();
+    }
     let conn = in_memory(config)?;
     conn.execute_batch("INSTALL motherduck; LOAD motherduck;").map_err(|e| {
         HaulError::connection(format!("cannot load the MotherDuck extension: {e}"))
@@ -283,7 +289,7 @@ pub(crate) fn motherduck_connection(database: &str, token: &str, create_missing:
     Ok(conn)
 }
 
-/// Decides which MotherDuck endpoint the extension talks to, before it looks.
+/// What haul does to `MOTHERDUCK_HOST` before the MotherDuck extension reads it.
 ///
 /// The extension reads `MOTHERDUCK_HOST` from the environment and prefers it
 /// over `SET motherduck_host`. A repo that also reaches MotherDuck over its
@@ -291,27 +297,108 @@ pub(crate) fn motherduck_connection(database: &str, token: &str, create_missing:
 /// attach then never finishes and never fails: it spins at full CPU. So haul
 /// clears a host it did not ask for and says so, and `HAUL_MOTHERDUCK_HOST`
 /// names another endpoint deliberately.
-fn pin_motherduck_host() {
-    let ambient = std::env::var("MOTHERDUCK_HOST").ok().filter(|host| !host.is_empty());
-    let asked = std::env::var("HAUL_MOTHERDUCK_HOST").ok().filter(|host| !host.is_empty());
-    match asked {
-        Some(host) => {
-            if ambient.as_deref() != Some(host.as_str()) {
-                tracing::info!("talking to MotherDuck at {host}, from HAUL_MOTHERDUCK_HOST");
-            }
-            std::env::set_var("MOTHERDUCK_HOST", host);
-        }
-        None => {
-            if let Some(ambient) = ambient {
-                tracing::warn!(
-                    "ignoring MOTHERDUCK_HOST={ambient}: DuckDB reads it as MotherDuck's API host, \
-                     and another endpoint (the Postgres one, say) never answers. \
-                     Set HAUL_MOTHERDUCK_HOST to point haul somewhere else on purpose."
-                );
-                std::env::remove_var("MOTHERDUCK_HOST");
-            }
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HostPin {
+    /// Nothing to change.
+    Keep,
+    /// `HAUL_MOTHERDUCK_HOST` asked for this host.
+    Set(String),
+    /// An ambient `MOTHERDUCK_HOST` haul did not ask for, now cleared.
+    Clear(String),
+}
+
+impl HostPin {
+    fn decide(ambient: Option<&str>, asked: Option<&str>) -> Self {
+        let ambient = ambient.filter(|host| !host.is_empty());
+        match asked.filter(|host| !host.is_empty()) {
+            Some(host) => HostPin::Set(host.to_string()),
+            None => ambient.map_or(HostPin::Keep, |host| HostPin::Clear(host.to_string())),
         }
     }
+
+    /// Says what was pinned, when a MotherDuck connection actually opens.
+    fn report(&self) {
+        match self {
+            HostPin::Keep => {}
+            HostPin::Set(host) => tracing::info!("talking to MotherDuck at {host}, from HAUL_MOTHERDUCK_HOST"),
+            HostPin::Clear(ambient) => tracing::warn!(
+                "ignoring MOTHERDUCK_HOST={ambient}: DuckDB reads it as MotherDuck's API host, \
+                 and another endpoint (the Postgres one, say) never answers. \
+                 Set HAUL_MOTHERDUCK_HOST to point haul somewhere else on purpose."
+            ),
+        }
+    }
+}
+
+static HOST_PIN: std::sync::OnceLock<HostPin> = std::sync::OnceLock::new();
+
+/// Pins the endpoint the MotherDuck extension will see, once per process.
+///
+/// This writes to the process environment, which is only sound while no other
+/// thread reads it, so a program calls it before starting threads: `haul`
+/// calls it first thing in `main`, before the async runtime exists. Later
+/// calls change nothing. A program that skips it gets the pin on its first
+/// MotherDuck connection instead.
+pub fn pin_motherduck_host() {
+    HOST_PIN.get_or_init(|| {
+        let pin = HostPin::decide(
+            std::env::var("MOTHERDUCK_HOST").ok().as_deref(),
+            std::env::var("HAUL_MOTHERDUCK_HOST").ok().as_deref(),
+        );
+        apply(&pin);
+        pin
+    });
+}
+
+#[expect(
+    unsafe_code,
+    reason = "the MotherDuck extension only reads its host from the environment"
+)]
+fn apply(pin: &HostPin) {
+    match pin {
+        HostPin::Keep => {}
+        // SAFETY: called once, from `pin_motherduck_host`, which the binary
+        // runs before any other thread exists (see its doc comment).
+        HostPin::Set(host) => unsafe { std::env::set_var("MOTHERDUCK_HOST", host) },
+        // SAFETY: as above.
+        HostPin::Clear(_) => unsafe { std::env::remove_var("MOTHERDUCK_HOST") },
+    }
+}
+
+/// Drops the staging tables a run that was killed before cleaning up left in
+/// a local file. Stage names carry the run id, so nothing else would ever
+/// reuse or remove them.
+///
+/// Only for a local file, and only while opening: DuckDB's file lock keeps
+/// every other process from writing to it, and no stream in this one has
+/// started yet. A MotherDuck database is shared, and another machine may be
+/// merging from its stage right now, so its leftovers stay.
+fn drop_leftover_stages(conn: &Connection, catalog: &str, location: &str) -> Result<()> {
+    let fail = |e: duckdb::Error| {
+        HaulError::load(format!("cannot clear old staging tables in {location}: {e}")).with_source(e)
+    };
+    let mut stmt = conn
+        .prepare("SELECT table_name FROM information_schema.tables WHERE table_catalog = ? AND table_schema = ?")
+        .map_err(fail)?;
+    let leftovers: Vec<String> = stmt
+        .query_map([catalog, STAGING_SCHEMA], |r| r.get(0))
+        .map_err(fail)?
+        .collect::<std::result::Result<_, _>>()
+        .map_err(fail)?;
+    for table in &leftovers {
+        conn.execute_batch(&format!(
+            "DROP TABLE IF EXISTS {}",
+            Layout::name(catalog, STAGING_SCHEMA, table)
+        ))
+        .map_err(fail)?;
+    }
+    if !leftovers.is_empty() {
+        tracing::info!(
+            "dropped {} staging tables an interrupted run left in {location}",
+            leftovers.len()
+        );
+    }
+    Ok(())
 }
 
 /// Maps a MotherDuck failure to an auth error when the token was the problem.
@@ -337,7 +424,7 @@ pub(crate) struct Relation {
 
 impl Relation {
     /// Comments by column name, the relation's own under `None`.
-    pub fn comments(&self) -> HashMap<Option<String>, String> {
+    pub(crate) fn comments(&self) -> HashMap<Option<String>, String> {
         let mut comments: HashMap<Option<String>, String> = self
             .columns
             .iter()
@@ -349,7 +436,7 @@ impl Relation {
         comments
     }
 
-    pub fn canonical_columns(&self) -> IndexMap<String, CanonicalType> {
+    pub(crate) fn canonical_columns(&self) -> IndexMap<String, CanonicalType> {
         self.columns
             .iter()
             .map(|(name, data_type, _)| (name.clone(), types::canonical_from_duckdb(data_type)))
@@ -485,7 +572,7 @@ impl ModelTarget for DuckDbDestination {
                     && r.columns
                         .iter()
                         .zip(&output)
-                        .all(|((n, t, _), (on, ot))| n == on && t == ot)
+                        .all(|((name, ty, _), (out_name, out_ty))| name == out_name && ty == out_ty)
             });
         // Replacing an object drops its comments; reloading a table in place keeps them.
         let kept = match (&existing, same_table) {
@@ -494,20 +581,20 @@ impl ModelTarget for DuckDbDestination {
         };
         let keyword = if model.view { "VIEW" } else { "TABLE" };
         let mut comments: Vec<String> = Vec::new();
-        if let Some(description) = model.description {
-            if kept.get(&None).map(String::as_str) != Some(description) {
-                comments.push(format!("COMMENT ON {keyword} {target} IS {};", literal(description)));
-            }
+        if let Some(description) = model.description
+            && kept.get(&None).map(String::as_str) != Some(description)
+        {
+            comments.push(format!("COMMENT ON {keyword} {target} IS {};", literal(description)));
         }
         for (column, _) in &output {
-            if let Some(text) = model.columns.get(column) {
-                if kept.get(&Some(column.clone())) != Some(text) {
-                    comments.push(format!(
-                        "COMMENT ON COLUMN {target}.{} IS {};",
-                        quote(column),
-                        literal(text)
-                    ));
-                }
+            if let Some(text) = model.columns.get(column)
+                && kept.get(&Some(column.clone())) != Some(text)
+            {
+                comments.push(format!(
+                    "COMMENT ON COLUMN {target}.{} IS {};",
+                    quote(column),
+                    literal(text)
+                ));
             }
         }
         let entry = catalog::TableEntry {
@@ -540,12 +627,12 @@ impl ModelTarget for DuckDbDestination {
         let catalog_update = self.catalog.table_statements(&entry)?;
 
         // A model that switched between table and view drops the old object first.
-        if let Some(relation) = &existing {
-            if relation.is_view != model.view {
-                let old = if relation.is_view { "VIEW" } else { "TABLE" };
-                conn.execute_batch(&format!("DROP {old} IF EXISTS {target}"))
-                    .map_err(fail)?;
-            }
+        if let Some(relation) = &existing
+            && relation.is_view != model.view
+        {
+            let old = if relation.is_view { "VIEW" } else { "TABLE" };
+            conn.execute_batch(&format!("DROP {old} IF EXISTS {target}"))
+                .map_err(fail)?;
         }
         let build = if model.view {
             format!("CREATE OR REPLACE VIEW {target} AS\n{body};")
@@ -571,10 +658,10 @@ impl ModelTarget for DuckDbDestination {
         let rows = if model.view {
             None
         } else {
-            let count: i64 = conn
+            let count: u64 = conn
                 .query_row(&format!("SELECT count(*) FROM {target}"), [], |r| r.get(0))
                 .map_err(fail)?;
-            Some(count as u64)
+            Some(count)
         };
         Ok(Materialized { rows, warnings })
     }
@@ -608,24 +695,25 @@ pub(crate) fn literal(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::pin_motherduck_host;
+    use super::HostPin;
 
-    /// One test, because it moves process-wide environment variables.
     #[test]
     fn haul_decides_which_motherduck_endpoint_the_extension_sees() {
-        std::env::remove_var("HAUL_MOTHERDUCK_HOST");
-        std::env::set_var("MOTHERDUCK_HOST", "pg.us-east-1-aws.motherduck.com");
-        pin_motherduck_host();
-        assert!(
-            std::env::var("MOTHERDUCK_HOST").is_err(),
+        let pg = "pg.us-east-1-aws.motherduck.com";
+        assert_eq!(
+            HostPin::decide(Some(pg), None),
+            HostPin::Clear(pg.to_string()),
             "a host haul did not ask for is cleared, so the extension uses its own"
         );
-
-        std::env::set_var("HAUL_MOTHERDUCK_HOST", "api.staging.example");
-        pin_motherduck_host();
-        assert_eq!(std::env::var("MOTHERDUCK_HOST").as_deref(), Ok("api.staging.example"));
-
-        std::env::remove_var("HAUL_MOTHERDUCK_HOST");
-        std::env::remove_var("MOTHERDUCK_HOST");
+        assert_eq!(
+            HostPin::decide(Some(pg), Some("api.staging.example")),
+            HostPin::Set("api.staging.example".to_string())
+        );
+        assert_eq!(HostPin::decide(None, None), HostPin::Keep);
+        assert_eq!(
+            HostPin::decide(Some(""), Some("")),
+            HostPin::Keep,
+            "empty values are unset"
+        );
     }
 }

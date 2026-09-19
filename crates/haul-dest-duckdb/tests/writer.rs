@@ -3,6 +3,8 @@
 //! file, and staging in memory with the file attached as the warehouse, which
 //! is how MotherDuck is written.
 
+#![expect(clippy::unwrap_used, reason = "a failed setup step should fail the test loudly")]
+
 use std::sync::Arc;
 
 use arrow::array::ArrayRef;
@@ -596,9 +598,10 @@ fn documentation_lands_as_comments_and_catalog_rows(staging: Staging) {
         f.text("select comment from duckdb_columns() where table_name = 'events' and column_name = 'payload'"),
         "What the client sent. [pii: email; references platform_public.accounts.id]"
     );
-    assert!(f
-        .text("select comment from duckdb_columns() where table_name = 'events' and column_name = '_haul_synced'")
-        .starts_with("When haul last wrote this row"));
+    assert!(
+        f.text("select comment from duckdb_columns() where table_name = 'events' and column_name = '_haul_synced'")
+            .starts_with("When haul last wrote this row")
+    );
     assert_eq!(
         f.text("select pii || ' ' || refers_to || ' ' || source_column || ' ' || source_type from _haul.columns where column_name = 'payload'"),
         "email platform_public.accounts.id payload jsonb"
@@ -716,10 +719,12 @@ fn context_reads_documentation_lineage_and_freshness(staging: Staging) {
     assert_eq!(names[1].0, "payload");
     let shape = raw.shape.as_ref().unwrap();
     assert_eq!(shape.ctes, vec!["recent"]);
-    assert!(shape
-        .tables
-        .iter()
-        .any(|t| t.name == "events" && t.alias.as_deref() == Some("e")));
+    assert!(
+        shape
+            .tables
+            .iter()
+            .any(|t| t.name == "events" && t.alias.as_deref() == Some("e"))
+    );
     let review = context::review(&warehouse, &raw, None);
     let rules: Vec<&str> = review.findings.iter().map(|f| f.rule).collect();
     assert_eq!(rules, vec!["model_exists", "deleted_rows_included", "personal_data"]);
@@ -788,4 +793,41 @@ fn context_needs_a_catalog_and_old_catalogs_gain_lineage() {
     );
     assert!(warehouse.relations.contains(&"main.things".to_string()));
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn opening_a_local_file_drops_stages_an_interrupted_run_left() {
+    let path = std::env::temp_dir()
+        .join(format!("haul-leftover-stages-{}.duckdb", std::process::id()))
+        .display()
+        .to_string();
+    let _ = std::fs::remove_file(&path);
+    {
+        let conn = duckdb::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE SCHEMA haul_stage; \
+             CREATE TABLE haul_stage.public__requests__run1 (id BIGINT); \
+             CREATE TABLE kept (id BIGINT);",
+        )
+        .unwrap();
+    }
+    drop(DuckDbDestination::open(&path).unwrap());
+
+    let conn = duckdb::Connection::open(&path).unwrap();
+    let stages: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'haul_stage'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stages, 0, "the leftover stage is gone");
+    let kept: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM information_schema.tables WHERE table_name = 'kept'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 1, "nothing outside haul_stage is touched");
 }
