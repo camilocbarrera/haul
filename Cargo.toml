@@ -23,8 +23,6 @@ publish = false
 
 # One lint policy for every crate; each opts in with `[lints] workspace = true`.
 # Exceptions are `#[expect(lint, reason = "...")]` at the site, never `#[allow]`.
-# Next to adopt, once the backlog is cleared: clippy::indexing_slicing (about
-# 170 sites) and clippy::expect_used.
 [workspace.lints.rust]
 missing_docs = "warn"
 unsafe_code = "deny"
@@ -40,6 +38,8 @@ cast_possible_wrap = "warn"
 cast_sign_loss = "warn"
 dbg_macro = "warn"
 exit = "warn"
+expect_used = "warn"
+indexing_slicing = "warn"
 mem_forget = "warn"
 print_stderr = "warn"
 print_stdout = "warn"

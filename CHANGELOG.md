@@ -93,9 +93,9 @@ never break.
 - Rust 2024 edition, resolver 3, a pinned toolchain (`rust-toolchain.toml`),
   and a checked minimum Rust version of 1.88. It was declared as 1.85, which
   no longer built.
-- A workspace lint policy: no `unsafe` without review, no `unwrap` outside
-  tests, no lossy numeric casts, `#[expect]` with a reason instead of
-  `#[allow]`.
+- A workspace lint policy: no `unsafe` without review, no `unwrap`,
+  `expect` or panicking index outside tests, no lossy numeric casts,
+  `#[expect]` with a reason instead of `#[allow]`.
 - CI on every pull request: formatting, clippy, tests on Linux and macOS with
   the Postgres integration tests against a real database, docs, MSRV,
   `cargo deny`, typos, and zizmor for the workflows. Actions are pinned to

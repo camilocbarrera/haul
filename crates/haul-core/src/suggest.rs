@@ -16,17 +16,22 @@ pub fn closest<'a>(input: &str, candidates: impl IntoIterator<Item = &'a str>) -
 /// Levenshtein distance over characters.
 fn distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut previous = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let substitution = previous + usize::from(ca != *cb);
-            previous = row[j + 1];
-            row[j + 1] = substitution.min(row[j] + 1).min(row[j + 1] + 1);
+    // One row of the edit matrix without its first cell, which is always the
+    // number of characters of `a` read so far.
+    let mut row: Vec<usize> = (1..=b.len()).collect();
+    let mut read = 0;
+    for ca in a.chars() {
+        let mut diagonal = read;
+        read += 1;
+        let mut left = read;
+        for (cb, cell) in b.iter().zip(row.iter_mut()) {
+            let above = *cell;
+            left = (diagonal + usize::from(ca != *cb)).min(left + 1).min(above + 1);
+            diagonal = above;
+            *cell = left;
         }
     }
-    row[b.len()]
+    row.last().copied().unwrap_or(read)
 }
 
 #[cfg(test)]

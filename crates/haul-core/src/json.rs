@@ -108,7 +108,12 @@ impl TimestampHints {
 
     /// No field is a timestamp.
     pub fn none() -> Self {
-        Self::strings_only(&[]).expect("empty pattern set")
+        Self {
+            patterns: Vec::new(),
+            numeric: GlobSet::empty(),
+            strings: GlobSet::empty(),
+            unit: EpochUnit::default(),
+        }
     }
 
     /// Whether a field is declared a timestamp, as a number or as a string.
@@ -209,7 +214,7 @@ impl JsonTableBuilder {
         let mut arrays: Vec<ArrayRef> = Vec::with_capacity(self.columns.len());
         for (name, canonical) in &self.columns {
             fields.push(types::field(name, canonical, true));
-            arrays.push(self.build_array(name, canonical, &rows));
+            arrays.push(self.build_array(name, canonical, &rows)?);
         }
         let schema = Arc::new(Schema::new(fields));
         Ok(Some(RecordBatch::try_new(schema, arrays)?))
@@ -239,9 +244,9 @@ impl JsonTableBuilder {
         }
     }
 
-    fn build_array(&self, name: &str, canonical: &CanonicalType, rows: &[Map<String, Value>]) -> ArrayRef {
+    fn build_array(&self, name: &str, canonical: &CanonicalType, rows: &[Map<String, Value>]) -> Result<ArrayRef> {
         let values = rows.iter().map(|r| r.get(name).filter(|v| !v.is_null()));
-        match canonical {
+        Ok(match canonical {
             CanonicalType::Boolean => {
                 let mut b = BooleanBuilder::with_capacity(rows.len());
                 values.for_each(|v| b.append_option(v.and_then(Value::as_bool)));
@@ -253,13 +258,13 @@ impl JsonTableBuilder {
                 let array = b.finish();
                 // Inference only produces Long; seeded narrower integers are
                 // cast so the array matches the field type.
-                arrow::compute::cast(&array, &canonical.arrow()).expect("integer widening cast")
+                arrow::compute::cast(&array, &canonical.arrow())?
             }
             CanonicalType::Float | CanonicalType::Double => {
                 let mut b = Float64Builder::with_capacity(rows.len());
                 values.for_each(|v| b.append_option(v.and_then(Value::as_f64)));
                 let array = b.finish();
-                arrow::compute::cast(&array, &canonical.arrow()).expect("float cast")
+                arrow::compute::cast(&array, &canonical.arrow())?
             }
             CanonicalType::Instant => {
                 let mut b = TimestampMicrosecondBuilder::with_capacity(rows.len()).with_timezone(UTC);
@@ -288,7 +293,7 @@ impl JsonTableBuilder {
                     arrow::compute::cast(&array, &canonical.arrow()).unwrap_or(array)
                 }
             }
-        }
+        })
     }
 }
 

@@ -61,21 +61,21 @@ pub fn parse(text: &str) -> Result<Cron> {
     };
 
     let parts: Vec<&str> = expression.split_whitespace().collect();
-    if parts.len() != 5 {
+    let &[minute, hour, day, month, weekday] = parts.as_slice() else {
         let names: Vec<&str> = SHORTHANDS.iter().map(|(name, _)| *name).collect();
         return Err(HaulError::validation(format!("{text:?} is not a schedule"))
             .with_fix(format!(
                 "Write one of {}, or a five-field cron expression in UTC like \"0 3 * * *\" (minute hour day month weekday).",
                 names.join(", ")
             )));
-    }
+    };
 
     Ok(Cron {
-        minute: field(parts[0], 0, 59, &[], text)?,
-        hour: field(parts[1], 0, 23, &[], text)?,
-        day: field(parts[2], 1, 31, &[], text)?,
-        month: field(parts[3], 1, 12, MONTHS, text)?,
-        weekday: field(parts[4], 0, 6, WEEKDAYS, text)?,
+        minute: field(minute, 0, 59, &[], text)?,
+        hour: field(hour, 0, 23, &[], text)?,
+        day: field(day, 1, 31, &[], text)?,
+        month: field(month, 1, 12, MONTHS, text)?,
+        weekday: field(weekday, 0, 6, WEEKDAYS, text)?,
         expression,
     })
 }
@@ -123,12 +123,7 @@ impl Cron {
             return (*name).to_string();
         }
         let parts: Vec<&str> = self.expression.split_whitespace().collect();
-        let (minute, hour, rest_any) = (
-            parts[0],
-            parts[1],
-            parts[2] == "*" && parts[3] == "*" && parts[4] == "*",
-        );
-        if rest_any {
+        if let &[minute, hour, "*", "*", "*"] = parts.as_slice() {
             if let (Some(step), "*") = (minute.strip_prefix("*/"), hour) {
                 return format!("every-{step}m");
             }

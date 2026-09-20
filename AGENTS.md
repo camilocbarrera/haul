@@ -74,7 +74,7 @@ the MotherDuck layout without an account.
 ## Conventions
 
 - Rust 2024. `rust-toolchain.toml` pins the toolchain for everyone and CI; `rust-version` (1.89) is the oldest compiler that builds haul, and CI checks it. Bump either deliberately.
-- `cargo fmt` and `cargo clippy --all-targets -- -D warnings` clean. The lint policy is `[workspace.lints]` in the root `Cargo.toml`: no `unsafe` outside a reviewed `#[expect(unsafe_code)]`, no `unwrap()` outside tests, no lossy `as` casts, no printing except through `Output`. An exception is `#[expect(lint, reason = "...")]` at the site; `#[allow]` is itself a lint error.
+- `cargo fmt` and `cargo clippy --all-targets -- -D warnings` clean. The lint policy is `[workspace.lints]` in the root `Cargo.toml`: no `unsafe` outside a reviewed `#[expect(unsafe_code)]`, no `unwrap()`, `expect()` or panicking index outside tests (use `get`, slice patterns or an error), no lossy `as` casts, no printing except through `Output`. An exception is `#[expect(lint, reason = "...")]` at the site; `#[allow]` is itself a lint error.
 - Async with tokio. Sources are async streams of `SourceBatch` (table name plus `RecordBatch`); one read can fill a root table and its child tables. Destination writers are sync and are called through `block_in_place`.
 - Arrow fields carry their canonical type in metadata (`types::field`, `types::canonical_of`). Build fields through those, never `Field::new` directly, or JSON columns turn into plain strings.
 - Integration tests use a mock HTTP server (wiremock) for REST and `HAUL_TEST_PG_URL` for Postgres; nothing reaches a real API. CLI behavior is tested through the real binary (`assert_cmd`) in `crates/haul-cli/tests/cli.rs`: a new command or flag gets a case there.

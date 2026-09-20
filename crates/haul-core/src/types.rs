@@ -204,11 +204,12 @@ impl CanonicalType {
 
 /// An Arrow field that remembers its canonical type.
 pub fn field(name: &str, canonical: &CanonicalType, nullable: bool) -> Field {
-    let mut metadata = HashMap::new();
-    metadata.insert(
-        CANONICAL_METADATA_KEY.to_string(),
-        serde_json::to_string(canonical).expect("canonical types always serialize"),
-    );
+    #[expect(
+        clippy::expect_used,
+        reason = "CanonicalType has only unit variants and integer fields, which serde_json always serializes"
+    )]
+    let json = serde_json::to_string(canonical).expect("canonical types always serialize");
+    let metadata = HashMap::from([(CANONICAL_METADATA_KEY.to_string(), json)]);
     Field::new(name, canonical.arrow(), nullable).with_metadata(metadata)
 }
 

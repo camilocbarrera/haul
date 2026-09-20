@@ -406,9 +406,9 @@ impl HaulConfig {
         // that against the names as derived, not as already rewritten, or
         // renaming the first one makes the second look unique.
         let derived: Vec<String> = schedules.iter().map(|s| s.name.clone()).collect();
-        for (index, schedule) in schedules.iter_mut().enumerate() {
-            if derived.iter().filter(|name| **name == derived[index]).count() > 1 {
-                schedule.name = format!("{}-{}", derived[index], index + 1);
+        for (index, (schedule, own)) in schedules.iter_mut().zip(&derived).enumerate() {
+            if derived.iter().filter(|name| *name == own).count() > 1 {
+                schedule.name = format!("{own}-{}", index + 1);
             }
         }
         Ok(schedules)
