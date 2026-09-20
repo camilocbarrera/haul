@@ -7,15 +7,10 @@ never break.
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-09-20
+
 ### Added
 
-- One verb per action, so no command name has to be inferred: `haul sync`
-  moves data (was `haul run`) and `haul build` materializes models (was
-  `haul models run`). The context commands became verbs of their own:
-  `haul search`, `haul describe` and `haul check` (were `haul context ...`),
-  and the MCP tools carry those same names (were `search_tables`,
-  `describe_table`, `check_sql`). The old names exit 3 naming the command that
-  replaced them, rebuilt from what was typed.
 - `haul status`: every pipeline that lands in the warehouse with its last sync
   and the streams whose last run failed, every model with its last build, and
   which models a sync has left stale. It runs nothing and opens the warehouse
@@ -55,6 +50,15 @@ never break.
   start time (`20260919021530_1a2b3c4d`), which is how a table's age is known.
 
 ### Changed
+
+- **Breaking:** one verb per action, so no command name has to be inferred.
+  `haul sync` moves data (was `haul run`) and `haul build` materializes models
+  (was `haul models run`); the context commands became verbs of their own,
+  `haul search`, `haul describe` and `haul check` (were `haul context ...`),
+  and the MCP tools carry those same names (were `search_tables`,
+  `describe_table`, `check_sql`). The old names exit 3 naming the command that
+  replaced them, rebuilt from what was typed, so a script or an agent's
+  instructions are one edit away.
 
 - Usage errors (an unknown flag, a missing argument) exit 3 with the JSON error
   shape and the usage line as the fix. They used to exit 2, which the contract
@@ -188,7 +192,8 @@ never break.
   tools over stdio (`haul mcp`).
 - Release tarballs for macOS arm64 and Linux x64, each with its DuckDB library.
 
-[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.4...HEAD
+[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.5...HEAD
+[0.0.5]: https://github.com/camilocbarrera/haul/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/camilocbarrera/haul/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/camilocbarrera/haul/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/camilocbarrera/haul/compare/v0.0.1...v0.0.2
