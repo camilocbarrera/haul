@@ -202,9 +202,9 @@ impl From<std::io::Error> for HaulError {
     }
 }
 
-impl From<serde_yaml::Error> for HaulError {
-    fn from(e: serde_yaml::Error) -> Self {
-        HaulError::config(format!("invalid yaml: {e}"))
+impl From<crate::yaml::Error> for HaulError {
+    fn from(e: crate::yaml::Error) -> Self {
+        HaulError::config(format!("invalid yaml: {}", crate::yaml::describe(&e)))
             .with_fix("Check the indentation and keys against examples/haul.yaml.")
             .with_source(e)
     }

@@ -201,9 +201,9 @@ mod tests {
     #[test]
     fn preset_round_trips_through_serde() {
         let yaml = "fivetran";
-        let p: Preset = serde_yaml::from_str(yaml).unwrap();
+        let p: Preset = crate::yaml::from_str(yaml).unwrap();
         assert_eq!(p, Preset::Fivetran);
-        assert_eq!(serde_yaml::to_string(&p).unwrap().trim(), "fivetran");
+        assert_eq!(crate::yaml::to_string(&p).unwrap().trim(), "fivetran");
     }
 
     #[test]

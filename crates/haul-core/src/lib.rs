@@ -27,5 +27,6 @@ pub mod sync;
 pub mod system_columns;
 pub mod tls;
 pub mod types;
+pub mod yaml;
 
 pub use error::{ErrorCode, HaulError, Result};

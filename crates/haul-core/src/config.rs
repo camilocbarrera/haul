@@ -353,7 +353,7 @@ impl HaulConfig {
 
     /// Parses and validates YAML. Placeholders stay unresolved.
     pub fn parse(raw: &str) -> Result<Self> {
-        let config: HaulConfig = serde_yaml::from_str(raw)?;
+        let config: HaulConfig = crate::yaml::from_str(raw)?;
         config.validate()?;
         Ok(config)
     }
@@ -529,22 +529,21 @@ pub fn resolve_placeholders(text: &str) -> Result<String> {
 /// Names of every placeholder in the string values of a YAML document,
 /// ignoring comments, in document order.
 pub fn yaml_placeholder_names(text: &str) -> Result<Vec<String>> {
-    fn walk(value: &serde_yaml::Value, names: &mut Vec<String>) {
+    fn walk(value: &serde_json::Value, names: &mut Vec<String>) {
         match value {
-            serde_yaml::Value::String(s) => {
+            serde_json::Value::String(s) => {
                 for name in placeholder_names(s) {
                     if !names.contains(&name) {
                         names.push(name);
                     }
                 }
             }
-            serde_yaml::Value::Sequence(items) => items.iter().for_each(|v| walk(v, names)),
-            serde_yaml::Value::Mapping(map) => map.values().for_each(|v| walk(v, names)),
-            serde_yaml::Value::Tagged(tagged) => walk(&tagged.value, names),
+            serde_json::Value::Array(items) => items.iter().for_each(|v| walk(v, names)),
+            serde_json::Value::Object(map) => map.values().for_each(|v| walk(v, names)),
             _ => {}
         }
     }
-    let document: serde_yaml::Value = serde_yaml::from_str(text)?;
+    let document: serde_json::Value = crate::yaml::from_str(text)?;
     let mut names = Vec::new();
     walk(&document, &mut names);
     Ok(names)
@@ -594,7 +593,7 @@ destinations:
     path: ./haul.duckdb
 pipelines: {}
 "#;
-        let config: HaulConfig = serde_yaml::from_str(text).expect("parses");
+        let config: HaulConfig = crate::yaml::from_str(text).expect("parses");
         assert_eq!(
             config.sources["clerk"].rest_manifest("clerk").unwrap(),
             RestManifest::Builtin("clerk")
@@ -760,7 +759,7 @@ mod schedule_tests {
             "version: 1\nsources:\n  app:\n    type: postgres\n    url: postgres://x\n\
              destinations:\n  local:\n    type: duckdb\n    path: ./haul.duckdb\npipelines:\n{pipelines}"
         );
-        serde_yaml::from_str(&text).expect("parses")
+        crate::yaml::from_str(&text).expect("parses")
     }
 
     #[test]

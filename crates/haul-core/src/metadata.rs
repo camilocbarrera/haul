@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn table_docs_apply_to_matching_columns_and_parse_from_yaml() {
-        let docs: TableDocs = serde_yaml::from_str(
+        let docs: TableDocs = crate::yaml::from_str(
             "description: One row per user.\ncolumns:\n  email: { description: Primary email, format: email }\n  missing: { pii: name }\n",
         )
         .unwrap();
@@ -292,6 +292,6 @@ mod tests {
         assert!(table.columns[0].meta.is_empty());
         assert_eq!(table.columns[1].meta.format, Some(Format::Email));
         assert_eq!(table.late_column_docs["missing"].pii, Some(Pii::Name));
-        assert!(serde_yaml::from_str::<TableDocs>("columns: { a: { colour: red } }").is_err());
+        assert!(crate::yaml::from_str::<TableDocs>("columns: { a: { colour: red } }").is_err());
     }
 }

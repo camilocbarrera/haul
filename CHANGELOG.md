@@ -42,6 +42,13 @@ never break.
   connectors already did. It used to exit 3.
 - `connector validate` warns about `rate_limit.respect` on a stream, which
   is ignored: those headers apply to the whole connector.
+- YAML is parsed by serde-saphyr instead of the archived serde_yaml, through
+  one module (`haul_core::yaml`). Every haul.yaml, manifest, docs file and
+  the Clerk, GitHub and Stripe OpenAPI specs parse to the same values as
+  before. Only `true` and `false` are booleans (YAML 1.2), a duplicate key is
+  an error, and errors are one line with line and column. One difference: an
+  unquoted number with a leading zero (`017`) in an OpenAPI spec now reads as
+  a number, where it used to stay a string. The minimum Rust is 1.89.
 
 ### Fixed
 
@@ -72,6 +79,9 @@ never break.
   `haul doctor` used to print those two in full.
 - The DuckDB library that ships in releases is checked against a pinned
   sha256 when it is downloaded.
+- YAML is parsed under a budget (nodes, depth, aliases), so a YAML bomb in a
+  config or manifest fails fast instead of exhausting memory; the parser has
+  no unsafe code.
 - `MOTHERDUCK_HOST` is pinned once, before haul starts any thread, instead of
   being rewritten while other threads could read the environment.
 
