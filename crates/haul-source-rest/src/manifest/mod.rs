@@ -735,9 +735,10 @@ pub struct Expectation {
     pub min_parent_calls: Option<u64>,
 }
 
-/// The JSON Schema of a manifest, for editors and agents.
-pub fn json_schema() -> Value {
-    serde_json::to_value(schemars::schema_for!(Manifest)).expect("schema serializes")
+/// The JSON Schema of a manifest, for editors and agents. Serializing (not
+/// `Schema::to_value`) puts `$schema`, `title` and `description` first.
+pub fn json_schema() -> Result<Value> {
+    Ok(serde_json::to_value(schemars::schema_for!(Manifest))?)
 }
 
 #[cfg(test)]
@@ -783,7 +784,7 @@ mod tests {
 
     #[test]
     fn schema_mentions_every_stream_field() {
-        let schema = json_schema().to_string();
+        let schema = json_schema().unwrap().to_string();
         for field in [
             "incremental",
             "flatten",

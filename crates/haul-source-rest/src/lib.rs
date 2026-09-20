@@ -37,7 +37,7 @@ use crate::http::Transport;
 use crate::http::cassette::{RecordingTransport, ReplayTransport, Scrub};
 use crate::http::client::{Client, RateLimiter, ResolvedAuth};
 use crate::http::live::LiveTransport;
-use crate::manifest::{Auth, Connector, Issue, KeyLocation, Manifest, Validation, compile};
+use crate::manifest::{Auth, Connector, Issue, KeyLocation, Manifest, compile};
 use crate::metrics::{Metrics, StreamMetrics};
 
 /// Where HTTP goes.
@@ -214,21 +214,25 @@ fn summaries(connector: &Connector) -> Vec<StreamSummary> {
         .collect()
 }
 
-fn invalid(path: &Path, validation: &Validation) -> HaulError {
-    let first = &validation.errors[0];
-    HaulError::validation(format!(
-        "manifest {} is invalid: {} at {}{}",
-        path.display(),
-        first.message,
-        if first.pointer.is_empty() { "/" } else { &first.pointer },
-        if validation.errors.len() > 1 {
-            format!(" (and {} more)", validation.errors.len() - 1)
-        } else {
-            String::new()
-        }
-    ))
-    .with_fix(first.fix.clone().unwrap_or_default())
-    .with_next_action(format!("haul connector validate {}", path.display()))
+fn invalid(path: &Path, errors: &[Issue]) -> HaulError {
+    let validate = format!("haul connector validate {}", path.display());
+    let error = match errors.split_first() {
+        Some((first, rest)) => HaulError::validation(format!(
+            "manifest {} is invalid: {} at {}{}",
+            path.display(),
+            first.message,
+            if first.pointer.is_empty() { "/" } else { &first.pointer },
+            if rest.is_empty() {
+                String::new()
+            } else {
+                format!(" (and {} more)", rest.len())
+            }
+        ))
+        .with_fix(first.fix.clone().unwrap_or_default()),
+        None => HaulError::validation(format!("manifest {} is invalid", path.display()))
+            .with_fix(format!("Run `{validate}` to see what is wrong.")),
+    };
+    error.with_next_action(validate)
 }
 
 impl RestSource {
@@ -236,15 +240,7 @@ impl RestSource {
     /// an invalid manifest and, over live HTTP, on a missing secret.
     pub fn open(manifest_path: &Path, options: RestOptions) -> Result<Self> {
         let (_, parsed) = Manifest::load(manifest_path)?;
-        let manifest = parsed.map_err(|issue| {
-            invalid(
-                manifest_path,
-                &Validation {
-                    errors: vec![issue],
-                    warnings: vec![],
-                },
-            )
-        })?;
+        let manifest = parsed.map_err(|issue| invalid(manifest_path, &[issue]))?;
         let docs = manifest::docs::ConnectorDocs::load(manifest_path)?.unwrap_or_default();
         Self::from_manifest(manifest, docs, manifest_path, options)
     }
@@ -264,7 +260,7 @@ impl RestSource {
         options: RestOptions,
     ) -> Result<Self> {
         let (connector, validation) = compile(&manifest);
-        let mut connector = connector.ok_or_else(|| invalid(manifest_path, &validation))?;
+        let mut connector = connector.ok_or_else(|| invalid(manifest_path, &validation.errors))?;
         connector.docs = docs;
 
         let scrub = Scrub {
@@ -312,16 +308,13 @@ impl RestSource {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let shared = Arc::new(RateLimiter::new(connector.default_rate_limit.as_ref().map(|r| r.rps)));
-        let limiters: HashMap<String, Arc<RateLimiter>> = connector
+        let shared_limiter = RateLimiter::new(connector.default_rate_limit.as_ref().map(|r| r.rps));
+        let limiters: HashMap<String, RateLimiter> = connector
             .streams
             .values()
-            .map(|s| {
-                let limiter = match &s.rate_limit {
-                    Some(rl) => Arc::new(RateLimiter::new(Some(rl.rps))),
-                    None => shared.clone(),
-                };
-                (s.name.clone(), limiter)
+            .filter_map(|s| {
+                let rl = s.rate_limit.as_ref()?;
+                Some((s.name.clone(), RateLimiter::new(Some(rl.rps))))
             })
             .collect();
 
@@ -341,6 +334,7 @@ impl RestSource {
                 client,
                 metrics,
                 limiters,
+                shared_limiter,
                 live,
             }),
             manifest,
@@ -354,15 +348,7 @@ impl RestSource {
     /// or `tests/cassettes/<name>.json` next to it.
     pub fn default_cassette(manifest_path: &Path) -> Result<PathBuf> {
         let (_, parsed) = Manifest::load(manifest_path)?;
-        let manifest = parsed.map_err(|issue| {
-            invalid(
-                manifest_path,
-                &Validation {
-                    errors: vec![issue],
-                    warnings: vec![],
-                },
-            )
-        })?;
+        let manifest = parsed.map_err(|issue| invalid(manifest_path, &[issue]))?;
         let dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
         Ok(match manifest.tests.as_ref().and_then(|t| t.cassette.clone()) {
             Some(p) => dir.join(p),
@@ -449,25 +435,27 @@ fn resolve_auth(connector: &Connector) -> Result<ResolvedAuth> {
 }
 
 fn base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b: [u8; 3] = std::array::from_fn(|i| chunk.get(i).copied().unwrap_or(0));
         let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
-        out.push(TABLE[(n >> 18) as usize & 63] as char);
-        out.push(TABLE[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[n as usize & 63] as char
-        } else {
-            '='
-        });
+        out.push(base64_symbol(n >> 18));
+        out.push(base64_symbol(n >> 12));
+        out.push(if chunk.len() > 1 { base64_symbol(n >> 6) } else { '=' });
+        out.push(if chunk.len() > 2 { base64_symbol(n) } else { '=' });
     }
     out
+}
+
+/// The base64 symbol for the low six bits of `n`.
+fn base64_symbol(n: u32) -> char {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "six bits index at most 63, and the table has 64 entries"
+    )]
+    let symbol = TABLE[n as usize & 63];
+    char::from(symbol)
 }
 
 #[async_trait]

@@ -83,7 +83,7 @@ enum Part<'a> {
 fn scan<'a>(text: &'a str, mut f: impl FnMut(Part<'a>)) {
     let mut rest = text;
     while let Some(open) = rest.find('{') {
-        let is_secret = open > 0 && rest.as_bytes()[open - 1] == b'$';
+        let is_secret = rest[..open].ends_with('$');
         let Some(close_rel) = rest[open..].find('}') else { break };
         let close = open + close_rel;
         if is_secret {

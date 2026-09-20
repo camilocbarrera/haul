@@ -69,18 +69,31 @@ pub(crate) fn set(object: &mut Map<String, Value>, path: &str, value: Value) {
         None => {
             object.insert(trimmed.to_string(), value);
         }
-        Some((parent, last)) => {
-            let mut current = object;
-            for segment in parent.split('.') {
-                let entry = current
-                    .entry(segment.to_string())
-                    .or_insert_with(|| Value::Object(Map::new()));
-                if !entry.is_object() {
-                    *entry = Value::Object(Map::new());
-                }
-                current = entry.as_object_mut().expect("just made an object");
-            }
-            current.insert(last.to_string(), value);
+        Some((parent, last)) => set_under(object, parent.split('.'), last, value),
+    }
+}
+
+/// Sets `value` at `last` inside the objects named by `parents`, replacing any
+/// value on the way that is not an object.
+fn set_under<'a>(
+    object: &mut Map<String, Value>,
+    mut parents: impl Iterator<Item = &'a str>,
+    last: &str,
+    value: Value,
+) {
+    let Some(segment) = parents.next() else {
+        object.insert(last.to_string(), value);
+        return;
+    };
+    match object
+        .entry(segment.to_string())
+        .or_insert_with(|| Value::Object(Map::new()))
+    {
+        Value::Object(child) => set_under(child, parents, last, value),
+        other => {
+            let mut child = Map::new();
+            set_under(&mut child, parents, last, value);
+            *other = Value::Object(child);
         }
     }
 }

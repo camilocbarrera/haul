@@ -30,7 +30,10 @@ pub(crate) struct Runtime {
     pub connector: Connector,
     pub client: Client,
     pub metrics: Arc<Metrics>,
-    pub limiters: HashMap<String, Arc<RateLimiter>>,
+    /// Limiters of the streams that set their own `rate_limit`.
+    pub limiters: HashMap<String, RateLimiter>,
+    /// The connector's limiter, shared by every other stream.
+    pub shared_limiter: RateLimiter,
     /// False when replaying: secrets in stream headers may be unresolvable.
     pub live: bool,
 }
@@ -45,10 +48,7 @@ impl Runtime {
     }
 
     fn limiter(&self, stream: &str) -> &RateLimiter {
-        self.limiters
-            .get(stream)
-            .map(Arc::as_ref)
-            .expect("every stream has a limiter")
+        self.limiters.get(stream).unwrap_or(&self.shared_limiter)
     }
 }
 
@@ -280,8 +280,16 @@ async fn parent_records(
     now: DateTime<Utc>,
 ) -> Result<Vec<Value>> {
     let parent_stream = rt.stream(parent)?;
-    if parent_stream.parent.is_some() {
-        return Box::pin(nested_parent_records(rt, parent_stream, on_behalf_of, limit, now)).await;
+    if let Some(grandparent) = parent_stream.parent.as_deref() {
+        return Box::pin(nested_parent_records(
+            rt,
+            parent_stream,
+            grandparent,
+            on_behalf_of,
+            limit,
+            now,
+        ))
+        .await;
     }
     let window = Window::default();
     let mut walker = PageWalker::new(rt, parent_stream, None, &window, None, on_behalf_of, now);
@@ -301,11 +309,11 @@ async fn parent_records(
 async fn nested_parent_records(
     rt: &Runtime,
     stream: &CompiledStream,
+    grandparent: &str,
     on_behalf_of: &str,
     limit: Option<usize>,
     now: DateTime<Utc>,
 ) -> Result<Vec<Value>> {
-    let grandparent = stream.parent.as_deref().expect("checked by caller");
     let grandparents = Box::pin(parent_records(rt, grandparent, on_behalf_of, None, now)).await?;
     let window = Window::default();
     let mut out = Vec::new();

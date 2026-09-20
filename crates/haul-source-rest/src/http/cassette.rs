@@ -3,7 +3,7 @@
 //! never reach the file; query parameters that carry keys are redacted, and
 //! response fields listed in `tests.redact` are replaced by a stable hash.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -163,17 +163,17 @@ impl Cassette {
         Ok(cassette)
     }
 
-    fn response_for(response: &RecordedResponse) -> HttpResponse {
+    fn response_for(response: &RecordedResponse) -> Result<HttpResponse> {
         let body = match &response.body {
             Value::String(s) => s.clone().into_bytes(),
             Value::Null => Vec::new(),
-            other => serde_json::to_vec(other).expect("json serializes"),
+            other => serde_json::to_vec(other)?,
         };
-        HttpResponse {
+        Ok(HttpResponse {
             status: response.status,
             headers: response.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
             body,
-        }
+        })
     }
 }
 
@@ -249,18 +249,18 @@ pub(crate) struct ReplayTransport {
     cassette: Cassette,
     path: PathBuf,
     scrub: Scrub,
-    used: Mutex<Vec<bool>>,
+    /// Positions of the interactions already answered.
+    used: Mutex<HashSet<usize>>,
 }
 
 impl ReplayTransport {
     pub(crate) fn open(path: &Path, scrub: Scrub) -> Result<Self> {
         let cassette = Cassette::load(path)?;
-        let used = vec![false; cassette.interactions.len()];
         Ok(Self {
             cassette,
             path: path.to_path_buf(),
             scrub,
-            used: Mutex::new(used),
+            used: Mutex::new(HashSet::new()),
         })
     }
 
@@ -277,23 +277,21 @@ impl Transport for ReplayTransport {
             .used
             .lock()
             .map_err(|_| HaulError::internal("cassette lock poisoned"))?;
-        let matches: Vec<usize> = self
+        let matches: Vec<(usize, &Interaction)> = self
             .cassette
             .interactions
             .iter()
             .enumerate()
             .filter(|(_, i)| i.request == wanted)
-            .map(|(n, _)| n)
             .collect();
         let chosen = matches
             .iter()
-            .copied()
-            .find(|n| !used[*n])
-            .or_else(|| matches.last().copied());
+            .find(|(n, _)| !used.contains(n))
+            .or_else(|| matches.last());
         match chosen {
-            Some(n) => {
-                used[n] = true;
-                Ok(Cassette::response_for(&self.cassette.interactions[n].response))
+            Some(&(n, interaction)) => {
+                used.insert(n);
+                Cassette::response_for(&interaction.response)
             }
             None => {
                 let near: Vec<String> = self

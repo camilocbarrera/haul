@@ -1,7 +1,11 @@
 //! RestSource against a local mock HTTP server: real requests, real
 //! pagination, no external network.
 
-#![expect(clippy::unwrap_used, reason = "a failed setup step should fail the test loudly")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed setup step should fail the test loudly"
+)]
 
 use std::collections::HashMap;
 use std::path::PathBuf;
