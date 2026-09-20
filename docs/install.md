@@ -67,7 +67,7 @@ An agent working in a dashboard repo needs `haul` on PATH and a read-only
 token, and nothing else: no haul.yaml, no source credentials.
 
 ```sh
-haul context search "mcp calls per organization" --warehouse md:croma --env-file .env.local
+haul search "mcp calls per organization" --warehouse md:croma --env-file .env.local
 claude mcp add haul -- haul mcp --warehouse md:croma --env-file .env.local
 ```
 

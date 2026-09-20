@@ -68,11 +68,11 @@ fn help_states_the_exit_codes() {
 #[test]
 fn a_bad_flag_is_a_usage_error_with_the_usage_as_the_fix() {
     let dir = tempfile::tempdir().unwrap();
-    let doc = json(haul(dir.path()).args(["run", "--no-such-flag"]), 3);
+    let doc = json(haul(dir.path()).args(["sync", "--no-such-flag"]), 3);
     assert_eq!(doc["ok"], false);
     assert_eq!(doc["error"]["code"], "validation");
     assert!(doc["error"]["message"].as_str().unwrap().contains("--no-such-flag"));
-    assert!(doc["error"]["fix"].as_str().unwrap().starts_with("Usage: haul run"));
+    assert!(doc["error"]["fix"].as_str().unwrap().starts_with("Usage: haul sync"));
 }
 
 #[test]
@@ -150,7 +150,7 @@ fn a_missing_secret_exits_2_for_any_source() {
         ("app_to_local", "APP_DATABASE_URL"),
         ("clerk_to_local", "CLERK_SECRET_KEY"),
     ] {
-        let doc = json(haul(dir.path()).env_remove(secret).args(["run", pipeline]), 2);
+        let doc = json(haul(dir.path()).env_remove(secret).args(["sync", pipeline]), 2);
         assert_eq!(doc["error"]["code"], "auth", "{pipeline}: {doc}");
         assert!(doc.to_string().contains(secret), "{pipeline} names {secret}: {doc}");
     }
@@ -235,11 +235,200 @@ fn completions_print_a_script_for_the_shell() {
         .stdout(contains("_haul()"));
 }
 
+/// A project with two models, one reading the other, and no warehouse: enough
+/// for the commands that only read the project.
+fn project_with_models(dir: &Path) {
+    haul(dir).args(["init", "--connector", "clerk"]).assert().success();
+    let config = dir.join("haul.yaml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("\nmodels:\n  destination: local\n  path: models\n  schema: analytics\n");
+    std::fs::write(&config, text).unwrap();
+    let models = dir.join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(
+        models.join("identity.sql"),
+        "select * from {{ source('clerk', 'organizations') }}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        models.join("overview.sql"),
+        "-- materialized: view\nselect * from {{ ref('identity') }}\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn model_selectors_read_the_lineage() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_models(dir.path());
+    let names = |doc: &Value| {
+        doc["models"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["name"].as_str().unwrap().to_string())
+            .collect::<Vec<String>>()
+    };
+
+    let all = json(haul(dir.path()).args(["models", "list"]), 0);
+    assert_eq!(names(&all), vec!["identity", "overview"]);
+    let upstream = json(haul(dir.path()).args(["models", "list", "-s", "+overview"]), 0);
+    assert_eq!(names(&upstream), vec!["identity", "overview"]);
+    let one = json(haul(dir.path()).args(["models", "list", "--select", "identity"]), 0);
+    assert_eq!(names(&one), vec!["identity"]);
+    let from_source = json(haul(dir.path()).args(["models", "list", "-s", "source:clerk+"]), 0);
+    assert_eq!(names(&from_source), vec!["identity", "overview"]);
+    let kept = json(haul(dir.path()).args(["models", "list", "--exclude", "identity"]), 0);
+    assert_eq!(names(&kept), vec!["overview"]);
+
+    let typo = json(haul(dir.path()).args(["build", "-s", "identy"]), 3);
+    assert!(
+        typo["error"]["fix"]
+            .as_str()
+            .unwrap()
+            .contains("Did you mean identity?")
+    );
+}
+
+#[test]
+fn models_compile_without_a_warehouse() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_models(dir.path());
+    let doc = json(haul(dir.path()).args(["models", "compile", "-s", "overview"]), 0);
+    let model = &doc["models"][0];
+    assert_eq!(model["name"], "overview");
+    assert_eq!(model["materialized"], "view");
+    assert!(
+        model["sql"].as_str().unwrap().contains(r#""analytics"."identity""#),
+        "{doc}"
+    );
+    assert_eq!(model["reads"][0], "analytics.identity");
+}
+
+#[test]
+fn renamed_commands_name_the_verb_that_replaced_them() {
+    let dir = tempfile::tempdir().unwrap();
+    for (typed, was, fix, now) in [
+        (
+            vec!["run", "app_to_local"],
+            "haul run moved",
+            "haul sync <pipeline>",
+            "haul sync app_to_local",
+        ),
+        (
+            vec!["models", "run", "-s", "org_overview"],
+            "haul models run moved",
+            "haul build",
+            "haul build -s org_overview",
+        ),
+        (
+            vec!["context", "search", "mcp", "calls"],
+            "haul context moved",
+            "haul search",
+            "haul search mcp calls",
+        ),
+    ] {
+        let doc = json(haul(dir.path()).args(&typed), 3);
+        assert_eq!(doc["error"]["code"], "validation", "{doc}");
+        assert_eq!(doc["error"]["message"], was, "the error names what was typed: {doc}");
+        assert!(doc["error"]["fix"].as_str().unwrap().contains(fix), "{doc}");
+        assert_eq!(doc["error"]["next_actions"][0], now, "{doc}");
+    }
+}
+
+#[test]
+fn status_reads_the_project_without_running_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_models(dir.path());
+    // A model that reads nothing builds without a source, so the warehouse and
+    // its catalog exist with no network and no credentials.
+    std::fs::write(dir.path().join("models").join("constant.sql"), "select 1 as n\n").unwrap();
+    let built = json(haul(dir.path()).args(["build", "-s", "constant"]), 0);
+    assert_eq!(built["models"][0]["status"], "ok", "{built}");
+
+    let doc = json(haul(dir.path()).arg("status"), 0);
+    let pipelines = doc["pipelines"].as_array().unwrap();
+    let clerk = pipelines
+        .iter()
+        .find(|p| p["pipeline"] == "clerk_to_local")
+        .expect("every pipeline that lands here is listed");
+    assert!(clerk["last_synced_at"].is_null(), "nothing has synced yet: {doc}");
+    let model = doc["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["model"] == "analytics.constant")
+        .expect("the model it just built");
+    assert!(model["built_at"].is_string(), "{doc}");
+    assert_eq!(model["stale"], false, "nothing upstream has synced since: {doc}");
+}
+
+#[test]
+fn status_reports_a_stream_whose_last_run_failed() {
+    use haul_core::state::StreamState;
+
+    let dir = tempfile::tempdir().unwrap();
+    project_with_models(dir.path());
+    std::fs::write(dir.path().join("models").join("constant.sql"), "select 1 as n\n").unwrap();
+    json(haul(dir.path()).args(["build", "-s", "constant"]), 0);
+
+    // What a failed sync leaves behind, written the way the run path writes it.
+    let landed_at = chrono::DateTime::parse_from_rfc3339("2026-09-19T14:02:11Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    {
+        let warehouse = dir.path().join("haul.duckdb");
+        let dest = haul_dest_duckdb::DuckDbDestination::open(warehouse.to_str().unwrap()).unwrap();
+        let landed = StreamState {
+            last_run_at: Some(landed_at),
+            ..Default::default()
+        };
+        let failed = landed.failed(
+            chrono::Utc::now(),
+            &haul_core::error::HaulError::load("connection refused"),
+        );
+        haul_core::destination::Destination::state(&dest)
+            .expect("duckdb keeps state")
+            .save_stream("app_to_local", "public.requests", &failed)
+            .unwrap();
+    }
+
+    let doc = json(haul(dir.path()).arg("status"), 0);
+    let app = doc["pipelines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pipeline"] == "app_to_local")
+        .expect("the pipeline is listed");
+    assert_eq!(app["failing"][0]["stream"], "public.requests", "{doc}");
+    assert_eq!(app["failing"][0]["error"], "connection refused", "{doc}");
+    assert_eq!(
+        app["last_synced_at"], "2026-09-19T14:02:11Z",
+        "the failure wrote the row; freshness is still the last run that landed: {doc}"
+    );
+    let clerk = doc["pipelines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pipeline"] == "clerk_to_local")
+        .unwrap();
+    assert!(
+        clerk["failing"].is_null(),
+        "a pipeline with no failures says nothing: {doc}"
+    );
+}
+
 #[test]
 fn man_pages_cover_every_command() {
     let dir = tempfile::tempdir().unwrap();
     haul(dir.path()).args(["man", "man1"]).assert().success();
-    for page in ["haul.1", "haul-run.1", "haul-connector-test.1", "haul-completions.1"] {
+    for page in [
+        "haul.1",
+        "haul-sync.1",
+        "haul-build.1",
+        "haul-connector-test.1",
+        "haul-completions.1",
+    ] {
         assert!(dir.path().join("man1").join(page).exists(), "{page}");
     }
 }

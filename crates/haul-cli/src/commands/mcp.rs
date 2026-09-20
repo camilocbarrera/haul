@@ -28,9 +28,9 @@ haul documents the warehouse it fills: what every table and column means, which 
 source it came from, how fresh it is, and what is built from it.
 
 Before writing SQL against this warehouse:
-1. search_tables with the question in plain words.
-2. describe_table on the table you picked, to learn what its columns mean.
-3. check_sql on the query you wrote, and fix every error and warning.
+1. search with the question in plain words.
+2. describe on the table you picked, to learn what its columns mean.
+3. check on the query you wrote, and fix every error and warning.
 
 Read models before the synced tables they are built from: a model already \
 applies the definitions the team agreed on. When no model fits the question, \
@@ -97,7 +97,7 @@ impl Server {
         let arguments = params.and_then(|p| p.get("arguments"));
         let argument = |key: &str| arguments.and_then(|a| a.get(key)).and_then(Value::as_str);
         let result = match name {
-            "search_tables" => match argument("query") {
+            "search" => match argument("query") {
                 Some(query) => {
                     let limit = arguments
                         .and_then(|a| a.get("limit"))
@@ -106,15 +106,15 @@ impl Server {
                         .clamp(1, 50) as usize;
                     self.search(query, limit)
                 }
-                None => Err(missing("query", "search_tables takes the question as plain words.")),
+                None => Err(missing("query", "search takes the question as plain words.")),
             },
-            "describe_table" => match argument("table") {
+            "describe" => match argument("table") {
                 Some(table) => self.describe(table),
-                None => Err(missing("table", "describe_table takes one schema.table name.")),
+                None => Err(missing("table", "describe takes one schema.table name.")),
             },
-            "check_sql" => match argument("sql") {
+            "check" => match argument("sql") {
                 Some(sql) => self.check(sql),
-                None => Err(missing("sql", "check_sql takes one SELECT statement.")),
+                None => Err(missing("sql", "check takes one SELECT statement.")),
             },
             "" => Err(missing("name", "tools/call takes the name of a tool.")),
             other => Err(HaulError::config(format!("this server has no tool {other}"))
@@ -192,7 +192,7 @@ fn initialize(params: Option<&Value>) -> Value {
 fn tools() -> Value {
     json!([
         {
-            "name": "search_tables",
+            "name": "search",
             "title": "Search the warehouse",
             "description": "Find which tables and models answer a question, ranked, with the columns that matched. \
     Models rank above the synced tables they are built from. Start here before writing SQL.",
@@ -210,7 +210,7 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
         },
         {
-            "name": "describe_table",
+            "name": "describe",
             "title": "Describe a table",
             "description": "Everything haul knows about one table or model: what it is, what every column means \
     and whether it holds personal data, which source and pipeline it comes from, when it last synced, what it reads \
@@ -228,7 +228,7 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
         },
         {
-            "name": "check_sql",
+            "name": "check",
             "title": "Check a query",
             "description": "Review one SELECT before it ships: whether the warehouse can plan it, whether it reads \
     a raw table a model is already built from, whether it leaves in rows deleted at the source, and whether it touches \
@@ -297,6 +297,8 @@ mod tests {
                 source_table: None,
                 primary_key: vec![],
                 last_synced_at: Some("2026-09-17T19:00:00Z".into()),
+                built_at: None,
+                stale: None,
                 data_as_of: None,
                 reads: vec![],
                 read_by: vec![],
@@ -372,7 +374,7 @@ mod tests {
             response["result"]["instructions"]
                 .as_str()
                 .expect("instructions")
-                .contains("search_tables")
+                .contains("search")
         );
     }
 
@@ -400,7 +402,7 @@ mod tests {
             .expect("a request is answered");
         let tools = response["result"]["tools"].as_array().expect("tools");
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap_or_default()).collect();
-        assert_eq!(names, ["search_tables", "describe_table", "check_sql"]);
+        assert_eq!(names, ["search", "describe", "check"]);
         for tool in tools {
             assert_eq!(tool["inputSchema"]["type"], "object");
             assert!(tool["annotations"]["readOnlyHint"].as_bool().unwrap_or(false));
@@ -412,7 +414,7 @@ mod tests {
         let response = server()
             .respond(
                 r#"{"jsonrpc":"2.0","id":3,"method":"tools/call",
-                    "params":{"name":"search_tables","arguments":{"query":"mcp calls"}}}"#,
+                    "params":{"name":"search","arguments":{"query":"mcp calls"}}}"#,
             )
             .expect("a request is answered");
         assert_eq!(response["result"]["isError"], false);
@@ -425,7 +427,7 @@ mod tests {
         let response = server()
             .respond(
                 r#"{"jsonrpc":"2.0","id":4,"method":"tools/call",
-                    "params":{"name":"describe_table","arguments":{"table":"api_call"}}}"#,
+                    "params":{"name":"describe","arguments":{"table":"api_call"}}}"#,
             )
             .expect("a request is answered");
         assert_eq!(response["result"]["isError"], true);
@@ -440,7 +442,7 @@ mod tests {
         let response = server()
             .respond(
                 r#"{"jsonrpc":"2.0","id":5,"method":"tools/call",
-                    "params":{"name":"check_sql","arguments":{"sql":"select * from platform_public.requests"}}}"#,
+                    "params":{"name":"check","arguments":{"sql":"select * from platform_public.requests"}}}"#,
             )
             .expect("a request is answered");
         let document = text(&response);
@@ -457,7 +459,7 @@ mod tests {
     #[test]
     fn a_missing_argument_comes_back_as_a_tool_error() {
         let response = server()
-            .respond(r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"search_tables"}}"#)
+            .respond(r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"search"}}"#)
             .expect("a request is answered");
         assert_eq!(response["result"]["isError"], true);
         assert_eq!(text(&response)["error"]["message"], "this call has no query argument");

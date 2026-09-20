@@ -15,7 +15,7 @@ Leave out credentials, tokens and customer data.
   `haul_core::env::lookup`. `docs/cli-contract.md` lists the rules.
 - Connections use rustls with the Mozilla root set. There is no OpenSSL, and
   `deny.toml` keeps it out.
-- `haul context` and `haul mcp` open the warehouse read-only.
+- `haul status`, `haul search`, `haul describe`, `haul check` and `haul mcp` open the warehouse read-only.
 - Every dependency is checked against the RustSec advisory database
   (`cargo deny check`) on each pull request.
 

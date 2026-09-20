@@ -9,8 +9,35 @@ never break.
 
 ### Added
 
+- One verb per action, so no command name has to be inferred: `haul sync`
+  moves data (was `haul run`) and `haul build` materializes models (was
+  `haul models run`). The context commands became verbs of their own:
+  `haul search`, `haul describe` and `haul check` (were `haul context ...`),
+  and the MCP tools carry those same names (were `search_tables`,
+  `describe_table`, `check_sql`). The old names exit 3 naming the command that
+  replaced them, rebuilt from what was typed.
+- `haul status`: every pipeline that lands in the warehouse with its last sync
+  and the streams whose last run failed, every model with its last build, and
+  which models a sync has left stale. It runs nothing and opens the warehouse
+  read-only.
+- A failed run records why: `last_attempt_at` and `last_error` on each stream's
+  state, written outside the data transaction through the new
+  `StateBackend::save_stream`, leaving the cursor and the last successful run
+  alone. `haul status` and `haul state get` report it, and freshness is now
+  read from the last run that landed data rather than from when the state row
+  was last written.
+- `_haul.tables.built_at` records when each model was last built, stamped on
+  every build. `haul describe` reports it, and staleness is derived from it
+  against the newest sync upstream.
+- Model selectors in dbt's syntax on `haul build` and `haul models list`:
+  `--select` (`-s`) and `--exclude`, both repeatable, taking a model name,
+  `+name` for what it reads, `name+` for what reads it, and
+  `source:<name>[.<table>]` for the models built from a source. A selector that
+  matches no model exits 3 with the names it could have meant.
+- `haul models compile` prints the SQL a model runs, with every `ref()` and
+  `source()` resolved, without opening the warehouse.
 - Schedules: `schedule:` on a pipeline, `haul schedule list`, and
-  `haul run --schedule <name>` / `--all`, which run a cadence's pipelines and
+  `haul sync --schedule <name>` / `--all`, which run a cadence's pipelines and
   then rebuild the models they made stale, once.
 - `haul completions <shell>` prints completion scripts for bash, zsh, fish,
   elvish and PowerShell. Releases carry them and a man page per command under

@@ -56,7 +56,7 @@ pub struct ModelsConfig {
     pub rebuild: Rebuild,
 }
 
-/// When SQL models rebuild without `haul models run`.
+/// When SQL models rebuild without `haul build`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rebuild {
@@ -64,7 +64,7 @@ pub enum Rebuild {
     /// `{{ source() }}` rebuild, and every model downstream of them.
     #[default]
     AfterSync,
-    /// Only `haul models run` builds models.
+    /// Only `haul build` builds models.
     Manual,
 }
 

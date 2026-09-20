@@ -51,10 +51,10 @@ same way get a number, so a name always points at one schedule.
 ## Running one
 
 ```sh
-haul run --schedule hourly      # those pipelines in order, then their models, once
-haul run --schedule "0 3 * * *" # the same, named by the cron itself
-haul run --all                  # every pipeline, scheduled or not, then the models
-haul run platform_to_warehouse  # one pipeline, and the models it makes stale
+haul sync --schedule hourly      # those pipelines in order, then their models, once
+haul sync --schedule "0 3 * * *" # the same, named by the cron itself
+haul sync --all                  # every pipeline, scheduled or not, then the models
+haul sync platform_to_warehouse  # one pipeline, and the models it makes stale
 ```
 
 A group runs its pipelines in config order. **One failing pipeline does not stop the
@@ -63,7 +63,7 @@ freshness. The report says which ones landed and why the others did not, and onl
 models fed by pipelines that actually landed rebuild.
 
 ```
-$ haul run --all
+$ haul sync --all
 schedule all
 
 pipeline           status         streams  read    written  took
@@ -106,13 +106,13 @@ timer. `haul schedule list --json` is the contract:
 }
 ```
 
-A host registers one timer per entry, firing `haul run --schedule <name>`. Adding a
+A host registers one timer per entry, firing `haul sync --schedule <name>`. Adding a
 pipeline to haul.yaml, or changing how often one runs, changes what the host registers on
 its next deploy, with nothing to keep in step by hand.
 
 For plain cron, the same thing by hand:
 
 ```cron
-0 * * * *  cd /srv/warehouse && haul run --schedule hourly --json >> /var/log/haul.log 2>&1
-0 3 * * *  cd /srv/warehouse && haul run --schedule daily-0300 --json >> /var/log/haul.log 2>&1
+0 * * * *  cd /srv/warehouse && haul sync --schedule hourly --json >> /var/log/haul.log 2>&1
+0 3 * * *  cd /srv/warehouse && haul sync --schedule daily-0300 --json >> /var/log/haul.log 2>&1
 ```

@@ -97,11 +97,13 @@ the same transaction as the data.
 | Table | One row per | Holds |
 |---|---|---|
 | `_haul.sources` | source | description |
-| `_haul.tables` | synced table or model | kind, pipeline, source, source table, description, primary key, and for models what they read (`reads`, a JSON array) |
+| `_haul.tables` | synced table or model | kind, pipeline, source, source table, description, primary key, and for models what they read (`reads`, a JSON array) and when they last ran (`built_at`) |
 | `_haul.columns` | column | position, destination and canonical type, source column and type, description, pii, unit, format, allowed values, `refers_to`, primary key and system flags |
 
 Rows are rewritten only when a table's metadata fingerprint changes, so a
-steady sync writes nothing to them.
+steady sync writes nothing to them. `built_at` is the exception: every model
+build stamps it, because when a model last ran is what makes `haul status`
+able to call it stale.
 
 ```sql
 -- Every column holding personal data, and where it came from.
@@ -114,5 +116,5 @@ change is reloaded in place, and only a changed shape replaces the table and
 documents it again. A documented column the model does not return is reported
 as a warning.
 
-`haul context` reads all of this back for agents and people: search, describe
-and query checks, see `docs/context.md`.
+`haul status`, `haul search`, `haul describe` and `haul check` read all of
+this back for agents and people; see `docs/context.md`.

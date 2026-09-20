@@ -48,6 +48,13 @@ stream with the cursor as text, the full state as JSON, and when it changed. A
 laptop and a cloud runner writing the same warehouse share it. `haul state get`
 shows where it is; `haul state reset` deletes rows.
 
+A run that lands data commits its state in the same transaction as the rows. A
+run that fails writes the row too, but only to record `last_attempt_at` and
+`last_error`: the cursor, the last successful run and the row counts stay as
+the last landing left them, so nothing re-reads and nothing looks fresher than
+it is. The next run that lands data clears the error, which is how
+`haul status` knows a stream is failing now rather than once.
+
 A pipeline pointed at a new warehouse starts with no state, so its first run is
 an initial load. That is on purpose: a cursor only means something next to the
 data it describes.
@@ -90,7 +97,7 @@ DataGrip and other JDBC tools:
 
 | Destination | Driver | URL |
 |---|---|---|
-| `duckdb` | DuckDB | `jdbc:duckdb:/path/to/haul.duckdb` with `duckdb.read_only=true`; disconnect before `haul run`, the file allows one writer |
+| `duckdb` | DuckDB | `jdbc:duckdb:/path/to/haul.duckdb` with `duckdb.read_only=true`; disconnect before `haul sync`, the file allows one writer |
 | `motherduck` | DuckDB (JDBC 1.5.x) | `jdbc:duckdb:md:croma` with property `motherduck_token`; no file lock |
 
 For people who only read, create a `read_scaling` token: it cannot write.

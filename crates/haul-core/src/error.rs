@@ -242,11 +242,13 @@ mod tests {
 
     #[test]
     fn serializes_without_the_source() {
-        let e = HaulError::load("boom").with_fix("retry").with_next_action("haul run x");
+        let e = HaulError::load("boom")
+            .with_fix("retry")
+            .with_next_action("haul sync x");
         let json = serde_json::to_value(&e).unwrap();
         assert_eq!(json["code"], "load");
         assert_eq!(json["fix"], "retry");
-        assert_eq!(json["next_actions"][0], "haul run x");
+        assert_eq!(json["next_actions"][0], "haul sync x");
         assert!(json.get("source").is_none());
     }
 }

@@ -9,7 +9,7 @@ Fast, agent-operated data movement. A single Rust binary that discovers a source
 - **System columns are a preset, not a constant.** `SystemColumns::preset(Preset::Haul)` gives `_haul_synced`, `_haul_deleted`, `_haul_id`, `_haul_index`. `Preset::Fivetran` swaps the prefix so models from a Fivetran migration run unchanged. Never write a prefixed column name inline.
 - **Connectors haul ships are compiled in.** `haul_source_rest::builtin` embeds the manifests in `connectors/`, so a project writes `connector: clerk` and needs no file; `haul connector eject` writes one out for a project that must change it. A new built-in is one entry in that list, and the test compiles every one.
 - **Models stay small: `source()` and `ref()`, nothing more.** No macros, no Jinja, no test framework. When a project needs those it needs dbt, and haul should hand off to dbt rather than grow into it.
-- **Context is read back, never guessed.** `haul context` (search, describe, check) reads the `_haul` catalog through `WarehouseReader`, which writes nothing; ranking and query review are pure functions in `haul_core::context`. New checks are rules there with a stable `rule` name, and `haul mcp` serves the same three answers as MCP tools over stdio with no second implementation.
+- **Context is read back, never guessed.** `haul status`, `haul search`, `haul describe` and `haul check` read the `_haul` catalog through `WarehouseReader`, which writes nothing; ranking, staleness and query review are pure functions in `haul_core::context`. New checks are rules there with a stable `rule` name, and `haul mcp` serves search, describe and check as MCP tools over stdio, under the same names, with no second implementation.
 - **Metadata travels with the data.** Descriptions and semantics (`ColumnMeta`: pii, unit, format, values, references) come from the source, connector docs and haul.yaml, and land as warehouse comments and `_haul` catalog rows. Semantics are a closed set; add a variant rather than free text.
 - **Errors carry a fix, and name what they are about.** `HaulError { code, message, fix, next_actions }`. A file operation in the CLI goes through `commands::file_error`, so the message names the path. Exit codes live in `haul_core::error::exit`: 0 ok, 1 error, 2 auth, 3 validation (usage errors included), 4 confirmation required, 130 interrupted. JSON on stdout whenever it is not a TTY or `--json` is passed; a panic or a Ctrl-C still ends with one JSON document. `docs/cli-contract.md` is the contract and `crates/haul-cli/tests/cli.rs` holds it to it.
 - **Secrets never enter code, config files or output.** Config and manifests reference them as `${env:NAME}` or `${secret:NAME}`; values come from the shell, then `.env` next to `haul.yaml` (gitignored, `.env.example` lists the names). `haul_core::env::lookup` is the only way to read them. Never print a value, never ask for one in chat. A URL goes into a message through `display_url` (no query string, no userinfo), a Postgres connection through `connect::describe`.
@@ -27,7 +27,7 @@ crates/
                          (public: RestSource, builtin, manifest, metrics, openapi; the rest is crate-private)
   haul-dest-duckdb/      DuckDB and MotherDuck destination: staging (same file or local memory), schema evolution,
                          merge / replace / append per stream in one transaction, state in _haul.state;
-                         WarehouseReader, the read-only side `haul context` uses
+                         WarehouseReader, the read-only side status, search, describe and check use
   haul-engine/           plan and run a pipeline: match streams and child tables, decide each run, move batches, advance state
   haul-cli/              the `haul` binary: pipeline, model, connector and context commands, the MCP server over stdio,
                          completions and man pages, signal handling; tests/cli.rs runs the binary against the contract
@@ -45,11 +45,12 @@ deny.toml, _typos.toml   dependency policy (advisories, licenses, sources) and t
 scripts/fetch-libduckdb.sh       # once per machine: prebuilt DuckDB into vendor/libduckdb (gitignored)
 cargo build                      # links the prebuilt library; see .cargo/config.toml
 cargo test --workspace           # unit tests need no network
-scripts/check.sh                 # everything CI checks: fmt, clippy, tests, docs, deny, typos
+scripts/check.sh                 # every CI job: fmt, clippy, tests, docs, msrv, deny, typos, zizmor
+HAUL_TEST_PG_URL=... scripts/check.sh   # with the Postgres integration tests, as CI runs them
 haul discover platform --json    # against a configured source
 haul plan platform_to_local
-haul run platform_to_local --json
-haul models run                  # rebuild SQL models in the warehouse
+haul sync platform_to_local --json
+haul build                  # rebuild SQL models in the warehouse
 haul connector validate connectors/clerk.yaml
 haul connector test connectors/clerk.yaml --http replay   # offline, no secrets
 ```

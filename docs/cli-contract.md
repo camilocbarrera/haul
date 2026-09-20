@@ -66,17 +66,19 @@ request headers.
 haul doctor
 haul discover <source> [--pattern glob]
 haul plan <pipeline>
-haul run <pipeline> [--limit N] [--dry-run] [--stream name ...]
-haul run --schedule <name|cron> [--limit N] [--dry-run]
-haul run --all [--limit N] [--dry-run]
+haul sync <pipeline> [--limit N] [--dry-run] [--stream name ...]
+haul sync --schedule <name|cron> [--limit N] [--dry-run]
+haul sync --all [--limit N] [--dry-run]
 haul schedule list
 haul state get <pipeline>
 haul state reset <pipeline> [--stream s] --confirm
-haul models list
-haul models run [--select model ...]
-haul context search <words ...> [--limit N] [--destination d | --warehouse md:<db>|file]
-haul context describe <table> [--destination d | --warehouse md:<db>|file]
-haul context check <file.sql|-> [--destination d | --warehouse md:<db>|file]
+haul build [--select s ...] [--exclude s ...]
+haul models list [--select s ...] [--exclude s ...]
+haul models compile [--select s ...] [--exclude s ...]
+haul status [--destination d | --warehouse md:<db>|file]
+haul search <words ...> [--limit N] [--destination d | --warehouse md:<db>|file]
+haul describe <table> [--destination d | --warehouse md:<db>|file]
+haul check <file.sql|-> [--destination d | --warehouse md:<db>|file]
 haul mcp [--destination d | --warehouse md:<db>|file]
 haul init [--connector <name> ...] [--force]
 haul connector list
@@ -93,14 +95,19 @@ Global flags: `--config <path>` (also `HAUL_CONFIG`), `--env-file <path>` (also
 `haul --version` prints the release, the commit and the target, for example
 `haul 0.0.4 (d0119590fb1d aarch64-apple-darwin)`.
 
-`run --limit N` and `run --dry-run` are previews: cursors are not advanced,
+Each action has one verb: `sync` moves data, `build` materializes SQL models.
+`haul run`, `haul models run` and `haul context <verb>` were the earlier names;
+they exit 3 naming the command that replaced them, with it rebuilt from what
+was typed in `next_actions`.
+
+`sync --limit N` and `sync --dry-run` are previews: cursors are not advanced,
 replace degrades to merge, and the report carries `state_saved: false`.
 
-`plan`, `run` and `state` open the pipeline's destination, because state lives
+`plan`, `sync` and `state` open the pipeline's destination, because state lives
 there (`_haul.state`, see `docs/destinations.md`). `state get` reports it as
 `location`.
 
-`run --schedule` and `run --all` run several pipelines in config order, then
+`sync --schedule` and `sync --all` run several pipelines in config order, then
 rebuild the models they made stale in one pass. One pipeline failing does not
 stop the others, and only the models fed by pipelines that landed rebuild. When
 every failure in a group shares an exit code the group exits with it, so a group
@@ -111,13 +118,25 @@ that failed only on credentials still exits 2; a mixed result exits 1.
 A host that runs haul on a timer reads it instead of being told twice. See
 `docs/schedules.md`.
 
-`context` commands open the warehouse read-only and write nothing, so a
-read-only token works; `--warehouse` needs no haul.yaml. `context check` exits 1
+`build` and the `models` commands choose what they act on with dbt's selector syntax on
+`--select` (`-s`) and `--exclude`, both repeatable: a model name, `+name` for
+what it reads, `name+` for what reads it, `source:<name>[.<table>]` for the
+models built from a source. A selector that matches no model exits 3 with the
+names it could have meant. `models compile` prints the SQL with every `ref()`
+and `source()` resolved and opens no warehouse. See `docs/models.md`.
+
+`status`, `search`, `describe` and `check` open the warehouse read-only and
+write nothing, so a read-only token works; `--warehouse` needs no haul.yaml.
+`status` lists every pipeline that lands there with its last sync and the
+streams whose last run failed, and every model with its last build and whether
+a sync has landed since. A failed run records the reason in `_haul.state`
+without moving the cursor or the last sync, so `status` and `state get` can
+report it after the process is gone. `check` exits 1
 when the query has an error finding. See `docs/context.md`.
 
-`mcp` serves those same three answers as MCP tools over stdio, so stdout
-carries protocol messages only; an error starting the server goes to stderr.
-See `docs/mcp.md`.
+`mcp` serves `search`, `describe` and `check` as MCP tools over stdio, under
+those same names, so stdout carries protocol messages only; an error starting
+the server goes to stderr. See `docs/mcp.md`.
 
 `completions` prints a completion script for the shell named. Releases carry
 them already, with the man pages, under `share/` (see `docs/install.md`).

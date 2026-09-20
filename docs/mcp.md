@@ -1,9 +1,10 @@
 # MCP
 
-`haul mcp` serves the context commands as MCP tools over stdio, so an agent
-working in a dashboard or an app reaches the warehouse's meaning as tools
-rather than by shelling out. It is the same logic as `haul context`, the same
-JSON, and the same read-only connection: nothing it exposes can write.
+`haul mcp` serves search, describe and check as MCP tools over stdio, so an
+agent working in a dashboard or an app reaches the warehouse's meaning as tools
+rather than by shelling out. The tools carry the same names as the commands,
+run the same logic, answer the same JSON, and open the same read-only
+connection: nothing they expose can write.
 
 ```sh
 haul mcp --warehouse md:croma --env-file .env.local
@@ -14,9 +15,9 @@ haul mcp                                  # in a haul project, the destination m
 
 | Tool | Takes | Answers |
 |---|---|---|
-| `search_tables` | `query`, `limit` (default 8) | which tables and models answer a question, models first, with the columns that matched |
-| `describe_table` | `table` | what one table is, what each column means, where it comes from, how fresh it is, what reads it |
-| `check_sql` | `sql` | whether one SELECT plans, reads models rather than raw tables, filters deleted rows, or touches personal data |
+| `search` | `query`, `limit` (default 8) | which tables and models answer a question, models first, with the columns that matched |
+| `describe` | `table` | what one table is, what each column means, where it comes from, how fresh it is, what reads it |
+| `check` | `sql` | whether one SELECT plans, reads models rather than raw tables, filters deleted rows, or touches personal data |
 
 Every tool is marked read-only and closed-world. A tool that fails answers
 with `isError` and the same `{ code, message, fix }` the CLI prints, so the

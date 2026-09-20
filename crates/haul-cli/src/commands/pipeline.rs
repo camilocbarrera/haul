@@ -71,7 +71,7 @@ const STARTER_HINTS: &str = r#"
 #
 # A `schedule:` on a pipeline says how often it runs: hourly, daily, weekly,
 # monthly, or a five-field cron in UTC. Pipelines sharing a cadence run as one
-# group: `haul schedule list` shows them, `haul run --schedule hourly` runs one.
+# group: `haul schedule list` shows them, `haul sync --schedule hourly` runs one.
 #
 # SQL models read what lands, one .sql file per table:
 # models:
@@ -124,7 +124,7 @@ pub(crate) fn init(output: &Output, config_path: &Path, force: bool, connectors:
         next_actions: vec![
             "cp .env.example .env, and fill in the values".into(),
             "haul doctor".into(),
-            format!("haul run {STARTER_PIPELINE}"),
+            format!("haul sync {STARTER_PIPELINE}"),
         ],
         pipelines,
     };
@@ -539,7 +539,7 @@ async fn sync(
     Ok((report, destination))
 }
 
-/// `haul run --schedule <name>` and `haul run --all`: the pipelines in order,
+/// `haul sync --schedule <name>` and `haul sync --all`: the pipelines in order,
 /// each one run even when an earlier one failed, then one models pass over
 /// everything the syncs that did land made stale.
 pub(crate) async fn run_group(
@@ -835,11 +835,20 @@ pub(crate) fn state_get(output: &Output, config_path: &Path, pipeline_name: &str
                             .unwrap_or_else(|| "-".into()),
                         s.runs.to_string(),
                         s.rows_moved_total.to_string(),
+                        s.last_error.clone().unwrap_or_else(|| "-".into()),
                     ]
                 })
                 .collect();
             table(
-                &["stream", "cursor", "last run", "last full read", "runs", "rows total"],
+                &[
+                    "stream",
+                    "cursor",
+                    "last run",
+                    "last full read",
+                    "runs",
+                    "rows total",
+                    "last error",
+                ],
                 &rows,
             )
         },

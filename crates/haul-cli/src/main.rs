@@ -91,16 +91,16 @@ enum Command {
         #[arg(long)]
         pattern: Option<String>,
     },
-    /// Show what a run would do without moving data.
+    /// Show what a sync would do without moving data.
     Plan {
         /// Pipeline name from haul.yaml.
         pipeline: String,
     },
     /// Move data for a pipeline, a schedule, or everything.
     #[command(
-        after_long_help = "Examples:\n  haul run app_to_local\n  haul run app_to_local --limit 100 --stream public.requests   # a preview\n  haul run --schedule hourly      # a cadence's pipelines, then their models\n  haul run --all --dry-run"
+        after_long_help = "Examples:\n  haul sync app_to_local\n  haul sync app_to_local --limit 100 --stream public.requests   # a preview\n  haul sync --schedule hourly      # a cadence's pipelines, then their models\n  haul sync --all --dry-run"
     )]
-    Run {
+    Sync {
         /// Pipeline name from haul.yaml.
         #[arg(required_unless_present_any = ["schedule", "all"])]
         pipeline: Option<String>,
@@ -122,69 +122,26 @@ enum Command {
         #[arg(long = "stream", conflicts_with_all = ["schedule", "all"])]
         streams: Vec<String>,
     },
-    /// The cadences haul.yaml declares, and what each one runs.
-    Schedule {
-        #[command(subcommand)]
-        command: ScheduleCommand,
+    /// Materialize SQL models in the warehouse.
+    #[command(
+        after_long_help = "Examples:\n  haul build                     # every model\n  haul build -s org_overview     # one model\n  haul build -s +org_overview    # it and everything it reads\n  haul build -s org_identity+    # it and everything that reads it\n  haul build -s source:clerk+    # every model built from a source\n  haul build --exclude org_usage_daily"
+    )]
+    Build {
+        #[command(flatten)]
+        selection: Selection,
     },
-    /// Inspect or reset saved cursors.
-    State {
-        #[command(subcommand)]
-        command: StateCommand,
-    },
-    /// Author and test declarative REST connectors.
-    Connector {
-        #[command(subcommand)]
-        command: ConnectorCommand,
-    },
-    /// SQL models built from synced data.
-    Models {
-        #[command(subcommand)]
-        command: ModelsCommand,
-    },
-    /// What the warehouse holds and means, for agents and people building on
-    /// it: search, describe tables, and check queries before they ship.
-    Context {
-        #[command(subcommand)]
-        command: ContextCommand,
-    },
-    /// Serve the context commands to an agent as MCP tools, over stdio.
-    Mcp {
+    /// What each pipeline last synced, which models a sync left stale, and
+    /// which streams failed.
+    #[command(
+        after_long_help = "Examples:\n  haul status\n  haul status --warehouse md:analytics   # from any repo, read-only"
+    )]
+    Status {
         #[command(flatten)]
         target: ContextTarget,
     },
-    /// Print a shell completion script, for example
-    /// `haul completions zsh > ~/.zfunc/_haul`.
-    Completions {
-        /// The shell to complete for.
-        shell: clap_complete::Shell,
-    },
-    /// Write man pages for haul and every subcommand into a directory.
-    #[command(hide = true)]
-    Man {
-        /// Where `haul.1` and the subcommand pages go.
-        dir: PathBuf,
-    },
-}
-
-/// Which warehouse a context command reads.
-#[derive(Args)]
-pub(crate) struct ContextTarget {
-    /// Destination in haul.yaml to read. Defaults to the one models run in,
-    /// or the only one.
-    #[arg(long)]
-    pub(crate) destination: Option<String>,
-    /// Read a warehouse without haul.yaml: `md:<database>`, with the token
-    /// from MOTHERDUCK_TOKEN, or a DuckDB file path. Opens read-only.
-    #[arg(long, conflicts_with = "destination")]
-    pub(crate) warehouse: Option<String>,
-}
-
-#[derive(Subcommand)]
-enum ContextCommand {
     /// Find the tables and columns that answer a question, models first.
     #[command(
-        after_long_help = "Examples:\n  haul context search mcp calls per organization\n  haul context search churn --warehouse md:analytics --limit 3"
+        after_long_help = "Examples:\n  haul search mcp calls per organization\n  haul search churn --warehouse md:analytics --limit 3"
     )]
     Search {
         /// The question or keywords, for example `mcp calls per organization`.
@@ -214,18 +171,101 @@ enum ContextCommand {
         #[command(flatten)]
         target: ContextTarget,
     },
+    /// The cadences haul.yaml declares, and what each one runs.
+    Schedule {
+        #[command(subcommand)]
+        command: ScheduleCommand,
+    },
+    /// Inspect or reset saved cursors.
+    State {
+        #[command(subcommand)]
+        command: StateCommand,
+    },
+    /// Author and test declarative REST connectors.
+    Connector {
+        #[command(subcommand)]
+        command: ConnectorCommand,
+    },
+    /// The SQL models a project defines: list them, or print their SQL.
+    Models {
+        #[command(subcommand)]
+        command: ModelsCommand,
+    },
+    /// Serve search, describe and check to an agent as MCP tools, over stdio.
+    Mcp {
+        #[command(flatten)]
+        target: ContextTarget,
+    },
+    /// The verbs `run` and `context` became their own commands.
+    #[command(hide = true)]
+    Run {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
+        args: Vec<String>,
+    },
+    /// The verbs `run` and `context` became their own commands.
+    #[command(hide = true)]
+    Context {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
+        args: Vec<String>,
+    },
+    /// Print a shell completion script, for example
+    /// `haul completions zsh > ~/.zfunc/_haul`.
+    Completions {
+        /// The shell to complete for.
+        shell: clap_complete::Shell,
+    },
+    /// Write man pages for haul and every subcommand into a directory.
+    #[command(hide = true)]
+    Man {
+        /// Where `haul.1` and the subcommand pages go.
+        dir: PathBuf,
+    },
+}
+
+/// Which warehouse a command that reads context opens.
+#[derive(Args)]
+pub(crate) struct ContextTarget {
+    /// Destination in haul.yaml to read. Defaults to the one models run in,
+    /// or the only one.
+    #[arg(long)]
+    pub(crate) destination: Option<String>,
+    /// Read a warehouse without haul.yaml: `md:<database>`, with the token
+    /// from MOTHERDUCK_TOKEN, or a DuckDB file path. Opens read-only.
+    #[arg(long, conflicts_with = "destination")]
+    pub(crate) warehouse: Option<String>,
 }
 
 #[derive(Subcommand)]
 enum ModelsCommand {
     /// List models in dependency order.
-    List,
-    /// Materialize models in the warehouse.
-    Run {
-        /// Only these models. Repeatable.
-        #[arg(long = "select")]
-        select: Vec<String>,
+    List {
+        #[command(flatten)]
+        selection: Selection,
     },
+    /// Materializing models is `haul build`.
+    #[command(hide = true)]
+    Run {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
+        args: Vec<String>,
+    },
+    /// Print the SQL a model runs, with every ref() and source() resolved.
+    Compile {
+        #[command(flatten)]
+        selection: Selection,
+    },
+}
+
+/// Which models a command acts on, in dbt's selector syntax.
+#[derive(Args)]
+pub(crate) struct Selection {
+    /// Models to act on: `name`, `+name` for what it reads, `name+` for what
+    /// reads it, or `source:<name>[.<table>]` for the models built from a
+    /// source. Repeatable. Every model by default.
+    #[arg(long = "select", short = 's')]
+    pub(crate) select: Vec<String>,
+    /// Models to leave out, in the same syntax. Repeatable.
+    #[arg(long = "exclude")]
+    pub(crate) exclude: Vec<String>,
 }
 
 #[derive(Subcommand)]
@@ -373,6 +413,55 @@ fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
+/// A command whose name changed. Naming them as values rather than strings
+/// keeps the error honest when the new names are edited.
+enum Renamed {
+    /// `haul run` split into `haul sync` and `haul build`.
+    Run,
+    /// `haul models run` became `haul build`.
+    ModelsRun,
+    /// `haul context <verb>` became `haul <verb>`.
+    Context,
+}
+
+/// The error a renamed command answers with: what it is called now, rebuilt
+/// from what was typed, so a script or an agent's instructions are one edit
+/// away.
+fn moved(old: Renamed, args: &[String]) -> HaulError {
+    let with_args = |verb: &str, rest: &[String]| {
+        let mut command = verb.to_string();
+        for arg in rest {
+            command.push(' ');
+            command.push_str(arg);
+        }
+        command
+    };
+    let context_verbs = "The context commands are verbs of their own: haul search, haul describe, haul check.";
+    let (was, fix, now) = match (&old, args.split_first()) {
+        (Renamed::Context, Some((verb, rest))) if matches!(verb.as_str(), "search" | "describe" | "check") => (
+            "haul context",
+            context_verbs,
+            Some(with_args(&format!("haul {verb}"), rest)),
+        ),
+        (Renamed::Context, _) => ("haul context", context_verbs, None),
+        (Renamed::ModelsRun, _) => (
+            "haul models run",
+            "Materializing models is `haul build`, which takes the same selectors.",
+            Some(with_args("haul build", args)),
+        ),
+        (Renamed::Run, _) => (
+            "haul run",
+            "`haul sync <pipeline>` moves data; `haul build` materializes SQL models.",
+            Some(with_args("haul sync", args)),
+        ),
+    };
+    let error = HaulError::validation(format!("{was} moved")).with_fix(fix);
+    match now {
+        Some(now) => error.with_next_action(now),
+        None => error,
+    }
+}
+
 /// Runs the command. Every command returns the process exit code.
 async fn dispatch(cli: Cli, output: Output) -> haul_core::Result<u8> {
     match cli.command {
@@ -382,7 +471,7 @@ async fn dispatch(cli: Cli, output: Output) -> haul_core::Result<u8> {
             commands::pipeline::discover(&output, &cli.config, &source, pattern.as_deref()).await
         }
         Command::Plan { pipeline } => commands::pipeline::plan(&output, &cli.config, &pipeline).await,
-        Command::Run {
+        Command::Sync {
             pipeline,
             schedule,
             all: _,
@@ -404,19 +493,20 @@ async fn dispatch(cli: Cli, output: Output) -> haul_core::Result<u8> {
                 confirm,
             } => commands::pipeline::state_reset(&output, &cli.config, &pipeline, stream.as_deref(), confirm),
         },
+        Command::Build { selection } => commands::models::build(&output, &cli.config, &selection),
+        Command::Status { target } => commands::context::status(&output, &cli.config, &target),
+        Command::Search { query, limit, target } => {
+            commands::context::search(&output, &cli.config, &target, &query, limit)
+        }
+        Command::Describe { table, target } => commands::context::describe(&output, &cli.config, &target, &table),
+        Command::Check { file, target } => commands::context::check(&output, &cli.config, &target, &file),
         Command::Models { command } => match command {
-            ModelsCommand::List => commands::models::list(&output, &cli.config),
-            ModelsCommand::Run { select } => commands::models::run(&output, &cli.config, &select),
+            ModelsCommand::List { selection } => commands::models::list(&output, &cli.config, &selection),
+            ModelsCommand::Compile { selection } => commands::models::compile(&output, &cli.config, &selection),
+            ModelsCommand::Run { args } => Err(moved(Renamed::ModelsRun, &args)),
         },
-        Command::Context { command } => match command {
-            ContextCommand::Search { query, limit, target } => {
-                commands::context::search(&output, &cli.config, &target, &query, limit)
-            }
-            ContextCommand::Describe { table, target } => {
-                commands::context::describe(&output, &cli.config, &target, &table)
-            }
-            ContextCommand::Check { file, target } => commands::context::check(&output, &cli.config, &target, &file),
-        },
+        Command::Run { args } => Err(moved(Renamed::Run, &args)),
+        Command::Context { args } => Err(moved(Renamed::Context, &args)),
         Command::Mcp { target } => commands::mcp::serve(&cli.config, &target),
         Command::Connector { command } => match command {
             ConnectorCommand::Validate { manifest } => commands::connector::validate(&output, &manifest),

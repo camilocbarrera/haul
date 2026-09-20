@@ -14,13 +14,14 @@ Working name. Private, nothing published.
   existing databases work as is.
 - **Merge, replace and append**, with soft deletes; each stream's tables and
   cursor commit in one transaction, and state lives in the warehouse.
-- **SQL models** with `source()` and `ref()`, rebuilt after the syncs they read.
+- **SQL models** with `source()` and `ref()`, rebuilt after the syncs they read,
+  selected the way dbt selects them (`-s +org_overview`, `source:clerk+`).
 - **Schedules** written on the pipeline (`schedule: hourly`). Pipelines sharing
   a cadence run as one group, and `haul schedule list` tells a host what timers
   to register (`docs/schedules.md`).
 - **Metadata**: descriptions and semantics from Postgres comments, OpenAPI specs,
   haul.yaml and models, as warehouse comments and `_haul` catalog tables.
-- **Context for agents**: `haul context search`, `describe` and `check` answer
+- **Context for agents**: `haul search`, `describe` and `check` answer
   what a table means, where it comes from and whether a query reads it well,
   from any repo with a read-only token, as commands or as MCP tools
   (`haul mcp`).
@@ -47,15 +48,16 @@ It unpacks the binary and its DuckDB library into `~/.haul` and links
 haul init --connector clerk     # haul.yaml, .env.example, .gitignore
 cp .env.example .env            # fill in the credentials, never commit them
 haul doctor                     # every source and destination
-haul run app_to_local
-haul models run
+haul sync app_to_local          # move data
+haul build                      # materialize the SQL models
+haul status                     # what landed, what is stale
 ```
 
 Once pipelines carry a `schedule:`, one command runs a whole cadence:
 
 ```sh
 haul schedule list              # what runs when, and which models follow
-haul run --schedule hourly      # those pipelines, then their models
+haul sync --schedule hourly     # those pipelines, then their models
 ```
 
 `haul connector list` shows the connectors that need no file.
