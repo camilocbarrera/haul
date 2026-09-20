@@ -6,7 +6,7 @@
 //! one transaction, so streams that finished stay committed and the one in
 //! flight leaves its targets and cursor as they were. Its scratch tables stay
 //! in `haul_stage`, named for the run: a local DuckDB file drops them the next
-//! time haul opens it; in MotherDuck they wait to be dropped by hand.
+//! time haul opens it, and MotherDuck once they are a day old.
 
 use haul_core::error::{ErrorCode, HaulError};
 

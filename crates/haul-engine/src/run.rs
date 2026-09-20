@@ -105,7 +105,8 @@ pub struct StreamResult {
 pub struct RunReport {
     /// Pipeline name in haul.yaml.
     pub pipeline: String,
-    /// Short random id for this run; staging tables are named after it.
+    /// This run's id, its start time then random hex
+    /// (`20260919021530_1a2b3c4d`); staging tables are named after it.
     pub run_id: String,
     /// When the run started, UTC; every row it writes carries this as its
     /// synced time.
@@ -146,7 +147,7 @@ pub async fn run(
     options: &RunOptions,
 ) -> Result<RunReport> {
     let started_at = Utc::now();
-    let run_id = short_run_id();
+    let run_id = haul_core::run::new_run_id(started_at);
     let mut state = state_backend(destination, files).load(&plan.pipeline)?;
     let mut results = Vec::with_capacity(plan.streams.len());
     let mut ok = true;
@@ -361,8 +362,4 @@ impl StreamRun<'_> {
         result.cursor_to = cursor_to;
         Ok(new_state)
     }
-}
-
-fn short_run_id() -> String {
-    uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
 }

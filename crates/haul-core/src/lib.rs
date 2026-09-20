@@ -19,6 +19,7 @@ pub mod json;
 pub mod mapping;
 pub mod metadata;
 pub mod naming;
+pub mod run;
 pub mod schema;
 pub mod source;
 pub mod state;

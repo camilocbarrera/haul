@@ -33,10 +33,13 @@ Tables with no staged rows are skipped, except under `replace`, where an empty
 full read still soft-deletes what the source no longer has.
 
 Staging tables are named for the run and dropped when the stream finishes. A
-run that is killed first leaves them in `haul_stage`: a `duckdb` file drops
-them the next time haul opens it, since no other process can be writing to it.
-A `motherduck` database keeps them, because another machine may be merging
-from its stage at that moment; drop them by hand once no run is active.
+run id starts with the time the run began (`20260919021530_1a2b3c4d`), so a
+table a killed run leaves in `haul_stage` says how old it is. A `duckdb` file
+drops every one the next time haul opens it, since no other process can be
+writing to it. A `motherduck` database is shared, and another machine may be
+merging from its stage at that moment, so haul drops only tables from runs
+that started more than a day ago. Tables from haul 0.0.4 and earlier carry no
+time; haul names them in a warning, to drop by hand once no run is active.
 
 ## State
 

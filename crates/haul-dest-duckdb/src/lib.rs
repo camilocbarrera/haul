@@ -153,8 +153,10 @@ impl DuckDbDestination {
             ))
             .map_err(fail)?;
         }
-        if kind == "duckdb" {
-            drop_leftover_stages(&conn, &layout.warehouse, &location)?;
+        match kind {
+            "duckdb" => drop_leftover_stages(&conn, &layout.warehouse, &location, None)?,
+            "motherduck" => drop_leftover_stages(&conn, &layout.warehouse, &location, Some(chrono::Utc::now()))?,
+            _ => {}
         }
         let state = state::DuckDbState::create(conn.try_clone().map_err(fail)?, &layout.warehouse, location.clone())?;
         let catalog = Arc::new(catalog::WarehouseCatalog::create(&conn, &layout.warehouse)?);
@@ -365,40 +367,82 @@ fn apply(pin: &HostPin) {
     }
 }
 
-/// Drops the staging tables a run that was killed before cleaning up left in
-/// a local file. Stage names carry the run id, so nothing else would ever
-/// reuse or remove them.
+/// How old a MotherDuck staging table must be before haul drops it. No run
+/// lasts a day, and clocks on two machines disagree by far less.
+const STALE_STAGE_AGE: chrono::TimeDelta = chrono::TimeDelta::days(1);
+
+/// Drops the staging tables runs killed before cleaning up left behind. Stage
+/// names carry the run id, so nothing else would ever reuse or remove them.
 ///
-/// Only for a local file, and only while opening: DuckDB's file lock keeps
+/// A local file (`now` is `None`) drops every one: DuckDB's file lock keeps
 /// every other process from writing to it, and no stream in this one has
 /// started yet. A MotherDuck database is shared, and another machine may be
-/// merging from its stage right now, so its leftovers stay.
-fn drop_leftover_stages(conn: &Connection, catalog: &str, location: &str) -> Result<()> {
+/// merging from its stage right now, so it drops only tables from runs that
+/// started more than [`STALE_STAGE_AGE`] ago, and leaves those whose age it
+/// cannot read (runs from haul 0.0.4 and earlier) for a person to drop.
+fn drop_leftover_stages(
+    conn: &Connection,
+    catalog: &str,
+    location: &str,
+    now: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<()> {
     let fail = |e: duckdb::Error| {
         HaulError::load(format!("cannot clear old staging tables in {location}: {e}")).with_source(e)
     };
     let mut stmt = conn
         .prepare("SELECT table_name FROM information_schema.tables WHERE table_catalog = ? AND table_schema = ?")
         .map_err(fail)?;
-    let leftovers: Vec<String> = stmt
+    let tables: Vec<String> = stmt
         .query_map([catalog, STAGING_SCHEMA], |r| r.get(0))
         .map_err(fail)?
         .collect::<std::result::Result<_, _>>()
         .map_err(fail)?;
-    for table in &leftovers {
+    let (drop, unknown_age) = match now {
+        None => (tables, Vec::new()),
+        Some(now) => stale_stages(tables, now),
+    };
+    for table in &drop {
         conn.execute_batch(&format!(
             "DROP TABLE IF EXISTS {}",
             Layout::name(catalog, STAGING_SCHEMA, table)
         ))
         .map_err(fail)?;
     }
-    if !leftovers.is_empty() {
+    if !drop.is_empty() {
         tracing::info!(
-            "dropped {} staging tables an interrupted run left in {location}",
-            leftovers.len()
+            "dropped {} staging tables interrupted runs left in {location}",
+            drop.len()
+        );
+    }
+    if !unknown_age.is_empty() {
+        tracing::warn!(
+            "{} staging tables in {location} ({STAGING_SCHEMA}) come from runs of an older haul, so their \
+             age is unknown; drop them by hand once no run is active: {}",
+            unknown_age.len(),
+            unknown_age.join(", ")
         );
     }
     Ok(())
+}
+
+/// Splits staging tables into those from runs older than [`STALE_STAGE_AGE`]
+/// and those whose run id carries no start time. Tables from recent runs are
+/// in neither: they may still be in use.
+fn stale_stages(tables: Vec<String>, now: chrono::DateTime<chrono::Utc>) -> (Vec<String>, Vec<String>) {
+    let mut stale = Vec::new();
+    let mut unknown_age = Vec::new();
+    for table in tables {
+        // `<namespace>__<table>__<run id>`; run ids hold no double underscore.
+        let started = table
+            .rsplit_once("__")
+            .and_then(|(_, run_id)| haul_core::run::run_started_at(run_id));
+        match started {
+            Some(started) if now - started > STALE_STAGE_AGE => stale.push(table),
+            Some(_) => {}
+            None => unknown_age.push(table),
+        }
+    }
+    (stale, unknown_age)
 }
 
 /// Maps a MotherDuck failure to an auth error when the token was the problem.
@@ -695,7 +739,34 @@ pub(crate) fn literal(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::HostPin;
+    use super::{HostPin, stale_stages};
+
+    #[test]
+    fn motherduck_drops_only_stages_it_knows_are_abandoned() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-09-19T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let tables = vec![
+            "clerk__users__20260917110000_1a2b3c4d".to_string(),
+            "clerk__users__20260919113000_5e6f7a8b".to_string(),
+            "public__requests__3f9c2a1b7d4e".to_string(),
+            "public__odd___name__20260918115959_0c0d0e0f".to_string(),
+        ];
+        let (stale, unknown_age) = stale_stages(tables, now);
+        assert_eq!(
+            stale,
+            vec![
+                "clerk__users__20260917110000_1a2b3c4d",
+                "public__odd___name__20260918115959_0c0d0e0f"
+            ],
+            "older than a day; a run from half an hour ago may still be merging"
+        );
+        assert_eq!(
+            unknown_age,
+            vec!["public__requests__3f9c2a1b7d4e"],
+            "an older haul's id has no time"
+        );
+    }
 
     #[test]
     fn haul_decides_which_motherduck_endpoint_the_extension_sees() {

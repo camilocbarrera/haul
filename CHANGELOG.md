@@ -21,8 +21,11 @@ never break.
   terminal), then end the process by the signal: exit 130 or 143.
 - `--help` on `init`, `run`, `context search` and `connector test` ends with
   examples.
-- Opening a local DuckDB file drops the staging tables a killed run left in
-  `haul_stage`. MotherDuck keeps them, since another machine may be merging.
+- Staging tables a killed run leaves in `haul_stage` are cleaned up: a local
+  DuckDB file drops them when haul next opens it, and a MotherDuck database
+  drops those from runs that started more than a day ago, since another
+  machine may be merging from a recent one. Run ids now start with the run's
+  start time (`20260919021530_1a2b3c4d`), which is how a table's age is known.
 
 ### Changed
 

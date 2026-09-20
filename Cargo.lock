@@ -1226,6 +1226,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "uuid",
  "webpki-roots",
 ]
 
@@ -1264,7 +1265,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
- "uuid",
 ]
 
 [[package]]

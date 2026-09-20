@@ -35,8 +35,8 @@ itself, so a parent process sees a signal exit rather than a normal one. A sync
 commits each stream in its own transaction: streams that finished stay
 committed, and the stream in flight leaves its tables and cursor unchanged. Its
 scratch tables in `haul_stage` are dropped the next time haul opens a local
-DuckDB file; in MotherDuck, where another machine may be mid-merge, they stay
-until dropped by hand.
+DuckDB file, and in MotherDuck, where another machine may be mid-merge, once
+they are a day old.
 
 ## Errors
 

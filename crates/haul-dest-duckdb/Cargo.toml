@@ -19,6 +19,7 @@ workspace = true
 haul-core = { workspace = true }
 arrow = { workspace = true }
 async-trait = { workspace = true }
+chrono = { workspace = true }
 duckdb = { workspace = true }
 indexmap = { workspace = true }
 serde = { workspace = true }
@@ -27,5 +28,3 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 tracing = { workspace = true }
 
-[dev-dependencies]
-chrono = { workspace = true }
