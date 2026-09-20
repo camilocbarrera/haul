@@ -1,15 +1,16 @@
 # Context
 
-`haul context` answers what an agent or a person needs before building on a
-warehouse: which table answers a question, what a column means, where the data
-comes from, how fresh it is, and whether a query reads it well. It reads what
-haul already records as it syncs and builds models (see `docs/metadata.md`),
+Four commands answer what an agent or a person needs before building on a
+warehouse: what is in it and how fresh it is, which table answers a question,
+what a column means, and whether a query reads it well. They read what haul
+already records as it syncs and builds models (see `docs/metadata.md`),
 through a connection that writes nothing.
 
 ```
-haul context search mcp calls per organization
-haul context describe analytics.org_profiles
-haul context check panels/usage.sql
+haul status
+haul search mcp calls per organization
+haul describe analytics.org_profiles
+haul check panels/usage.sql
 ```
 
 ## Where it reads
@@ -21,8 +22,47 @@ haul context check panels/usage.sql
   `--warehouse path/to/file.duckdb`. A read-only token is enough.
   `--env-file .env.local` reads the token from another file.
 
-A DuckDB file opens read-only, so it cannot be read while `haul run` is
+A DuckDB file opens read-only, so it cannot be read while `haul sync` is
 writing to it.
+
+## status
+
+One screen for a whole project: every pipeline that lands in this warehouse
+with the time it last synced and how many tables it holds, then every model
+with when it was last built and whether a table it reads has synced since.
+
+```
+duckdb file ./haul.duckdb
+
+pipeline            last synced           tables  schedule  last run
+clerk_to_local      2026-09-19T14:02:11Z  7       hourly    ok
+platform_to_local   2026-09-19T14:05:44Z  12      hourly    1 failing
+autumn_to_local     never                 0       -         ok
+
+model                    as     last built            state
+analytics.org_identity   table  2026-09-19T14:02:31Z  fresh
+analytics.org_overview   table  2026-09-19T11:00:02Z  stale
+
+platform_to_local / public.requests failed: connection refused
+  last tried 2026-09-19T15:00:02Z
+  fix: haul sync platform_to_local
+
+1 built before the last sync upstream: analytics.org_overview
+  fix: haul build
+```
+
+A pipeline that has never synced reads `never`. **Last synced** is the last run
+that landed data, never a run that failed after it. A stream is **failing**
+when its last run did not land: the run records why in `_haul.state`, and the
+next run that lands data clears it. A model is **stale** when a table it reads,
+directly or through another model, synced after the model was last built;
+`haul build` clears it. Models built before haul recorded build times show `-`
+until their next build.
+
+`status` runs nothing and writes nothing, so it is safe to put on a dashboard
+or in an agent's first step. The JSON carries `pipelines` (each with
+`last_synced_at`, `tables`, `schedule` and any `failing` streams with their
+error) and `models` (each with `built_at`, `stale` and `data_as_of`).
 
 ## search
 
@@ -101,11 +141,11 @@ defines it.
 
 ## Lineage
 
-`haul models run` records what each model reads, from its `ref()` and
+`haul build` records what each model reads, from its `ref()` and
 `source()` calls, in `_haul.tables.reads`. `read_by` and `data_as_of` are
 derived from it when context is read. A model that reads a plain `schema.table`
 is not linked. A catalog written before lineage existed gains the column the
-next time haul writes to it; run `haul models run` once to fill it in.
+next time haul writes to it; run `haul build` once to fill it in.
 
 ## For agents in another repo
 
@@ -116,9 +156,9 @@ Without MCP, put this in the repo's agent instructions:
 
 ```
 Before writing SQL against the warehouse:
-1. haul context search <the question> --warehouse md:croma
-2. haul context describe <table> --warehouse md:croma
+1. haul search <the question> --warehouse md:croma
+2. haul describe <table> --warehouse md:croma
 3. Write the query, reading models before raw tables.
-4. haul context check <file.sql> --warehouse md:croma, and fix every error and warning.
+4. haul check <file.sql> --warehouse md:croma, and fix every error and warning.
 If no model fits, say so: the fix may be a new model in the haul project, not SQL in this repo.
 ```

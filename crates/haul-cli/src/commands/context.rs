@@ -75,7 +75,7 @@ pub(crate) fn search(
     output.emit(&doc, || {
         if results.is_empty() {
             return format!(
-                "nothing in {} matches \"{query}\"\n  fix: try other words, or list what is documented with haul context describe <schema.table>",
+                "nothing in {} matches \"{query}\"\n  fix: try other words, or list what is documented with haul describe <schema.table>",
                 context.location
             );
         }
@@ -101,6 +101,195 @@ pub(crate) fn search(
             lines.push(String::new());
         }
         lines.join("\n").trim_end().to_string()
+    });
+    Ok(exit::OK)
+}
+
+/// One pipeline in the status view: what it lands here, when it last did, and
+/// the streams whose last run failed.
+#[derive(Serialize)]
+struct PipelineStatus {
+    pipeline: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schedule: Option<String>,
+    tables: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_synced_at: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    failing: Vec<StreamFailure>,
+}
+
+/// A stream whose last run did not land, and why.
+#[derive(Serialize)]
+struct StreamFailure {
+    stream: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_attempt_at: Option<String>,
+    error: String,
+}
+
+/// One model in the status view: when it was last built, and whether a sync
+/// has landed since.
+#[derive(Serialize)]
+struct ModelStatus {
+    model: String,
+    materialized: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    built_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stale: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data_as_of: Option<String>,
+}
+
+/// Everything a project's warehouse holds right now: what each pipeline landed
+/// and when, and the models built on top. One screen, one JSON document.
+pub(crate) fn status(output: &Output, config_path: &Path, target: &ContextTarget) -> Result<u8> {
+    let opened = open(config_path, target)?;
+    let context = load_context(&opened)?;
+
+    let mut pipelines: Vec<PipelineStatus> = Vec::new();
+    let mut add = |name: &str, schedule: Option<String>| {
+        let landed: Vec<&TableContext> = context
+            .tables
+            .iter()
+            .filter(|t| t.pipeline.as_deref() == Some(name))
+            .collect();
+        pipelines.push(PipelineStatus {
+            pipeline: name.to_string(),
+            schedule,
+            tables: landed.len(),
+            // The tables it landed, and what its streams remember: a pipeline
+            // whose catalog rows were dropped still knows when it last ran.
+            last_synced_at: landed
+                .iter()
+                .filter_map(|t| t.last_synced_at.clone())
+                .chain(
+                    context
+                        .runs
+                        .iter()
+                        .filter(|r| r.pipeline == name)
+                        .filter_map(|r| r.last_synced_at.clone()),
+                )
+                .max(),
+            failing: context
+                .failing()
+                .filter(|r| r.pipeline == name)
+                .map(|r| StreamFailure {
+                    stream: r.stream.clone(),
+                    last_attempt_at: r.last_attempt_at.clone(),
+                    error: r.error.clone().unwrap_or_default(),
+                })
+                .collect(),
+        });
+    };
+    match &opened.config {
+        // In a project, every pipeline that lands here, synced or not yet.
+        Some(config) => {
+            for (name, pipeline) in &config.pipelines {
+                let lands_here = opened.destination.as_deref().is_none_or(|d| pipeline.destination == d);
+                if lands_here {
+                    add(name, pipeline.schedule.clone());
+                }
+            }
+        }
+        // Reading a warehouse from elsewhere: whatever the catalog names.
+        None => {
+            let mut names: Vec<&str> = context.tables.iter().filter_map(|t| t.pipeline.as_deref()).collect();
+            names.sort_unstable();
+            names.dedup();
+            for name in names {
+                add(name, None);
+            }
+        }
+    }
+
+    let models: Vec<ModelStatus> = context
+        .tables
+        .iter()
+        .filter(|t| t.kind == TableKind::Model)
+        .map(|t| ModelStatus {
+            model: t.qualified(),
+            materialized: if t.view { "view" } else { "table" },
+            built_at: t.built_at.clone(),
+            stale: t.stale,
+            data_as_of: t.data_as_of.clone(),
+        })
+        .collect();
+
+    let doc = serde_json::json!({
+        "ok": true,
+        "location": context.location,
+        "pipelines": &pipelines,
+        "models": &models,
+    });
+    output.emit(&doc, || {
+        let mut text = context.location.clone();
+        let rows: Vec<Vec<String>> = pipelines
+            .iter()
+            .map(|p| {
+                vec![
+                    p.pipeline.clone(),
+                    p.last_synced_at.clone().unwrap_or_else(|| "never".into()),
+                    p.tables.to_string(),
+                    p.schedule.clone().unwrap_or_else(|| "-".into()),
+                    match p.failing.len() {
+                        0 => "ok".to_string(),
+                        n => format!("{n} failing"),
+                    },
+                ]
+            })
+            .collect();
+        text.push_str("\n\n");
+        text.push_str(&table(
+            &["pipeline", "last synced", "tables", "schedule", "last run"],
+            &rows,
+        ));
+        let rows: Vec<Vec<String>> = models
+            .iter()
+            .map(|m| {
+                vec![
+                    m.model.clone(),
+                    m.materialized.to_string(),
+                    m.built_at.clone().unwrap_or_else(|| "-".into()),
+                    match m.stale {
+                        Some(true) => "stale".to_string(),
+                        Some(false) => "fresh".to_string(),
+                        None => "-".to_string(),
+                    },
+                ]
+            })
+            .collect();
+        if !rows.is_empty() {
+            text.push_str("\n\n");
+            text.push_str(&table(&["model", "as", "last built", "state"], &rows));
+        }
+        // What to do about it, last, where a reader stops.
+        for pipeline in &pipelines {
+            for failure in &pipeline.failing {
+                text.push_str(&format!(
+                    "\n\n{} / {} failed: {}\n  last tried {}\n  fix: haul sync {}",
+                    pipeline.pipeline,
+                    failure.stream,
+                    failure.error,
+                    failure.last_attempt_at.as_deref().unwrap_or("at an unknown time"),
+                    pipeline.pipeline,
+                ));
+            }
+        }
+        let stale: Vec<&str> = models
+            .iter()
+            .filter(|m| m.stale == Some(true))
+            .map(|m| m.model.as_str())
+            .collect();
+        if !stale.is_empty() {
+            text.push_str(&format!(
+                "\n\n{} built before the last sync upstream: {}\n  fix: haul build",
+                stale.len(),
+                stale.join(", ")
+            ));
+        }
+        text
     });
     Ok(exit::OK)
 }
@@ -220,6 +409,13 @@ fn render_table(t: &TableContext) -> String {
     }
     if let Some(at) = &t.data_as_of {
         lines.push(format!("data as of: {at} (the oldest sync upstream)"));
+    }
+    if let Some(at) = &t.built_at {
+        let state = match t.stale {
+            Some(true) => " (stale: a table it reads has synced since)",
+            _ => "",
+        };
+        lines.push(format!("last built: {at}{state}"));
     }
     if !t.reads.is_empty() {
         lines.push(format!("reads: {}", t.reads.join(", ")));
