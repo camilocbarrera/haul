@@ -52,25 +52,34 @@ pub struct Manifest {
 impl Manifest {
     /// Parses YAML, reporting the exact path of any structural mistake.
     pub fn parse(text: &str) -> std::result::Result<Manifest, Issue> {
-        let deserializer = serde_yaml::Deserializer::from_str(text);
-        serde_path_to_error::deserialize(deserializer).map_err(|e| {
-            let pointer = to_pointer(&e.path().to_string());
-            let inner = e.inner();
-            let line = inner.location().map(|l| l.line());
-            let message = inner.to_string();
-            let fix = if message.contains("unknown field") {
-                "Remove or rename the field; `haul connector schema` lists every allowed field."
-            } else if message.contains("missing field") {
-                "Add the required field; `haul connector schema` shows its shape."
-            } else {
-                "Check the value against `haul connector schema`."
-            };
-            Issue {
-                pointer,
-                message,
-                fix: Some(fix.into()),
-                line,
-            }
+        // The error goes back through the parser, which returns it as is; the
+        // path it happened at is kept on the side.
+        let mut path = None;
+        let parsed = haul_core::yaml::with_deserializer(text, |deserializer| {
+            serde_path_to_error::deserialize::<_, Manifest>(deserializer).map_err(|e| {
+                path = Some(e.path().to_string());
+                e.into_inner()
+            })
+        });
+        let error = match parsed {
+            Ok(manifest) => return Ok(manifest),
+            Err(error) => error,
+        };
+        // No path when the text is not YAML at all: nothing to point at.
+        let pointer = path.as_deref().map(to_pointer).unwrap_or_default();
+        let message = haul_core::yaml::describe(&error);
+        let fix = if message.contains("unknown field") {
+            "Remove or rename the field; `haul connector schema` lists every allowed field."
+        } else if message.contains("missing field") {
+            "Add the required field; `haul connector schema` shows its shape."
+        } else {
+            "Check the value against `haul connector schema`."
+        };
+        Err(Issue {
+            pointer,
+            message,
+            fix: Some(fix.into()),
+            line: haul_core::yaml::error_line(&error),
         })
     }
 
@@ -750,25 +759,25 @@ mod tests {
 
     #[test]
     fn timestamp_specs_report_inner_typos() {
-        let short: TimestampSpec = serde_yaml::from_str("epoch_ms").unwrap();
+        let short: TimestampSpec = haul_core::yaml::from_str("epoch_ms").unwrap();
         assert_eq!(short, TimestampSpec::Unit(TimestampUnit::EpochMs));
-        let err = serde_yaml::from_str::<TimestampSpec>("{ unit: epoch_ms, feilds: [x] }").unwrap_err();
+        let err = haul_core::yaml::from_str::<TimestampSpec>("{ unit: epoch_ms, feilds: [x] }").unwrap_err();
         assert!(err.to_string().contains("feilds"), "{err}");
     }
 
     #[test]
     fn key_specs_accept_one_or_many() {
-        let one: KeySpec = serde_yaml::from_str("id").unwrap();
-        let many: KeySpec = serde_yaml::from_str("[a, b]").unwrap();
+        let one: KeySpec = haul_core::yaml::from_str("id").unwrap();
+        let many: KeySpec = haul_core::yaml::from_str("[a, b]").unwrap();
         assert_eq!(one.columns(), vec!["id"]);
         assert_eq!(many.columns(), vec!["a", "b"]);
     }
 
     #[test]
     fn paginator_accepts_none_or_partial_spec() {
-        let none: PaginatorField = serde_yaml::from_str("none").unwrap();
+        let none: PaginatorField = haul_core::yaml::from_str("none").unwrap();
         assert_eq!(none, PaginatorField::Keyword(PaginatorKeyword::None));
-        let partial: PaginatorField = serde_yaml::from_str("{ page_size: 100 }").unwrap();
+        let partial: PaginatorField = haul_core::yaml::from_str("{ page_size: 100 }").unwrap();
         assert!(matches!(partial, PaginatorField::Spec(spec) if spec.page_size == Some(100) && spec.kind.is_none()));
     }
 

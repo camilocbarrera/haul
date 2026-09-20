@@ -41,8 +41,8 @@ impl ConnectorDocs {
             return Ok(None);
         }
         let text = std::fs::read_to_string(&path)?;
-        serde_yaml::from_str(&text).map(Some).map_err(|e| {
-            HaulError::validation(format!("{} is not valid connector docs: {e}", path.display())).with_fix(
+        haul_core::yaml::from_str(&text).map(Some).map_err(|e| {
+            HaulError::validation(format!("{} is not valid connector docs: {}", path.display(), haul_core::yaml::describe(&e))).with_fix(
                 "Each table takes `description` and `columns`; each column takes description, pii, unit, format, values and references.",
             )
         })
@@ -57,7 +57,8 @@ impl ConnectorDocs {
              # the columns it infers; they become warehouse comments and _haul catalog rows.\n\
              # Regenerate with `haul connector docs`: entries edited here are kept.\n"
         );
-        let body = serde_yaml::to_string(self).map_err(|e| HaulError::internal(format!("cannot write docs: {e}")))?;
+        let body =
+            haul_core::yaml::to_string(self).map_err(|e| HaulError::internal(format!("cannot write docs: {e}")))?;
         std::fs::write(&path, format!("{header}{body}"))?;
         Ok(path)
     }

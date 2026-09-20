@@ -406,7 +406,7 @@ mod tests {
     use serde_json::json;
 
     fn spec(yaml: &str) -> PaginatorField {
-        serde_yaml::from_str(yaml).unwrap()
+        haul_core::yaml::from_str(yaml).unwrap()
     }
 
     #[test]

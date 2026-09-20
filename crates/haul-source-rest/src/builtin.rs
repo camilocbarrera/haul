@@ -69,8 +69,12 @@ impl Builtin {
     /// The docs, parsed; empty when the connector has none.
     pub fn parsed_docs(&self) -> Result<ConnectorDocs> {
         match self.docs {
-            Some(text) => serde_yaml::from_str(text).map_err(|e| {
-                HaulError::internal(format!("the built-in {} connector's docs do not parse: {e}", self.name))
+            Some(text) => haul_core::yaml::from_str(text).map_err(|e| {
+                HaulError::internal(format!(
+                    "the built-in {} connector's docs do not parse: {}",
+                    self.name,
+                    haul_core::yaml::describe(&e)
+                ))
             }),
             None => Ok(ConnectorDocs::default()),
         }

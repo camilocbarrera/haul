@@ -34,9 +34,12 @@ pub async fn load(location: &str) -> Result<Value> {
                 .with_fix("Pass a file path or an https URL to the API's OpenAPI 3 spec.")
         })?
     };
-    serde_yaml::from_str(&text).map_err(|e| {
-        HaulError::validation(format!("{location} is not JSON or YAML: {e}"))
-            .with_fix("Point --openapi at the raw spec file, not its documentation page.")
+    haul_core::yaml::from_str_sized(&text, haul_core::yaml::Size::Spec).map_err(|e| {
+        HaulError::validation(format!(
+            "{location} is not JSON or YAML: {}",
+            haul_core::yaml::describe(&e)
+        ))
+        .with_fix("Point --openapi at the raw spec file, not its documentation page.")
     })
 }
 
@@ -439,7 +442,7 @@ components:
     fn documents_roots_children_and_derived_columns() {
         let manifest = Manifest::parse(MANIFEST).unwrap();
         let (connector, _) = compile(&manifest);
-        let spec: Value = serde_yaml::from_str(SPEC).unwrap();
+        let spec: Value = haul_core::yaml::from_str(SPEC).unwrap();
         let (docs, report) = import(&spec, &connector.unwrap());
 
         assert_eq!(docs.generated_from.as_deref(), Some("Shop API 2.0 (OpenAPI)"));
