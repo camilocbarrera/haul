@@ -249,39 +249,45 @@ impl ModelSet {
         })
     }
 
-    /// The resolved table behind a reference. Every reference of a model in
-    /// the set was resolved when the set was built.
-    pub fn source_table(&self, reference: &SourceRef) -> &SourceTable {
+    /// The resolved table behind a reference. [`ModelSet::new`] resolves
+    /// every reference of its models, so a miss means the set was changed after.
+    pub fn source_table(&self, reference: &SourceRef) -> Result<&SourceTable> {
         self.sources
             .iter()
             .find(|t| t.source == reference.source && t.table == reference.table)
-            .expect("resolved when the set was built")
+            .ok_or_else(|| {
+                HaulError::internal(format!(
+                    "{reference} was not resolved when the models in {} were loaded",
+                    self.path.display()
+                ))
+                .with_fix("This is a bug in haul. Report the command and the model that reads this source.")
+            })
     }
 
     /// The model's SQL with every template call replaced by a quoted table
     /// name.
-    pub fn compile(&self, model: &Model) -> String {
+    pub fn compile(&self, model: &Model) -> Result<String> {
         model
             .parts
             .iter()
             .map(|part| match part {
-                Part::Sql(sql) => sql.clone(),
-                Part::Ref(name) => format!("{}.{}", quote(&self.schema), quote(name)),
-                Part::Source(reference) => self.source_table(reference).quoted(),
+                Part::Sql(sql) => Ok(sql.clone()),
+                Part::Ref(name) => Ok(format!("{}.{}", quote(&self.schema), quote(name))),
+                Part::Source(reference) => Ok(self.source_table(reference)?.quoted()),
             })
             .collect()
     }
 
     /// The tables and models a model reads, as `schema.name`: its `ref()`s,
     /// then its `source()`s.
-    pub fn reads(&self, model: &Model) -> Vec<String> {
+    pub fn reads(&self, model: &Model) -> Result<Vec<String>> {
         model
             .depends_on
             .iter()
-            .map(|name| format!("{}.{name}", self.schema))
+            .map(|name| Ok(format!("{}.{name}", self.schema)))
             .chain(model.sources.iter().map(|reference| {
-                let table = self.source_table(reference);
-                format!("{}.{}", table.schema, table.name)
+                let table = self.source_table(reference)?;
+                Ok(format!("{}.{}", table.schema, table.name))
             }))
             .collect()
     }
@@ -302,7 +308,10 @@ impl ModelSet {
     pub fn affected_by(&self, pipeline: &str) -> Vec<String> {
         let mut affected: Vec<String> = Vec::new();
         for model in &self.models {
-            let reads_pipeline = model.sources.iter().any(|r| self.source_table(r).pipeline == pipeline);
+            let reads_pipeline = model
+                .sources
+                .iter()
+                .any(|r| self.source_table(r).is_ok_and(|t| t.pipeline == pipeline));
             if reads_pipeline || model.depends_on.iter().any(|d| affected.contains(d)) {
                 affected.push(model.name.clone());
             }
@@ -630,16 +639,17 @@ pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Resul
             result.error = Some(error);
         } else {
             let started = Instant::now();
-            let sql = set.compile(model);
-            let reads = set.reads(model);
-            let outcome = target.materialize(&ModelSpec {
-                schema: &set.schema,
-                name: &model.name,
-                sql: &sql,
-                view: model.materialized == Materialization::View,
-                description: model.description.as_deref(),
-                columns: &model.columns,
-                reads: &reads,
+            let outcome = set.compile(model).and_then(|sql| {
+                let reads = set.reads(model)?;
+                target.materialize(&ModelSpec {
+                    schema: &set.schema,
+                    name: &model.name,
+                    sql: &sql,
+                    view: model.materialized == Materialization::View,
+                    description: model.description.as_deref(),
+                    columns: &model.columns,
+                    reads: &reads,
+                })
             });
             result.duration_ms = started.elapsed().as_millis();
             match outcome {
@@ -670,7 +680,7 @@ pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Resul
 /// warehouse: a typo, or a pipeline that has not run yet.
 fn sources_landed(set: &ModelSet, model: &Model, landed: &HashSet<(String, String)>) -> Result<()> {
     for reference in &model.sources {
-        let table = set.source_table(reference);
+        let table = set.source_table(reference)?;
         if landed.contains(&(table.schema.clone(), table.name.clone())) {
             continue;
         }
@@ -793,7 +803,7 @@ pipelines:
         .unwrap();
         let overview = set.models.iter().find(|m| m.name == "org_overview").unwrap();
         assert_eq!(
-            set.reads(overview),
+            set.reads(overview).unwrap(),
             vec![
                 "analytics.org_identity",
                 "analytics.org_billing",
@@ -801,7 +811,7 @@ pipelines:
             ]
         );
         assert_eq!(
-            set.compile(overview).lines().last().unwrap(),
+            set.compile(overview).unwrap().lines().last().unwrap(),
             r#"select * from "analytics"."org_identity" i join "analytics"."org_billing" b using (id) join "platform_public"."requests" r using (id)"#
         );
     }

@@ -97,12 +97,11 @@ pub(crate) async fn read(source: PostgresSource, request: ReadRequest) -> Result
         let tx = tx.clone();
         let source = source.clone();
         let schema = schema.clone();
-        let columns = table.columns.clone();
         let table_name = table_name.clone();
         tokio::spawn(async move {
             let outcome = async {
                 let client = source.client().await?;
-                stream_rows(&client, &job, &table_name, &columns, schema, batch_rows, &tx).await
+                stream_rows(&client, &job, &table_name, schema, batch_rows, &tx).await
             }
             .await;
             if let Err(e) = outcome {
@@ -242,7 +241,6 @@ async fn stream_rows(
     client: &Client,
     job: &Job,
     table_name: &str,
-    columns: &[Column],
     schema: SchemaRef,
     batch_rows: usize,
     tx: &mpsc::Sender<Result<SourceBatch>>,
@@ -257,7 +255,7 @@ async fn stream_rows(
     })?;
     pin_mut!(rows);
 
-    let mut builder = BatchBuilder::new(schema.clone(), columns, batch_rows);
+    let mut builder = BatchBuilder::new(schema.clone(), batch_rows);
     while let Some(row) = rows
         .try_next()
         .await
@@ -291,13 +289,12 @@ async fn stream_rows(
 struct BatchBuilder {
     schema: SchemaRef,
     builders: Vec<ColumnBuilder>,
-    names: Vec<String>,
     rows: usize,
     capacity: usize,
 }
 
 impl BatchBuilder {
-    fn new(schema: SchemaRef, columns: &[Column], capacity: usize) -> Self {
+    fn new(schema: SchemaRef, capacity: usize) -> Self {
         let builders = schema
             .fields()
             .iter()
@@ -306,7 +303,6 @@ impl BatchBuilder {
         Self {
             schema,
             builders,
-            names: columns.iter().map(|c| c.name.clone()).collect(),
             rows: 0,
             capacity,
         }
@@ -317,9 +313,10 @@ impl BatchBuilder {
     }
 
     fn append(&mut self, row: &Row) -> Result<()> {
-        for (i, builder) in self.builders.iter_mut().enumerate() {
+        // The builders are made from the schema's fields, one each, in order.
+        for (i, (builder, field)) in self.builders.iter_mut().zip(self.schema.fields()).enumerate() {
             builder.append(row, i).map_err(|e| {
-                HaulError::extract(format!("column {} could not be decoded: {e}", self.names[i]))
+                HaulError::extract(format!("column {} could not be decoded: {e}", field.name()))
                     .with_fix("Report the column type; the decoder needs a mapping for it.")
             })?;
         }

@@ -482,8 +482,8 @@ impl TableStage {
             .columns
             .iter()
             .map(|(name, canonical)| {
-                let index = self.table.columns.iter().position(|c| &c.name == name);
-                let column = index.map(|i| &self.table.columns[i]);
+                let found = self.table.columns.iter().enumerate().find(|(_, c)| &c.name == name);
+                let (index, column) = (found.map(|(i, _)| i), found.map(|(_, c)| c));
                 let mut meta = column
                     .map(|c| c.meta.clone())
                     .or_else(|| self.table.late_column_meta.get(name).cloned())

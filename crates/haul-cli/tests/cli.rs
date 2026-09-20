@@ -2,7 +2,11 @@
 //! scratch directory, with nothing from the network. stdout is a pipe here, so
 //! every command answers in JSON, as it does for an agent.
 
-#![expect(clippy::unwrap_used, reason = "a failed setup step should fail the test loudly")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "a failed setup step should fail the test loudly"
+)]
 
 use std::path::{Path, PathBuf};
 

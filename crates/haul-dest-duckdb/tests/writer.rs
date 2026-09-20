@@ -3,7 +3,12 @@
 //! file, and staging in memory with the file attached as the warehouse, which
 //! is how MotherDuck is written.
 
-#![expect(clippy::unwrap_used, reason = "a failed setup step should fail the test loudly")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "a failed setup step should fail the test loudly"
+)]
 
 use std::sync::Arc;
 

@@ -295,12 +295,15 @@ impl StreamRun<'_> {
 
         while let Some(item) = batches.next().await {
             let item = item?;
-            let sink_index = *index.get(&item.table).ok_or_else(|| {
-                HaulError::internal(format!(
-                    "source produced rows for {} while reading {}",
-                    item.table, self.stream.stream
-                ))
-            })?;
+            let (sink_index, sink) = index
+                .get(&item.table)
+                .and_then(|&i| Some((i, sinks.get_mut(i)?)))
+                .ok_or_else(|| {
+                    HaulError::internal(format!(
+                        "source produced rows for {} while reading {}",
+                        item.table, self.stream.stream
+                    ))
+                })?;
             let is_root = sink_index == 0;
             if is_root {
                 if let Some(column) = &cursor_column
@@ -314,7 +317,6 @@ impl StreamRun<'_> {
                 }
                 result.rows_read += item.batch.num_rows() as u64;
             }
-            let sink = &mut sinks[sink_index];
             let mapped = sink.mapper.map_batch(&item.batch)?;
             let dest: &DestinationTable = &sink.plan.destination_table;
             let stamped = stamp_system_columns(&mapped, &dest.system, self.synced_at, false, dest.has_surrogate)?;

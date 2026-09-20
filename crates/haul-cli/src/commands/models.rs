@@ -110,9 +110,9 @@ pub(crate) fn list(output: &Output, config_path: &Path) -> Result<u8> {
                 let reads = m
                     .sources
                     .iter()
-                    .map(|r| {
-                        let t = set.source_table(r);
-                        format!("{}.{}", t.schema, t.name)
+                    .map(|r| match set.source_table(r) {
+                        Ok(t) => format!("{}.{}", t.schema, t.name),
+                        Err(_) => r.to_string(),
                     })
                     .chain(m.depends_on.iter().map(|d| format!("{}.{d}", set.schema)))
                     .collect();

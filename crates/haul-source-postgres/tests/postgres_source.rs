@@ -2,7 +2,11 @@
 //! and skip when it is unset. The `haul_test` database is expected to hold the
 //! tables created by `scripts/seed-test-db.sql`.
 
-#![expect(clippy::unwrap_used, reason = "a failed setup step should fail the test loudly")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed setup step should fail the test loudly"
+)]
 
 use futures::StreamExt;
 use haul_core::config::ReadOptions;

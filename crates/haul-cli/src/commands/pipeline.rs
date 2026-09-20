@@ -15,8 +15,9 @@ use crate::output::{Output, table};
 
 /// The config `haul init` writes: one database, one local warehouse, one
 /// pipeline. Everything it names exists, so `haul doctor` passes as soon as
-/// the one credential is filled in.
-const STARTER_CONFIG: &str = r#"# haul moves data from sources into a warehouse and builds SQL models on top.
+/// the one credential is filled in. This part ends with the sources, where
+/// `--connector` adds its own.
+const STARTER_SOURCES: &str = r#"# haul moves data from sources into a warehouse and builds SQL models on top.
 # Secrets are referenced by name, never written here: ${env:NAME} resolves from
 # the shell first, then from .env next to this file.
 version: 1
@@ -26,7 +27,11 @@ sources:
     type: postgres
     url: ${env:APP_DATABASE_URL}
     description: The application database.
+"#;
 
+/// The rest of the starter config, after the sources. `--connector` appends
+/// a pipeline to it.
+const STARTER_PIPELINES: &str = r#"
 destinations:
   local:
     type: duckdb
@@ -41,6 +46,9 @@ pipelines:
       "public.*":
         mode: auto              # incremental where a cursor exists, else full
 "#;
+
+/// The pipeline the starter config defines.
+const STARTER_PIPELINE: &str = "app_to_local";
 
 /// Added by `--connector <name>`, for a connector haul ships.
 fn connector_section(name: &str, secrets: &[String]) -> String {
@@ -78,17 +86,16 @@ pub(crate) fn init(output: &Output, config_path: &Path, force: bool, connectors:
         return Err(HaulError::config(format!("{} already exists", config_path.display()))
             .with_fix("Pass --force to overwrite it, or edit the existing file."));
     }
-    let mut text = String::from(STARTER_CONFIG);
-    let mut pipelines = vec!["app_to_local".to_string()];
+    let mut text = String::from(STARTER_SOURCES);
+    let mut rest = String::from(STARTER_PIPELINES);
+    let mut pipelines = vec![STARTER_PIPELINE.to_string()];
     for name in connectors {
         let builtin = haul_source_rest::builtin::get(name)?;
-        let sources_end = text
-            .find("\ndestinations:")
-            .expect("the starter config has destinations");
-        text.insert_str(sources_end, &connector_section(builtin.name, &builtin.secrets()));
-        text.push_str(&connector_pipeline(builtin.name));
+        text.push_str(&connector_section(builtin.name, &builtin.secrets()));
+        rest.push_str(&connector_pipeline(builtin.name));
         pipelines.push(format!("{}_to_local", builtin.name));
     }
+    text.push_str(&rest);
     text.push_str(STARTER_HINTS);
     std::fs::write(config_path, text).map_err(file_error("write", config_path))?;
 
@@ -117,7 +124,7 @@ pub(crate) fn init(output: &Output, config_path: &Path, force: bool, connectors:
         next_actions: vec![
             "cp .env.example .env, and fill in the values".into(),
             "haul doctor".into(),
-            format!("haul run {}", pipelines[0]),
+            format!("haul run {STARTER_PIPELINE}"),
         ],
         pipelines,
     };

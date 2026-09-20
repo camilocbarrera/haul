@@ -222,7 +222,7 @@ pub(crate) fn eject(output: &Output, config_path: &Path, name: &str, into: Optio
 }
 
 pub(crate) fn schema(output: &Output) -> Result<u8> {
-    let schema = haul_source_rest::manifest::json_schema();
+    let schema = haul_source_rest::manifest::json_schema()?;
     output.emit(&schema, || serde_json::to_string_pretty(&schema).unwrap_or_default());
     Ok(exit::OK)
 }
@@ -508,14 +508,15 @@ fn expectations(source: &RestSource, run: &RunReport, metrics: &BTreeMap<String,
 }
 
 fn snapshot(manifest: &Path, connector: &str, shapes: &Shapes, update: bool) -> Result<SnapshotReport> {
-    let dir = manifest.parent().unwrap_or_else(|| Path::new("."));
-    let path = dir
+    let dir = manifest
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
         .join("tests")
-        .join("snapshots")
-        .join(format!("{connector}.schema.json"));
+        .join("snapshots");
+    let path = dir.join(format!("{connector}.schema.json"));
     let display = path.display().to_string();
     let write = |shapes: &Shapes| -> Result<()> {
-        std::fs::create_dir_all(path.parent().expect("snapshot has a parent"))?;
+        std::fs::create_dir_all(&dir)?;
         std::fs::write(&path, serde_json::to_vec_pretty(shapes)?).map_err(file_error("write", &path))?;
         Ok(())
     };

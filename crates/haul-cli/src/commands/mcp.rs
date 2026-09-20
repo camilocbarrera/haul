@@ -164,15 +164,14 @@ impl Server {
     /// The catalog, read again once it is older than `CATALOG_TTL` so a sync
     /// during a long session shows up.
     fn catalog(&mut self) -> Result<&WarehouseContext> {
-        let stale = match &self.catalog {
-            Some((read_at, _)) => read_at.elapsed() > CATALOG_TTL,
-            None => true,
+        let loaded = match self.catalog.take() {
+            Some((read_at, catalog)) if read_at.elapsed() <= CATALOG_TTL => (read_at, catalog),
+            _ => {
+                let catalog = tokio::task::block_in_place(|| self.opened.source.context())?;
+                (Instant::now(), catalog)
+            }
         };
-        if stale {
-            let catalog = tokio::task::block_in_place(|| self.opened.source.context())?;
-            self.catalog = Some((Instant::now(), catalog));
-        }
-        Ok(&self.catalog.as_ref().expect("just loaded").1)
+        Ok(&self.catalog.insert(loaded).1)
     }
 }
 
