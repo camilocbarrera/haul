@@ -1,6 +1,6 @@
 //! SQL model materialization in DuckDB.
 
-use haul_core::destination::{Destination, ModelSpec};
+use haul_core::destination::{ContextSource, Destination, ModelSpec};
 use haul_dest_duckdb::DuckDbDestination;
 use indexmap::IndexMap;
 
@@ -67,4 +67,54 @@ fn tables_and_views_replace_in_place() {
     assert!(err.fix.is_some());
     drop(dest);
     let _ = std::fs::remove_file(file);
+}
+
+/// `built_at` is what `haul status` compares against the last sync upstream,
+/// so it is stamped on every build, not only when the model's shape changes.
+/// Both staging layouts run it: `open_attached` is how MotherDuck writes, with
+/// the warehouse attached and staging in memory.
+#[test]
+fn every_build_stamps_the_model_build_time() {
+    for attached in [false, true] {
+        let file = path(if attached { "built-at-attached" } else { "built-at" });
+        let open = || {
+            if attached {
+                DuckDbDestination::open_attached(&file).unwrap()
+            } else {
+                DuckDbDestination::open(&file).unwrap()
+            }
+        };
+        let none = IndexMap::new();
+        let build = || {
+            let dest = open();
+            dest.model_target()
+                .expect("duckdb runs models")
+                .materialize(&model("numbers", "select 1 as n", false, &none))
+                .unwrap();
+        };
+        let built_at = || {
+            haul_dest_duckdb::WarehouseReader::open(&file)
+                .unwrap()
+                .context()
+                .unwrap()
+                .get("analytics.numbers")
+                .expect("the model is in the catalog")
+                .built_at
+                .clone()
+        };
+
+        build();
+        assert!(built_at().is_some(), "the first build records when it ran");
+
+        // Forget it, then rebuild the same model unchanged: the catalog row
+        // keeps its fingerprint, and the build time is stamped anyway.
+        {
+            let conn = duckdb::Connection::open(&file).unwrap();
+            conn.execute_batch("UPDATE _haul.tables SET built_at = NULL").unwrap();
+        }
+        assert_eq!(built_at(), None);
+        build();
+        assert!(built_at().is_some(), "an unchanged rebuild still records it");
+        let _ = std::fs::remove_file(file);
+    }
 }

@@ -7,8 +7,9 @@ use haul_core::config::{HaulConfig, ModelsConfig, Rebuild};
 use haul_core::destination::Destination;
 use haul_core::error::{HaulError, Result, exit};
 use haul_engine::build_destination;
-use haul_engine::models::{self, ModelSet, ModelsReport, Sources};
+use haul_engine::models::{self, ModelSet, ModelsReport, SourceRef, Sources};
 
+use crate::Selection;
 use crate::output::{Output, table};
 
 fn settings(config: &HaulConfig) -> Result<&ModelsConfig> {
@@ -92,9 +93,14 @@ pub(crate) fn after_syncs(config: &HaulConfig, pipelines: &[String]) -> Option<M
     outcome.unwrap_or_else(|e| Some(ModelsReport::failed(&settings.schema, e)))
 }
 
-pub(crate) fn list(output: &Output, config_path: &Path) -> Result<u8> {
+pub(crate) fn list(output: &Output, config_path: &Path, selection: &Selection) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
-    let set = model_set(&config, settings(&config)?)?;
+    let mut set = model_set(&config, settings(&config)?)?;
+    let chosen = set.select(&selection.select, &selection.exclude)?;
+    set.models.retain(|model| chosen.contains(&model.name));
+    let read: Vec<SourceRef> = set.models.iter().flat_map(|model| model.sources.clone()).collect();
+    set.sources
+        .retain(|table| read.iter().any(|r| r.source == table.source && r.table == table.table));
     output.emit(&serde_json::json!({ "ok": true, "models": &set }), || {
         let dash_if_empty = |items: Vec<String>| {
             if items.is_empty() {
@@ -135,14 +141,38 @@ pub(crate) fn list(output: &Output, config_path: &Path) -> Result<u8> {
     Ok(exit::OK)
 }
 
-pub(crate) fn run(output: &Output, config_path: &Path, select: &[String]) -> Result<u8> {
+pub(crate) fn build(output: &Output, config_path: &Path, selection: &Selection) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
     let settings = settings(&config)?;
     let set = model_set(&config, settings)?;
+    let chosen = set.select(&selection.select, &selection.exclude)?;
     let destination = build_destination(&config, &settings.destination)?;
-    let report = run_set(&set, destination.as_ref(), select)?;
+    let report = run_set(&set, destination.as_ref(), &chosen)?;
     output.emit(&report, || render(&report));
     Ok(exit::status(report.ok))
+}
+
+/// Prints the SQL the selected models run, references resolved. Reads the
+/// project only: nothing opens the warehouse.
+pub(crate) fn compile(output: &Output, config_path: &Path, selection: &Selection) -> Result<u8> {
+    let config = HaulConfig::load(config_path)?;
+    let set = model_set(&config, settings(&config)?)?;
+    let chosen = set.select(&selection.select, &selection.exclude)?;
+    let compiled = models::compile_set(&set, &chosen)?;
+    output.emit(
+        &serde_json::json!({ "ok": true, "schema": &set.schema, "models": &compiled }),
+        || {
+            let mut text = String::new();
+            for model in &compiled {
+                let how = format!("{:?}", model.materialized).to_lowercase();
+                text.push_str(&format!("-- {}.{} ({how})\n", set.schema, model.name));
+                text.push_str(model.sql.trim_end());
+                text.push_str("\n\n");
+            }
+            text.trim_end().to_string()
+        },
+    );
+    Ok(exit::OK)
 }
 
 pub(crate) fn render(report: &ModelsReport) -> String {

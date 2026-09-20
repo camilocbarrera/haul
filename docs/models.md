@@ -16,7 +16,7 @@ models:
 With `after_sync`, a successful, non-preview sync rebuilds the models that read
 its tables through `source()`, plus every model downstream of them through
 `ref()`. A Clerk sync rebuilds `org_identity` and `org_overview`, not
-`org_usage_daily`. With `manual`, only `haul models run` builds models.
+`org_usage_daily`. With `manual`, only `haul build` builds models.
 
 ## Writing one
 
@@ -49,7 +49,7 @@ Checked before any SQL runs: unknown sources (with a "did you mean"), sources
 no pipeline lands in the models' destination, two pipelines landing the same
 source there, missing models and cycles. Checked before each model runs: every
 table it reads exists in the warehouse; if not, the model fails with the likely
-typo or the `haul run` that lands it, and its dependents are skipped.
+typo or the `haul sync` that lands it, and its dependents are skipped.
 
 Other notes:
 
@@ -64,13 +64,38 @@ Other notes:
 ## Running
 
 ```
-haul models list                        # run order, what each model reads
-haul models run                         # everything
-haul models run --select org_overview   # only this one
+haul build                            # every model
+haul build -s org_overview            # only this one
+haul models list                      # run order, what each model reads
+haul models compile -s org_overview   # the SQL it would run, nothing built
 ```
 
-Each build records what the model reads in `_haul.tables.reads`, so
-`haul context describe` shows lineage from any repo (`docs/context.md`).
+`--select` (`-s`) and `--exclude` take dbt's selector syntax, so a dbt user
+already knows them:
+
+| Selector | Chooses |
+|---|---|
+| `org_overview` | that model |
+| `+org_overview` | it and every model it reads, directly or not |
+| `org_identity+` | it and every model that reads it |
+| `+org_overview+` | both sides |
+| `source:clerk` | the models built from that source |
+| `source:clerk+` | those, and every model downstream of them |
+| `source:platform.public.requests` | the models reading one source table |
+
+Both flags are repeatable and `--exclude` wins. A selector that matches no
+model is an error naming what it could have meant, so a typo never rebuilds
+everything. Depth (`2+model`), tags and paths are not selectors here.
+
+Coming from dbt: `haul build` is `dbt run`, `haul models list` is `dbt ls`,
+`haul models compile` is `dbt compile`, and moving data is `haul sync`, which
+is a different verb because it is a different thing. `dbt test`, `seed`,
+`snapshot` and macros have no equivalent on purpose.
+
+Each build records what the model reads in `_haul.tables.reads` and when it
+ran in `_haul.tables.built_at`, so `haul describe` shows lineage from any repo
+and `haul status` says which models a sync has left behind
+(`docs/context.md`).
 
 A failing model reports the database error with its file; models that depend
 on it are skipped, independent ones still run. Tables are replaced atomically,

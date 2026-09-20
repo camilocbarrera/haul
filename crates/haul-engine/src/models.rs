@@ -21,6 +21,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::time::Instant;
 
 use haul_core::config::{HaulConfig, PipelineConfig};
@@ -318,6 +319,212 @@ impl ModelSet {
         }
         affected
     }
+
+    /// The models a `--select` and `--exclude` pair names, in run order. An
+    /// empty `select` means every model, and `exclude` then takes away what it
+    /// names. A selector that matches nothing is an error, so a typo never
+    /// runs everything instead of the one model meant.
+    pub fn select(&self, select: &[String], exclude: &[String]) -> Result<Vec<String>> {
+        let mut chosen: HashSet<String> = if select.is_empty() {
+            self.models.iter().map(|m| m.name.clone()).collect()
+        } else {
+            self.matching(select)?
+        };
+        for name in self.matching(exclude)? {
+            chosen.remove(&name);
+        }
+        let names: Vec<String> = self
+            .models
+            .iter()
+            .filter(|model| chosen.contains(&model.name))
+            .map(|model| model.name.clone())
+            .collect();
+        if names.is_empty() && !self.models.is_empty() {
+            return Err(HaulError::validation("the selection matches no models".to_string())
+                .with_fix(format!("Models: {}.", self.names().join(", "))));
+        }
+        Ok(names)
+    }
+
+    /// Every model the selectors name, widened by their `+` signs.
+    fn matching(&self, selectors: &[String]) -> Result<HashSet<String>> {
+        let mut chosen: HashSet<String> = HashSet::new();
+        for text in selectors {
+            let selector: Selector = text.parse()?;
+            for seed in self.seeds(&selector)? {
+                if selector.upstream {
+                    chosen.extend(self.ancestors(&seed));
+                }
+                if selector.downstream {
+                    chosen.extend(self.descendants(&seed));
+                }
+                chosen.insert(seed);
+            }
+        }
+        Ok(chosen)
+    }
+
+    /// The models a selector points at, before its `+` signs widen them.
+    fn seeds(&self, selector: &Selector) -> Result<Vec<String>> {
+        match &selector.target {
+            Target::Model(name) => {
+                if !self.models.iter().any(|model| &model.name == name) {
+                    let known = self.names();
+                    let mut fix = format!("Models: {}.", known.join(", "));
+                    if let Some(near) = suggest::closest(name, known.iter().copied()) {
+                        fix = format!("Did you mean {near}? {fix}");
+                    }
+                    return Err(HaulError::validation(format!("no model named {name}")).with_fix(fix));
+                }
+                Ok(vec![name.clone()])
+            }
+            Target::Source { source, table } => {
+                let reads_it = |reference: &SourceRef| {
+                    &reference.source == source && table.as_ref().is_none_or(|t| &reference.table == t)
+                };
+                let models: Vec<String> = self
+                    .models
+                    .iter()
+                    .filter(|model| model.sources.iter().any(&reads_it))
+                    .map(|model| model.name.clone())
+                    .collect();
+                if models.is_empty() {
+                    let written = match table {
+                        Some(table) => format!("source:{source}.{table}"),
+                        None => format!("source:{source}"),
+                    };
+                    let known: Vec<String> = self
+                        .sources
+                        .iter()
+                        .map(|t| format!("source:{}.{}", t.source, t.table))
+                        .collect();
+                    let mut fix = if known.is_empty() {
+                        "These models read no sources.".to_string()
+                    } else {
+                        format!("Sources the models read: {}.", known.join(", "))
+                    };
+                    if let Some(near) = suggest::closest(&written, known.iter().map(String::as_str)) {
+                        fix = format!("Did you mean {near}? {fix}");
+                    }
+                    return Err(HaulError::validation(format!("no model reads {written}")).with_fix(fix));
+                }
+                Ok(models)
+            }
+        }
+    }
+
+    /// Everything `name` reads through `ref()`, directly or not.
+    fn ancestors(&self, name: &str) -> HashSet<String> {
+        let mut found: HashSet<String> = HashSet::new();
+        let mut pending = vec![name.to_string()];
+        while let Some(current) = pending.pop() {
+            let Some(model) = self.models.iter().find(|model| model.name == current) else {
+                continue;
+            };
+            for dependency in &model.depends_on {
+                if found.insert(dependency.clone()) {
+                    pending.push(dependency.clone());
+                }
+            }
+        }
+        found
+    }
+
+    /// Every model that reads `name` through `ref()`, directly or not. The
+    /// models are in run order, so one pass sees a model after its dependencies.
+    fn descendants(&self, name: &str) -> HashSet<String> {
+        let mut found: HashSet<String> = HashSet::new();
+        for model in &self.models {
+            if model
+                .depends_on
+                .iter()
+                .any(|dependency| dependency == name || found.contains(dependency))
+            {
+                found.insert(model.name.clone());
+            }
+        }
+        found
+    }
+
+    /// Model names in run order.
+    fn names(&self) -> Vec<&str> {
+        self.models.iter().map(|model| model.name.as_str()).collect()
+    }
+}
+
+/// What a `--select` or `--exclude` argument points at: a model by name, or
+/// the models built from a source, as `source:<name>` or
+/// `source:<name>.<table>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    Model(String),
+    Source { source: String, table: Option<String> },
+}
+
+/// One `--select` or `--exclude` argument, in dbt's syntax: a target, with a
+/// leading `+` for everything it reads and a trailing `+` for everything that
+/// reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selector {
+    target: Target,
+    upstream: bool,
+    downstream: bool,
+}
+
+/// What a selector may be, for the fix on every selector error.
+const SELECTOR_FORMS: &str = "Write a model name, `+name` for what it reads, `name+` for what reads it, \
+or `source:<name>` for the models built from a source.";
+
+impl FromStr for Selector {
+    type Err = HaulError;
+
+    fn from_str(text: &str) -> Result<Selector> {
+        let trimmed = text.trim();
+        let (upstream, body) = match trimmed.strip_prefix('+') {
+            Some(rest) => (true, rest),
+            None => (false, trimmed),
+        };
+        let (downstream, body) = match body.strip_suffix('+') {
+            Some(rest) => (true, rest),
+            None => (false, body),
+        };
+        if body.is_empty() {
+            return Err(HaulError::validation(format!("{text:?} names no model")).with_fix(SELECTOR_FORMS));
+        }
+        if body.contains('+') {
+            return Err(
+                HaulError::validation(format!("{text:?} is not a selector: haul has no depth like `2+name`"))
+                    .with_fix(SELECTOR_FORMS),
+            );
+        }
+        let target = match body.split_once(':') {
+            Some(("source", rest)) => {
+                let (source, table) = match rest.split_once('.') {
+                    Some((source, table)) => (source, Some(table.to_string())),
+                    None => (rest, None),
+                };
+                if source.is_empty() {
+                    return Err(HaulError::validation(format!("{text:?} names no source")).with_fix(SELECTOR_FORMS));
+                }
+                Target::Source {
+                    source: source.to_string(),
+                    table,
+                }
+            }
+            Some((kind, _)) => {
+                return Err(
+                    HaulError::validation(format!("{text:?} selects by {kind}, which haul does not have"))
+                        .with_fix(SELECTOR_FORMS),
+                );
+            }
+            None => Target::Model(body.to_string()),
+        };
+        Ok(Selector {
+            target,
+            upstream,
+            downstream,
+        })
+    }
 }
 
 fn quote(identifier: &str) -> String {
@@ -570,7 +777,7 @@ pub struct ModelResult {
     pub error: Option<HaulError>,
 }
 
-/// What a models run did, model by model: `haul models run` prints it, and a
+/// What a models run did, model by model: `haul build` prints it, and a
 /// sync carries it as `models`.
 #[derive(Debug, Serialize)]
 pub struct ModelsReport {
@@ -597,6 +804,35 @@ impl ModelsReport {
             error: Some(error),
         }
     }
+}
+
+/// One model's SQL as haul would run it, for `haul models compile`.
+#[derive(Debug, Serialize)]
+pub struct CompiledModel {
+    /// Model name; the warehouse object is `<schema>.<name>`.
+    pub name: String,
+    /// Whether it lands as a table or a view.
+    pub materialized: Materialization,
+    /// The SQL, with every `ref()` and `source()` replaced by a table name.
+    pub sql: String,
+    /// Tables and models it reads, as `schema.name`.
+    pub reads: Vec<String>,
+}
+
+/// Compiles the named models, in run order, without opening the warehouse.
+pub fn compile_set(set: &ModelSet, select: &[String]) -> Result<Vec<CompiledModel>> {
+    set.models
+        .iter()
+        .filter(|model| select.contains(&model.name))
+        .map(|model| {
+            Ok(CompiledModel {
+                name: model.name.clone(),
+                materialized: model.materialized,
+                sql: set.compile(model)?,
+                reads: set.reads(model)?,
+            })
+        })
+        .collect()
 }
 
 /// Runs models in order. `select` limits the run to named models; a model
@@ -696,10 +932,10 @@ fn sources_landed(set: &ModelSet, model: &Model, landed: &HashSet<(String, Strin
         if siblings.is_empty() {
             return Err(missing
                 .with_fix(format!(
-                    "Nothing has landed in {} yet; run `haul run {}` first.",
+                    "Nothing has landed in {} yet; run `haul sync {}` first.",
                     table.schema, table.pipeline
                 ))
-                .with_next_action(format!("haul run {}", table.pipeline)));
+                .with_next_action(format!("haul sync {}", table.pipeline)));
         }
         let fix = match suggest::closest(&table.name, siblings.iter().copied()) {
             Some(near) => {
@@ -947,6 +1183,85 @@ pipelines:
         assert!(set.affected_by("autumn_elsewhere").is_empty());
     }
 
+    #[test]
+    fn selectors_choose_by_lineage_and_by_source() {
+        let config = config();
+        let set = set(
+            &config,
+            vec![
+                model("usage", "select * from {{ source('platform', 'public.requests') }}"),
+                model("identity", "select * from {{ source('clerk', 'organizations') }}"),
+                model(
+                    "overview",
+                    "select * from {{ ref('usage') }} join {{ ref('identity') }} using (id)",
+                ),
+                model("report", "select * from {{ ref('overview') }}"),
+                model("constant", "select 1"),
+            ],
+        )
+        .unwrap();
+        let select = |select: &[&str], exclude: &[&str]| {
+            let to_owned = |s: &[&str]| s.iter().map(|t| (*t).to_string()).collect::<Vec<String>>();
+            set.select(&to_owned(select), &to_owned(exclude))
+        };
+
+        assert_eq!(select(&["overview"], &[]).unwrap(), vec!["overview"]);
+        assert_eq!(
+            select(&["+overview"], &[]).unwrap(),
+            vec!["identity", "usage", "overview"]
+        );
+        assert_eq!(select(&["overview+"], &[]).unwrap(), vec!["overview", "report"]);
+        assert_eq!(
+            select(&["+overview+"], &[]).unwrap(),
+            vec!["identity", "usage", "overview", "report"]
+        );
+        assert_eq!(
+            select(&["source:clerk+"], &[]).unwrap(),
+            vec!["identity", "overview", "report"]
+        );
+        assert_eq!(
+            select(&["source:platform.public.requests"], &[]).unwrap(),
+            vec!["usage"]
+        );
+        assert_eq!(
+            select(&[], &["constant", "report"]).unwrap(),
+            vec!["identity", "usage", "overview"]
+        );
+        assert_eq!(
+            select(&["+report"], &["usage"]).unwrap(),
+            vec!["identity", "overview", "report"]
+        );
+    }
+
+    #[test]
+    fn a_selector_that_matches_nothing_says_what_it_could_be() {
+        let config = config();
+        let set = set(
+            &config,
+            vec![
+                model("identity", "select * from {{ source('clerk', 'organizations') }}"),
+                model("overview", "select * from {{ ref('identity') }}"),
+            ],
+        )
+        .unwrap();
+        let one = |text: &str| set.select(&[text.to_string()], &[]).unwrap_err();
+
+        assert!(one("identy").fix.unwrap().contains("Did you mean identity?"));
+        assert!(
+            one("source:clerk.users")
+                .fix
+                .unwrap()
+                .contains("source:clerk.organizations")
+        );
+        assert!(one("tag:nightly").message.contains("selects by tag"));
+        assert!(one("2+overview").message.contains("no depth"));
+        assert!(one("+").message.contains("names no model"));
+        let nothing = set
+            .select(&["overview".to_string()], &["overview".to_string()])
+            .unwrap_err();
+        assert!(nothing.fix.unwrap().contains("Models: identity, overview."));
+    }
+
     struct Recorder {
         calls: Mutex<Vec<String>>,
         fail: &'static str,
@@ -1024,7 +1339,7 @@ pipelines:
         assert!(fix.contains("Did you mean source('clerk', 'organizations')"), "{fix}");
 
         let usage = by_name("usage").error.as_ref().unwrap();
-        assert!(usage.fix.as_ref().unwrap().contains("haul run platform_to_local"));
+        assert!(usage.fix.as_ref().unwrap().contains("haul sync platform_to_local"));
         assert_eq!(by_name("both").status, "skipped");
         assert!(
             target.calls.lock().unwrap().is_empty(),
