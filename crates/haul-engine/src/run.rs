@@ -99,7 +99,7 @@ pub struct StreamResult {
     pub error: Option<HaulError>,
 }
 
-/// What one run of a pipeline did, stream by stream; the document `haul run`
+/// What one run of a pipeline did, stream by stream; the document `haul sync`
 /// prints.
 #[derive(Debug, Serialize)]
 pub struct RunReport {
@@ -206,6 +206,19 @@ pub async fn run(
                 Err(error) => {
                     ok = false;
                     tracing::error!(stream = %stream_plan.stream, error = %error, "stream failed");
+                    // A failure that is not recorded is a failure nobody can
+                    // read back: `haul status` reports it from here. Previews
+                    // leave state alone, and a state write that fails must not
+                    // replace the error that caused it.
+                    if !options.is_preview()
+                        && let Err(e) = state_backend(destination, files).save_stream(
+                            &plan.pipeline,
+                            &stream_plan.stream,
+                            &previous.failed(started_at, &error),
+                        )
+                    {
+                        tracing::warn!(stream = %stream_plan.stream, error = %e, "cannot record the failure");
+                    }
                     result.status = "failed".into();
                     result.error = Some(error);
                 }
@@ -338,6 +351,8 @@ impl StreamRun<'_> {
             },
             rows_moved_total: previous.rows_moved_total + result.rows_read,
             runs: previous.runs + 1,
+            last_attempt_at: Some(self.synced_at),
+            last_error: None,
         };
 
         // Previews never move the cursor. Destinations that keep state commit

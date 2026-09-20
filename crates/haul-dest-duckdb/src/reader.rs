@@ -7,15 +7,21 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+use chrono::{DateTime, Utc};
 use duckdb::{AccessMode, Config, Connection};
 use haul_core::context::{
-    Binding, ColumnContext, ColumnRef, SqlInspection, SqlShape, TableContext, TableKind, TableRef, WarehouseContext,
+    Binding, ColumnContext, ColumnRef, SqlInspection, SqlShape, StreamRun, TableContext, TableKind, TableRef,
+    WarehouseContext,
 };
 use haul_core::destination::ContextSource;
 use haul_core::error::{HaulError, Result};
+use haul_core::state::StreamState;
 use serde_json::Value;
 
 use crate::{STAGING_SCHEMA, STATE_SCHEMA, motherduck_connection, quote};
+
+/// How haul writes a timestamp everywhere a person or an agent reads one.
+const TIMESTAMP: &str = "%Y-%m-%dT%H:%M:%SZ";
 
 /// A read-only view of one warehouse's tables and haul's catalog.
 pub struct WarehouseReader {
@@ -40,7 +46,7 @@ impl WarehouseReader {
             .map_err(|e| HaulError::internal(format!("cannot configure duckdb: {e}")).with_source(e))?;
         let conn = Connection::open_with_flags(path, config).map_err(|e| {
             HaulError::connection(format!("cannot open duckdb database {path} read-only: {e}"))
-                .with_fix("Another process may hold the file open for writing, such as a running `haul run` or a SQL tool; close it and retry.")
+                .with_fix("Another process may hold the file open for writing, such as a running `haul sync` or a SQL tool; close it and retry.")
                 .with_source(e)
         })?;
         let warehouse: String = conn
@@ -99,17 +105,21 @@ impl ContextSource for WarehouseReader {
         let has = |name: &str| catalog_tables.iter().any(|t| t == name);
         if !(has("tables") && has("columns") && has("sources")) {
             return Err(HaulError::discovery(format!("{} has no haul catalog yet", self.location)).with_fix(
-                "Run a pipeline into it (haul run <pipeline>) or build models (haul models run); haul describes tables as it writes them.",
+                "Run a pipeline into it (haul sync <pipeline>) or build models (haul build); haul describes tables as it writes them.",
             ));
         }
-        let has_reads: bool = conn
-            .query_row(
+        // Catalogs written before these columns existed are read as they are.
+        let has_column = |column: &str| -> Result<bool> {
+            conn.query_row(
                 "SELECT count(*) > 0 FROM duckdb_columns() WHERE database_name = ? AND schema_name = ? \
-                 AND table_name = 'tables' AND column_name = 'reads'",
-                [&self.warehouse, STATE_SCHEMA],
+                 AND table_name = 'tables' AND column_name = ?",
+                duckdb::params![&self.warehouse, STATE_SCHEMA, column],
                 |r| r.get(0),
             )
-            .map_err(fail)?;
+            .map_err(fail)
+        };
+        let has_reads = has_column("reads")?;
+        let has_built_at = has_column("built_at")?;
 
         let mut relations: BTreeMap<String, bool> = BTreeMap::new();
         {
@@ -137,25 +147,54 @@ impl ContextSource for WarehouseReader {
 
         let mut by_stream: HashMap<(String, String), String> = HashMap::new();
         let mut by_pipeline: HashMap<String, String> = HashMap::new();
+        let mut runs: Vec<StreamRun> = Vec::new();
         if has("state") {
             let mut stmt = conn
                 .prepare(&format!(
-                    "SELECT pipeline, stream, strftime(timezone('UTC', updated_at), '%Y-%m-%dT%H:%M:%SZ') FROM {}",
+                    "SELECT pipeline, stream, state, strftime(timezone('UTC', updated_at), '%Y-%m-%dT%H:%M:%SZ') \
+                     FROM {} ORDER BY pipeline, stream",
                     self.catalog_table("state")
                 ))
                 .map_err(fail)?;
             let rows = stmt
                 .query_map([], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
                 })
                 .map_err(fail)?;
             for row in rows {
-                let (pipeline, stream, at) = row.map_err(fail)?;
-                let latest = by_pipeline.entry(pipeline.clone()).or_default();
-                if at > *latest {
-                    *latest = at.clone();
+                let (pipeline, stream, body, written_at) = row.map_err(fail)?;
+                // A row haul cannot read is a row it says nothing about; the
+                // command that writes it reports the problem, not this one.
+                let saved: Option<StreamState> = serde_json::from_str(&body).ok();
+                let stamp = |at: Option<DateTime<Utc>>| at.map(|at| at.format(TIMESTAMP).to_string());
+                // The row is also written when a run fails, so freshness is
+                // the last run that landed data, not the last write.
+                let last_synced_at = match &saved {
+                    Some(state) => stamp(state.last_run_at),
+                    None => Some(written_at.clone()),
+                };
+                if let Some(at) = &last_synced_at {
+                    let latest = by_pipeline.entry(pipeline.clone()).or_default();
+                    if at > latest {
+                        *latest = at.clone();
+                    }
+                    by_stream.insert((pipeline.clone(), stream.clone()), at.clone());
                 }
-                by_stream.insert((pipeline, stream), at);
+                runs.push(StreamRun {
+                    pipeline,
+                    stream,
+                    last_synced_at,
+                    last_attempt_at: saved
+                        .as_ref()
+                        .and_then(|s| stamp(s.last_attempt_at))
+                        .or(Some(written_at)),
+                    error: saved.and_then(|s| s.last_error),
+                });
             }
         }
 
@@ -202,9 +241,14 @@ impl ContextSource for WarehouseReader {
             let mut stmt = conn
                 .prepare(&format!(
                     "SELECT t.schema_name, t.table_name, t.kind, t.pipeline, t.source, t.source_table, t.description, \
-                     t.primary_key, s.description, {reads} FROM {tables} t LEFT JOIN {sources} s ON s.source = t.source \
-                     ORDER BY t.schema_name, t.table_name",
+                     t.primary_key, s.description, {reads}, {built_at} FROM {tables} t \
+                     LEFT JOIN {sources} s ON s.source = t.source ORDER BY t.schema_name, t.table_name",
                     reads = if has_reads { "t.reads" } else { "NULL" },
+                    built_at = if has_built_at {
+                        "strftime(timezone('UTC', t.built_at), '%Y-%m-%dT%H:%M:%SZ')"
+                    } else {
+                        "NULL"
+                    },
                     tables = self.catalog_table("tables"),
                     sources = self.catalog_table("sources"),
                 ))
@@ -222,12 +266,24 @@ impl ContextSource for WarehouseReader {
                         r.get::<_, Option<String>>(7)?,
                         r.get::<_, Option<String>>(8)?,
                         r.get::<_, Option<String>>(9)?,
+                        r.get::<_, Option<String>>(10)?,
                     ))
                 })
                 .map_err(fail)?;
             for row in rows {
-                let (schema, name, kind, pipeline, source, source_table, description, key, source_description, reads) =
-                    row.map_err(fail)?;
+                let (
+                    schema,
+                    name,
+                    kind,
+                    pipeline,
+                    source,
+                    source_table,
+                    description,
+                    key,
+                    source_description,
+                    reads,
+                    built_at,
+                ) = row.map_err(fail)?;
                 let qualified = format!("{schema}.{name}");
                 // A catalog row for a table dropped since is stale; leave it out.
                 let Some(view) = relations.get(&qualified).copied() else {
@@ -265,7 +321,9 @@ impl ContextSource for WarehouseReader {
                         })
                         .unwrap_or_default(),
                     last_synced_at,
+                    built_at,
                     data_as_of: None,
+                    stale: None,
                     reads: reads
                         .and_then(|r| serde_json::from_str::<Vec<String>>(&r).ok())
                         .unwrap_or_default(),
@@ -274,11 +332,7 @@ impl ContextSource for WarehouseReader {
                 });
             }
         }
-        Ok(WarehouseContext::new(
-            self.location.clone(),
-            tables,
-            relations.into_keys().collect(),
-        ))
+        Ok(WarehouseContext::new(self.location.clone(), tables, relations.into_keys().collect()).with_runs(runs))
     }
 
     fn inspect(&self, sql: &str) -> Result<SqlInspection> {

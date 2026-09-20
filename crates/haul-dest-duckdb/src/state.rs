@@ -77,6 +77,19 @@ pub(crate) fn upsert(conn: &Connection, table: &str, update: &StateUpdate<'_>) -
 }
 
 impl StateBackend for DuckDbState {
+    fn save_stream(&self, pipeline: &str, stream: &str, state: &StreamState) -> Result<()> {
+        let conn = self.lock()?;
+        upsert(
+            &conn,
+            &self.table,
+            &StateUpdate {
+                pipeline,
+                stream,
+                state,
+            },
+        )
+    }
+
     fn load(&self, pipeline: &str) -> Result<PipelineState> {
         let conn = self.lock()?;
         let mut stmt = conn

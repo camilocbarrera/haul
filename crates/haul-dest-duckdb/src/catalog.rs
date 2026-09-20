@@ -3,6 +3,8 @@
 //! warehouse comments cannot: semantics, lineage back to the source, and which
 //! pipeline writes each table. Rows are rewritten only when what they describe
 //! changes, tracked by a fingerprint, so a steady sync writes nothing here.
+//! The exception is `built_at`, stamped on every model build, because when a
+//! model last ran is what says whether it is stale.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -86,9 +88,11 @@ impl WarehouseCatalog {
                  primary_key VARCHAR,
                  fingerprint VARCHAR NOT NULL,
                  updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
-                 reads VARCHAR
+                 reads VARCHAR,
+                 built_at TIMESTAMP WITH TIME ZONE
              );
              ALTER TABLE {tables} ADD COLUMN IF NOT EXISTS reads VARCHAR;
+             ALTER TABLE {tables} ADD COLUMN IF NOT EXISTS built_at TIMESTAMP WITH TIME ZONE;
              CREATE TABLE IF NOT EXISTS {columns} (
                  schema_name VARCHAR NOT NULL,
                  table_name VARCHAR NOT NULL,
@@ -220,6 +224,19 @@ impl WarehouseCatalog {
             fp = literal(&fingerprint),
         );
         Ok(Some((key, fingerprint, sql)))
+    }
+
+    /// Stamps a model's build time. Unlike the rest of the catalog this runs
+    /// on every build, whatever the fingerprint says, because `haul status`
+    /// compares it against the last sync upstream to call a model stale. It
+    /// goes after the entry's own statements, which may insert the row.
+    pub(crate) fn built_statement(&self, schema: &str, name: &str) -> String {
+        format!(
+            "UPDATE {tables} SET built_at = now() WHERE schema_name = {schema} AND table_name = {name};",
+            tables = self.tables,
+            schema = literal(schema),
+            name = literal(name),
+        )
     }
 
     /// Records that entries were written, after their transaction committed.

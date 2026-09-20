@@ -131,6 +131,8 @@ fn motherduck_round_trip() {
         last_full_refresh_at: Some(Utc::now()),
         rows_moved_total: 20_000,
         runs: 1,
+        last_attempt_at: Some(Utc::now()),
+        last_error: None,
     };
     let summary = writer
         .commit(Some(StateUpdate {

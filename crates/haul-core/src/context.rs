@@ -101,6 +101,16 @@ pub struct TableContext {
     /// When the pipeline that writes it last committed (UTC), for synced tables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_synced_at: Option<String>,
+    /// When haul last built this model (UTC). None for synced tables, whose
+    /// freshness is `last_synced_at`, and for catalogs written before haul
+    /// recorded it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_at: Option<String>,
+    /// For models, whether a table it reads has synced since it was built, so
+    /// rebuilding it would change the answer. None when the build time is
+    /// unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale: Option<bool>,
     /// For models, the oldest last sync among the synced tables upstream: the
     /// data is at least this fresh once the model is rebuilt.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -142,11 +152,35 @@ pub struct WarehouseContext {
     /// Every table and view in the warehouse as `schema.name`, documented or not.
     #[serde(skip)]
     pub relations: Vec<String>,
+    /// What haul's state says about each stream a pipeline syncs here.
+    pub runs: Vec<StreamRun>,
+}
+
+/// What haul's state says about one stream: when it last landed data, when a
+/// run last tried, and why that try failed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StreamRun {
+    /// Pipeline in haul.yaml that syncs the stream.
+    pub pipeline: String,
+    /// Stream name at the source, as `haul plan` lists it.
+    pub stream: String,
+    /// When the stream last landed data (UTC).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_synced_at: Option<String>,
+    /// When a run last tried it, landed or not (UTC).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at: Option<String>,
+    /// Why the last try failed. Some means the stream is failing now: the next
+    /// run that lands data clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl WarehouseContext {
-    /// Links lineage: `read_by` from every model's `reads`, and each model's
-    /// `data_as_of` from the synced tables it depends on, directly or not.
+    /// Links lineage: `read_by` from every model's `reads`, each model's
+    /// `data_as_of` from the synced tables it depends on, directly or not, and
+    /// whether the model is stale, from the newest of those syncs against the
+    /// model's own build time.
     pub fn new(location: String, mut tables: Vec<TableContext>, relations: Vec<String>) -> Self {
         let mut read_by: HashMap<String, Vec<String>> = HashMap::new();
         for table in &tables {
@@ -166,14 +200,33 @@ impl WarehouseContext {
             readers.dedup();
             table.read_by = readers;
             if table.kind == TableKind::Model {
-                table.data_as_of = oldest_upstream_sync(&table.qualified(), &reads, &synced);
+                let (oldest, newest) = upstream_syncs(&table.qualified(), &reads, &synced);
+                table.data_as_of = oldest;
+                table.stale = table
+                    .built_at
+                    .as_ref()
+                    .map(|built| newest.is_some_and(|at| at > *built));
             }
         }
         Self {
             location,
             tables,
             relations,
+            runs: vec![],
         }
+    }
+
+    /// Adds what haul's state says about each stream, which `haul status`
+    /// reports and the rest ignores.
+    #[must_use]
+    pub fn with_runs(mut self, runs: Vec<StreamRun>) -> Self {
+        self.runs = runs;
+        self
+    }
+
+    /// The streams whose last run failed, in the order the state names them.
+    pub fn failing(&self) -> impl Iterator<Item = &StreamRun> {
+        self.runs.iter().filter(|r| r.error.is_some())
     }
 
     /// A table by exact `schema.name`. [`WarehouseContext::find`] takes looser names.
@@ -208,8 +261,8 @@ impl WarehouseContext {
                             .map(TableContext::qualified)
                     });
                 let fix = match near {
-                    Some(near) => format!("Did you mean {near}? Or search: haul context search \"{bare}\"."),
-                    None => format!("Search for it: haul context search \"{bare}\"."),
+                    Some(near) => format!("Did you mean {near}? Or search: haul search \"{bare}\"."),
+                    None => format!("Search for it: haul search \"{bare}\"."),
                 };
                 let undocumented = self
                     .relations
@@ -231,14 +284,18 @@ impl WarehouseContext {
     }
 }
 
-fn oldest_upstream_sync(
+/// The oldest and newest sync among the synced tables a model reads, directly
+/// or through other models. The oldest is how fresh the model's data is; the
+/// newest is what its build time is measured against. Timestamps are fixed
+/// width UTC, so they compare as text.
+fn upstream_syncs(
     table: &str,
     reads: &HashMap<String, Vec<String>>,
     synced: &HashMap<String, Option<String>>,
-) -> Option<String> {
+) -> (Option<String>, Option<String>) {
     let mut seen: HashSet<String> = HashSet::new();
     let mut pending: Vec<String> = reads.get(table).cloned().unwrap_or_default();
-    let mut oldest: Option<String> = None;
+    let (mut oldest, mut newest): (Option<String>, Option<String>) = (None, None);
     while let Some(name) = pending.pop() {
         if !seen.insert(name.clone()) {
             continue;
@@ -248,12 +305,15 @@ fn oldest_upstream_sync(
                 if oldest.as_ref().is_none_or(|o| at < o) {
                     oldest = Some(at.clone());
                 }
+                if newest.as_ref().is_none_or(|n| at > n) {
+                    newest = Some(at.clone());
+                }
             }
             Some(None) => {}
             None => pending.extend(reads.get(&name).cloned().unwrap_or_default()),
         }
     }
-    oldest
+    (oldest, newest)
 }
 
 /// A table that answers part of a search, with the columns that matched.
@@ -578,7 +638,7 @@ pub fn review(context: &WarehouseContext, inspection: &SqlInspection, itself: Op
                 severity: Severity::Error,
                 rule: "does_not_parse",
                 message: format!("the query does not parse: {message}"),
-                fix: Some("haul context check reads one SELECT statement.".into()),
+                fix: Some("haul check reads one SELECT statement.".into()),
                 table: None,
             });
             return finish(vec![], vec![], findings);
@@ -609,7 +669,7 @@ pub fn review(context: &WarehouseContext, inspection: &SqlInspection, itself: Op
                 severity: Severity::Error,
                 rule: "does_not_plan",
                 message: format!("the warehouse cannot plan the query: {message}"),
-                fix: Some("Check table and column names with haul context describe <table>.".into()),
+                fix: Some("Check table and column names with haul describe <table>.".into()),
                 table: None,
             });
             vec![]
@@ -685,7 +745,7 @@ pub fn review(context: &WarehouseContext, inspection: &SqlInspection, itself: Op
                 message: format!("{qualified} is not in {}", context.location),
                 fix: Some(match near {
                     Some(near) => format!("Did you mean {near}?"),
-                    None => format!("Search for it: haul context search \"{}\".", reference.name),
+                    None => format!("Search for it: haul search \"{}\".", reference.name),
                 }),
                 table: Some(qualified),
             });
@@ -829,11 +889,52 @@ mod tests {
             source_table: None,
             primary_key: vec![],
             last_synced_at: None,
+            built_at: None,
+            stale: None,
             data_as_of: None,
             reads: vec![],
             read_by: vec![],
             columns,
         }
+    }
+
+    #[test]
+    fn a_model_is_stale_when_a_table_it_reads_synced_after_it_was_built() {
+        let model = |name: &str, built_at: Option<&str>, reads: &str| {
+            let mut model = table("analytics", name, TableKind::Model, "", vec![]);
+            model.built_at = built_at.map(str::to_string);
+            model.reads = vec![reads.to_string()];
+            model
+        };
+        let mut requests = table("platform_public", "requests", TableKind::Synced, "", vec![]);
+        requests.last_synced_at = Some("2026-09-19T10:00:00Z".into());
+        let context = WarehouseContext::new(
+            "test".into(),
+            vec![
+                requests,
+                model("fresh", Some("2026-09-19T10:05:00Z"), "platform_public.requests"),
+                model("stale", Some("2026-09-19T09:00:00Z"), "platform_public.requests"),
+                model("never_built", None, "platform_public.requests"),
+                // Through another model, not the synced table itself.
+                model("downstream", Some("2026-09-19T09:30:00Z"), "analytics.fresh"),
+                model("standalone", Some("2026-09-19T09:00:00Z"), "main.handwritten"),
+            ],
+            vec![],
+        );
+        let stale = |name: &str| context.get(name).expect(name).stale;
+        assert_eq!(stale("analytics.fresh"), Some(false));
+        assert_eq!(stale("analytics.stale"), Some(true));
+        assert_eq!(stale("analytics.never_built"), None, "no build time, no verdict");
+        assert_eq!(stale("analytics.downstream"), Some(true), "lineage runs through models");
+        assert_eq!(
+            stale("analytics.standalone"),
+            Some(false),
+            "nothing upstream syncs, so nothing makes it stale"
+        );
+        assert_eq!(
+            context.get("analytics.fresh").expect("fresh").data_as_of.as_deref(),
+            Some("2026-09-19T10:00:00Z")
+        );
     }
 
     fn croma() -> WarehouseContext {

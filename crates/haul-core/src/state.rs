@@ -79,7 +79,35 @@ pub struct StreamState {
     /// Runs that saved state.
     #[serde(default)]
     pub runs: u64,
+    /// Start of the last run that tried this stream, whether or not it landed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    /// Why the last attempt failed. The next run that lands data clears it, so
+    /// a value here means the stream is failing now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
+
+impl StreamState {
+    /// What to save when a run fails: everything the last good run left, plus
+    /// when this one tried and why it did not land. The cursor stays where the
+    /// last landed rows put it, so the next run picks up from there.
+    pub fn failed(&self, at: DateTime<Utc>, error: &HaulError) -> Self {
+        let mut message: String = error.message.chars().take(ERROR_LIMIT).collect();
+        if error.message.chars().count() > ERROR_LIMIT {
+            message.push('…');
+        }
+        Self {
+            last_attempt_at: Some(at),
+            last_error: Some(message),
+            ..self.clone()
+        }
+    }
+}
+
+/// How much of a failure's message the state keeps. Long enough to name what
+/// broke, short enough that a stuck stream cannot grow the state table.
+const ERROR_LIMIT: usize = 400;
 
 /// Every stream's state for one pipeline.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -109,11 +137,15 @@ impl PipelineState {
     }
 }
 
-/// Where a pipeline's state is read and reset. Saving happens with the data
-/// for destinations that keep state, or through `StateStore::save`.
+/// Where a pipeline's state is read, written on its own, and reset. A run that
+/// lands data saves state with the data; `save` is for what happens outside
+/// that transaction, such as a run recording that it failed.
 pub trait StateBackend: Send + Sync {
     /// Every stream's state for a pipeline; empty when it has never run.
     fn load(&self, pipeline: &str) -> Result<PipelineState>;
+
+    /// Writes one stream's state on its own, leaving the other streams alone.
+    fn save_stream(&self, pipeline: &str, stream: &str, state: &StreamState) -> Result<()>;
 
     /// Removes one stream's state, or the whole pipeline's when `stream` is
     /// `None`, so the next run reads everything again.
@@ -200,6 +232,12 @@ impl StateBackend for StateStore {
         StateStore::load(self, pipeline)
     }
 
+    fn save_stream(&self, pipeline: &str, stream: &str, state: &StreamState) -> Result<()> {
+        let mut all = StateStore::load(self, pipeline)?;
+        all.set_stream(stream, state.clone());
+        StateStore::save(self, pipeline, &all)
+    }
+
     fn reset(&self, pipeline: &str, stream: Option<&str>) -> Result<()> {
         StateStore::reset(self, pipeline, stream)
     }
@@ -229,19 +267,30 @@ mod tests {
         let mut state = store.load("p").unwrap();
         assert!(state.streams.is_empty());
 
-        state.set_stream(
-            "public.requests",
-            StreamState {
-                cursor: Some(CursorValue::Integer(42)),
-                last_run_at: Some(Utc::now()),
-                last_full_refresh_at: None,
-                rows_moved_total: 10,
-                runs: 1,
-            },
-        );
+        let landed = StreamState {
+            cursor: Some(CursorValue::Integer(42)),
+            last_run_at: Some(Utc::now()),
+            last_full_refresh_at: None,
+            rows_moved_total: 10,
+            runs: 1,
+            last_attempt_at: Some(Utc::now()),
+            last_error: None,
+        };
+        state.set_stream("public.requests", landed.clone());
         store.save("p", &state).unwrap();
         let loaded = store.load("p").unwrap();
         assert_eq!(loaded.stream("public.requests").cursor, Some(CursorValue::Integer(42)));
+
+        // A failed run keeps what landed and records why it failed, so the
+        // next run reads from the same cursor.
+        let failed = landed.failed(Utc::now(), &HaulError::load("connection refused"));
+        store.save_stream("p", "public.requests", &failed).unwrap();
+        let reloaded = store.load("p").unwrap();
+        let stream = reloaded.stream("public.requests");
+        assert_eq!(stream.cursor, Some(CursorValue::Integer(42)), "the cursor stays put");
+        assert_eq!(stream.last_run_at, landed.last_run_at, "the last landed run is kept");
+        assert_eq!(stream.last_error.as_deref(), Some("connection refused"));
+        assert!(stream.last_attempt_at > landed.last_attempt_at);
 
         store.reset("p", Some("public.requests")).unwrap();
         assert!(store.load("p").unwrap().streams.is_empty());

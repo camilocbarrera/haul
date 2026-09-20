@@ -690,6 +690,7 @@ impl ModelTarget for DuckDbDestination {
         if let Some((_, _, sql)) = &catalog_update {
             script.push(sql.clone());
         }
+        script.push(self.catalog.built_statement(schema, name));
         script.push("COMMIT;".to_string());
         if let Err(e) = conn.execute_batch(&script.join("\n")) {
             let _ = conn.execute_batch("ROLLBACK");

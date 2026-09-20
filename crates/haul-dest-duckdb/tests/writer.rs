@@ -408,6 +408,8 @@ fn stream_state(cursor: i64) -> StreamState {
         last_full_refresh_at: None,
         rows_moved_total: 3,
         runs: 1,
+        last_attempt_at: Some(Utc::now()),
+        last_error: None,
     }
 }
 
@@ -835,4 +837,56 @@ fn opening_a_local_file_drops_stages_an_interrupted_run_left() {
         )
         .unwrap();
     assert_eq!(kept, 1, "nothing outside haul_stage is touched");
+}
+
+/// A run that fails leaves a trace: the reason is readable afterwards, and the
+/// stream does not pretend to be fresh because of the row the failure wrote.
+#[test]
+fn a_failed_run_records_why_without_moving_freshness() {
+    let path = std::env::temp_dir()
+        .join(format!("haul-failed-run-{}.duckdb", std::process::id()))
+        .display()
+        .to_string();
+    let _ = std::fs::remove_file(&path);
+    let landed_at = chrono::DateTime::parse_from_rfc3339("2026-09-19T14:02:11Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    {
+        let dest = DuckDbDestination::open(&path).unwrap();
+        // A model gives the warehouse a catalog, which is what the reader opens.
+        dest.model_target()
+            .unwrap()
+            .materialize(&ModelSpec {
+                schema: "analytics",
+                name: "constant",
+                sql: "select 1 as n",
+                view: false,
+                description: None,
+                columns: &IndexMap::new(),
+                reads: &[],
+            })
+            .unwrap();
+        let state = dest.state().expect("duckdb keeps state in the warehouse");
+        let landed = StreamState {
+            last_run_at: Some(landed_at),
+            last_attempt_at: Some(landed_at),
+            ..Default::default()
+        };
+        state.save_stream("app_to_local", "public.events", &landed).unwrap();
+        let failed = landed.failed(Utc::now(), &haul_core::error::HaulError::load("connection refused"));
+        state.save_stream("app_to_local", "public.events", &failed).unwrap();
+    }
+    let warehouse = WarehouseReader::open(&path).unwrap().context().unwrap();
+    let failing: Vec<_> = warehouse.failing().collect();
+    assert_eq!(failing.len(), 1, "{:?}", warehouse.runs);
+    assert_eq!(failing[0].pipeline, "app_to_local");
+    assert_eq!(failing[0].stream, "public.events");
+    assert_eq!(failing[0].error.as_deref(), Some("connection refused"));
+    assert_eq!(
+        failing[0].last_synced_at.as_deref(),
+        Some("2026-09-19T14:02:11Z"),
+        "the failure wrote the row, but nothing landed"
+    );
+    assert!(failing[0].last_attempt_at.as_deref() > Some("2026-09-19T14:02:11Z"));
+    let _ = std::fs::remove_file(&path);
 }

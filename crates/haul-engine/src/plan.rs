@@ -1,6 +1,6 @@
 //! Planning: match catalog tables to configured streams, resolve sync modes,
 //! compute destination names and schemas for each root table and its child
-//! tables. Pure given a catalog and state, so `haul plan` and `haul run` agree
+//! tables. Pure given a catalog and state, so `haul plan` and `haul sync` agree
 //! by construction.
 
 use std::collections::HashSet;
@@ -106,7 +106,7 @@ pub struct StreamPlan {
 }
 
 /// What a run of one pipeline would do, decided from the catalog and saved
-/// state before any data moves. `haul plan` prints it, and `haul run` executes it.
+/// state before any data moves. `haul plan` prints it, and `haul sync` executes it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Plan {
     /// Pipeline name in haul.yaml.
