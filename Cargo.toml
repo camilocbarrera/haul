@@ -5,6 +5,7 @@ members = [
     "crates/haul-core",
     "crates/haul-source-postgres",
     "crates/haul-source-rest",
+    "crates/haul-source-csv",
     "crates/haul-dest-duckdb",
     "crates/haul-engine",
     "crates/haul-cli",
@@ -52,6 +53,7 @@ haul-core = { path = "crates/haul-core" }
 haul-source-postgres = { path = "crates/haul-source-postgres" }
 haul-dest-duckdb = { path = "crates/haul-dest-duckdb" }
 haul-source-rest = { path = "crates/haul-source-rest" }
+haul-source-csv = { path = "crates/haul-source-csv" }
 haul-engine = { path = "crates/haul-engine" }
 
 # One Arrow major across the workspace, pinned to what the DuckDB crate requires.
@@ -92,6 +94,7 @@ clap_mangen = "0.3"
 signal-hook = "0.4"
 deunicode = "1"
 globset = "0.4"
+csv = "1"
 sha2 = "0.11"
 hex = "0.4"
 uuid = { version = "1", features = ["v4"] }
