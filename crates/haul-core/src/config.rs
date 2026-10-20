@@ -89,6 +89,23 @@ pub enum SourceConfig {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
     },
+    /// CSV files on disk: one file, a directory of them, or a glob. Each file
+    /// is a table, with the columns its header names.
+    Csv {
+        /// A `.csv` or `.tsv` file, a directory holding them, or a glob such
+        /// as `data/*.csv`. Relative to haul.yaml.
+        path: String,
+        /// Field separator, one character, or `tab`. Defaults to a tab for
+        /// `.tsv` files and a comma for the rest.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delimiter: Option<String>,
+        /// Rows read to decide the column types. The whole file by default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        infer_rows: Option<usize>,
+        /// What this source is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+    },
     /// A declarative REST connector: one haul ships, or a manifest of your own.
     Rest {
         /// A connector haul ships, by name. `haul connector list` has them.
@@ -141,7 +158,7 @@ impl SourceConfig {
     pub fn default_naming(&self) -> NamingStyle {
         match self {
             SourceConfig::Postgres { .. } => NamingStyle::Database,
-            SourceConfig::Rest { .. } => NamingStyle::Application,
+            SourceConfig::Csv { .. } | SourceConfig::Rest { .. } => NamingStyle::Application,
         }
     }
 
@@ -153,9 +170,9 @@ impl SourceConfig {
     /// The description set in haul.yaml, if any.
     pub fn description(&self) -> Option<&str> {
         match self {
-            SourceConfig::Postgres { description, .. } | SourceConfig::Rest { description, .. } => {
-                description.as_deref()
-            }
+            SourceConfig::Postgres { description, .. }
+            | SourceConfig::Csv { description, .. }
+            | SourceConfig::Rest { description, .. } => description.as_deref(),
         }
     }
 }
@@ -710,12 +727,12 @@ pipelines:
 
         let warehouse = SAMPLE.replace(
             "destinations:\n",
-            "destinations:\n  warehouse:\n    type: motherduck\n    database: croma\n",
+            "destinations:\n  warehouse:\n    type: motherduck\n    database: analytics\n",
         );
         assert_eq!(
             HaulConfig::parse(&warehouse).unwrap().destinations["warehouse"],
             DestinationConfig::Motherduck {
-                database: "croma".into(),
+                database: "analytics".into(),
                 token: "${secret:MOTHERDUCK_TOKEN}".into()
             }
         );

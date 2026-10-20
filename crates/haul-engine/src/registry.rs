@@ -7,6 +7,7 @@ use haul_core::destination::{ContextSource, Destination};
 use haul_core::error::{HaulError, Result};
 use haul_core::source::Source;
 use haul_dest_duckdb::{DuckDbDestination, WarehouseReader};
+use haul_source_csv::{CsvOptions, CsvSource};
 use haul_source_postgres::PostgresSource;
 use haul_source_rest::{RestOptions, RestSource};
 
@@ -15,6 +16,15 @@ use haul_source_rest::{RestOptions, RestSource};
 pub fn build_source(config: &HaulConfig, name: &str) -> Result<Box<dyn Source>> {
     match config.source(name)? {
         SourceConfig::Postgres { url, .. } => Ok(Box::new(PostgresSource::new(&resolve_placeholders(url)?)?)),
+        SourceConfig::Csv {
+            path,
+            delimiter,
+            infer_rows,
+            ..
+        } => Ok(Box::new(CsvSource::new(
+            config.resolve_path(&resolve_placeholders(path)?),
+            CsvOptions::parse(delimiter.as_deref(), *infer_rows)?,
+        ))),
         rest @ SourceConfig::Rest { .. } => Ok(match rest.rest_manifest(name)? {
             RestManifest::Builtin(connector) => Box::new(RestSource::builtin(connector, RestOptions::default())?),
             RestManifest::File(manifest) => Box::new(RestSource::open(

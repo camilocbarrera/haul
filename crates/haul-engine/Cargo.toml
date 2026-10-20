@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 haul-core = { workspace = true }
+haul-source-csv = { workspace = true }
 haul-source-postgres = { workspace = true }
 haul-source-rest = { workspace = true }
 haul-dest-duckdb = { workspace = true }
