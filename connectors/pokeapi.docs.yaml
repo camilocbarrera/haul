@@ -1,0 +1,92 @@
+# What the tables and columns of pokeapi.yaml mean. Discovery lays these docs
+# over the columns it infers; they become warehouse comments and _haul catalog
+# rows, which is what `haul describe` and `haul search` read.
+generated_from: PokéAPI v2 documentation (https://pokeapi.co/docs/v2), read 20 Sep 2026
+tables:
+  pokemon_index:
+    description: One row per Pokémon in the catalog, the list the detail calls walk.
+    columns:
+      name:
+        description: The Pokémon's name in lower case, which is also its key in the API.
+      url:
+        description: Where the Pokémon's detail is.
+        format: uri
+  pokemon:
+    description: One row per Pokémon, with its height, weight and base experience.
+    columns:
+      id:
+        description: National Pokedex number for the default form, and an internal id for the rest.
+      name:
+        description: The Pokémon's name in lower case.
+      base_experience:
+        description: Experience gained for defeating this Pokémon.
+      height:
+        description: Height in decimetres, so 7 is 70 cm.
+      weight:
+        description: Weight in hectograms, so 69 is 6.9 kg.
+      order:
+        description: Sort order used by the games, roughly National Pokedex order with forms next to their base.
+      is_default:
+        description: Whether this is the default form of its species. Alternate forms are separate rows.
+      location_area_encounters:
+        description: Where the Pokémon can be met, as the URL that lists those areas.
+        format: uri
+      species_name:
+        description: The species this Pokémon is a form of, which groups forms of the same creature.
+  pokemon_types:
+    description: One row per type a Pokémon has, in slot order.
+    columns:
+      pokemon_id:
+        description: The Pokémon this type belongs to.
+        references: pokemon.id
+      slot:
+        description: 1 for the primary type, 2 for the secondary one.
+      type:
+        description: The type, as its name and URL. Its name joins to types.name.
+  pokemon_abilities:
+    description: One row per ability a Pokémon can have, hidden abilities included.
+    columns:
+      pokemon_id:
+        description: The Pokémon this ability belongs to.
+        references: pokemon.id
+      slot:
+        description: Position of the ability, 1 being the first.
+      is_hidden:
+        description: Whether the ability only appears under hidden-ability conditions.
+      ability:
+        description: The ability, as its name and URL.
+  pokemon_stats:
+    description: "One row per base stat of a Pokémon: HP, attack, defense, the two specials and speed."
+    columns:
+      pokemon_id:
+        description: The Pokémon this stat belongs to.
+        references: pokemon.id
+      index:
+        description: Position in the stats array, which the games keep in a fixed order.
+      base_stat:
+        description: The stat's base value, 1 to 255.
+      effort:
+        description: Effort values awarded for defeating this Pokémon in this stat.
+      stat:
+        description: Which stat this is, as its name and URL.
+  type_index:
+    description: One row per Pokémon type, the list the detail calls walk.
+    columns:
+      name:
+        description: The type's name in lower case, which is also its key in the API.
+      url:
+        description: Where the type's detail is.
+        format: uri
+  types:
+    description: One row per Pokémon type, with what it is strong and weak against.
+    columns:
+      id:
+        description: The type's id.
+      name:
+        description: The type's name in lower case, which joins to the name inside pokemon_types.type.
+      damage_relations:
+        description: Which types this one deals and takes double, half and no damage against.
+      generation:
+        description: The game generation the type was introduced in.
+      move_damage_class:
+        description: Whether moves of this type were physical or special before generation 4 split them per move.

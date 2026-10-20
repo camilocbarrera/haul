@@ -1,0 +1,5212 @@
+{
+  "version": 1,
+  "connector": "pokeapi",
+  "recorded_at": "2026-09-21T01:23:29.501189Z",
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon",
+        "query": [
+          [
+            "limit",
+            "200"
+          ],
+          [
+            "offset",
+            "0"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "count": 1351,
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "name": "bulbasaur",
+              "url": "https://pokeapi.co/api/v2/pokemon/1/"
+            },
+            {
+              "name": "ivysaur",
+              "url": "https://pokeapi.co/api/v2/pokemon/2/"
+            },
+            {
+              "name": "venusaur",
+              "url": "https://pokeapi.co/api/v2/pokemon/3/"
+            },
+            {
+              "name": "charmander",
+              "url": "https://pokeapi.co/api/v2/pokemon/4/"
+            },
+            {
+              "name": "charmeleon",
+              "url": "https://pokeapi.co/api/v2/pokemon/5/"
+            },
+            {
+              "name": "charizard",
+              "url": "https://pokeapi.co/api/v2/pokemon/6/"
+            },
+            {
+              "name": "squirtle",
+              "url": "https://pokeapi.co/api/v2/pokemon/7/"
+            },
+            {
+              "name": "wartortle",
+              "url": "https://pokeapi.co/api/v2/pokemon/8/"
+            },
+            {
+              "name": "blastoise",
+              "url": "https://pokeapi.co/api/v2/pokemon/9/"
+            },
+            {
+              "name": "caterpie",
+              "url": "https://pokeapi.co/api/v2/pokemon/10/"
+            },
+            {
+              "name": "metapod",
+              "url": "https://pokeapi.co/api/v2/pokemon/11/"
+            },
+            {
+              "name": "butterfree",
+              "url": "https://pokeapi.co/api/v2/pokemon/12/"
+            },
+            {
+              "name": "weedle",
+              "url": "https://pokeapi.co/api/v2/pokemon/13/"
+            },
+            {
+              "name": "kakuna",
+              "url": "https://pokeapi.co/api/v2/pokemon/14/"
+            },
+            {
+              "name": "beedrill",
+              "url": "https://pokeapi.co/api/v2/pokemon/15/"
+            },
+            {
+              "name": "pidgey",
+              "url": "https://pokeapi.co/api/v2/pokemon/16/"
+            },
+            {
+              "name": "pidgeotto",
+              "url": "https://pokeapi.co/api/v2/pokemon/17/"
+            },
+            {
+              "name": "pidgeot",
+              "url": "https://pokeapi.co/api/v2/pokemon/18/"
+            },
+            {
+              "name": "rattata",
+              "url": "https://pokeapi.co/api/v2/pokemon/19/"
+            },
+            {
+              "name": "raticate",
+              "url": "https://pokeapi.co/api/v2/pokemon/20/"
+            },
+            {
+              "name": "spearow",
+              "url": "https://pokeapi.co/api/v2/pokemon/21/"
+            },
+            {
+              "name": "fearow",
+              "url": "https://pokeapi.co/api/v2/pokemon/22/"
+            },
+            {
+              "name": "ekans",
+              "url": "https://pokeapi.co/api/v2/pokemon/23/"
+            },
+            {
+              "name": "arbok",
+              "url": "https://pokeapi.co/api/v2/pokemon/24/"
+            },
+            {
+              "name": "pikachu",
+              "url": "https://pokeapi.co/api/v2/pokemon/25/"
+            },
+            {
+              "name": "raichu",
+              "url": "https://pokeapi.co/api/v2/pokemon/26/"
+            },
+            {
+              "name": "sandshrew",
+              "url": "https://pokeapi.co/api/v2/pokemon/27/"
+            },
+            {
+              "name": "sandslash",
+              "url": "https://pokeapi.co/api/v2/pokemon/28/"
+            },
+            {
+              "name": "nidoran-f",
+              "url": "https://pokeapi.co/api/v2/pokemon/29/"
+            },
+            {
+              "name": "nidorina",
+              "url": "https://pokeapi.co/api/v2/pokemon/30/"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/bulbasaur"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 1,
+          "name": "bulbasaur",
+          "base_experience": 64,
+          "height": 7,
+          "is_default": true,
+          "order": 1,
+          "weight": 69,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "overgrow",
+                "url": "https://pokeapi.co/api/v2/ability/65/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "chlorophyll",
+                "url": "https://pokeapi.co/api/v2/ability/34/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/1/encounters",
+          "species": {
+            "name": "bulbasaur",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/1/"
+          },
+          "stats": [
+            {
+              "base_stat": 45,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 49,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 49,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 65,
+              "effort": 1,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 65,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 45,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              }
+            },
+            {
+              "slot": 2,
+              "type": {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type",
+        "query": [
+          [
+            "limit",
+            "200"
+          ],
+          [
+            "offset",
+            "0"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "count": 21,
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "name": "normal",
+              "url": "https://pokeapi.co/api/v2/type/1/"
+            },
+            {
+              "name": "fighting",
+              "url": "https://pokeapi.co/api/v2/type/2/"
+            },
+            {
+              "name": "flying",
+              "url": "https://pokeapi.co/api/v2/type/3/"
+            },
+            {
+              "name": "poison",
+              "url": "https://pokeapi.co/api/v2/type/4/"
+            },
+            {
+              "name": "ground",
+              "url": "https://pokeapi.co/api/v2/type/5/"
+            },
+            {
+              "name": "rock",
+              "url": "https://pokeapi.co/api/v2/type/6/"
+            },
+            {
+              "name": "bug",
+              "url": "https://pokeapi.co/api/v2/type/7/"
+            },
+            {
+              "name": "ghost",
+              "url": "https://pokeapi.co/api/v2/type/8/"
+            },
+            {
+              "name": "steel",
+              "url": "https://pokeapi.co/api/v2/type/9/"
+            },
+            {
+              "name": "fire",
+              "url": "https://pokeapi.co/api/v2/type/10/"
+            },
+            {
+              "name": "water",
+              "url": "https://pokeapi.co/api/v2/type/11/"
+            },
+            {
+              "name": "grass",
+              "url": "https://pokeapi.co/api/v2/type/12/"
+            },
+            {
+              "name": "electric",
+              "url": "https://pokeapi.co/api/v2/type/13/"
+            },
+            {
+              "name": "psychic",
+              "url": "https://pokeapi.co/api/v2/type/14/"
+            },
+            {
+              "name": "ice",
+              "url": "https://pokeapi.co/api/v2/type/15/"
+            },
+            {
+              "name": "dragon",
+              "url": "https://pokeapi.co/api/v2/type/16/"
+            },
+            {
+              "name": "dark",
+              "url": "https://pokeapi.co/api/v2/type/17/"
+            },
+            {
+              "name": "fairy",
+              "url": "https://pokeapi.co/api/v2/type/18/"
+            },
+            {
+              "name": "stellar",
+              "url": "https://pokeapi.co/api/v2/type/19/"
+            },
+            {
+              "name": "unknown",
+              "url": "https://pokeapi.co/api/v2/type/10001/"
+            },
+            {
+              "name": "shadow",
+              "url": "https://pokeapi.co/api/v2/type/10002/"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/normal"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 1,
+          "name": "normal",
+          "damage_relations": {
+            "no_damage_to": [
+              {
+                "name": "ghost",
+                "url": "https://pokeapi.co/api/v2/type/8/"
+              }
+            ],
+            "half_damage_to": [
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              }
+            ],
+            "double_damage_to": [],
+            "no_damage_from": [
+              {
+                "name": "ghost",
+                "url": "https://pokeapi.co/api/v2/type/8/"
+              }
+            ],
+            "half_damage_from": [],
+            "double_damage_from": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "physical",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/2/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/ivysaur"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 2,
+          "name": "ivysaur",
+          "base_experience": 142,
+          "height": 10,
+          "is_default": true,
+          "order": 2,
+          "weight": 130,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "overgrow",
+                "url": "https://pokeapi.co/api/v2/ability/65/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "chlorophyll",
+                "url": "https://pokeapi.co/api/v2/ability/34/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/2/encounters",
+          "species": {
+            "name": "ivysaur",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/2/"
+          },
+          "stats": [
+            {
+              "base_stat": 60,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 62,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 63,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 80,
+              "effort": 1,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 80,
+              "effort": 1,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 60,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              }
+            },
+            {
+              "slot": 2,
+              "type": {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/venusaur"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 3,
+          "name": "venusaur",
+          "base_experience": 236,
+          "height": 20,
+          "is_default": true,
+          "order": 3,
+          "weight": 1000,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "overgrow",
+                "url": "https://pokeapi.co/api/v2/ability/65/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "chlorophyll",
+                "url": "https://pokeapi.co/api/v2/ability/34/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/3/encounters",
+          "species": {
+            "name": "venusaur",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/3/"
+          },
+          "stats": [
+            {
+              "base_stat": 80,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 82,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 83,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 100,
+              "effort": 2,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 100,
+              "effort": 1,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 80,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              }
+            },
+            {
+              "slot": 2,
+              "type": {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/charmander"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 4,
+          "name": "charmander",
+          "base_experience": 62,
+          "height": 6,
+          "is_default": true,
+          "order": 5,
+          "weight": 85,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "blaze",
+                "url": "https://pokeapi.co/api/v2/ability/66/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "solar-power",
+                "url": "https://pokeapi.co/api/v2/ability/94/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/4/encounters",
+          "species": {
+            "name": "charmander",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/4/"
+          },
+          "stats": [
+            {
+              "base_stat": 39,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 52,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 43,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 60,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 50,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 65,
+              "effort": 1,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/charmeleon"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 5,
+          "name": "charmeleon",
+          "base_experience": 142,
+          "height": 11,
+          "is_default": true,
+          "order": 6,
+          "weight": 190,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "blaze",
+                "url": "https://pokeapi.co/api/v2/ability/66/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "solar-power",
+                "url": "https://pokeapi.co/api/v2/ability/94/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/5/encounters",
+          "species": {
+            "name": "charmeleon",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/5/"
+          },
+          "stats": [
+            {
+              "base_stat": 58,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 64,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 58,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 80,
+              "effort": 1,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 65,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 80,
+              "effort": 1,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/charizard"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 6,
+          "name": "charizard",
+          "base_experience": 240,
+          "height": 17,
+          "is_default": true,
+          "order": 7,
+          "weight": 905,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "blaze",
+                "url": "https://pokeapi.co/api/v2/ability/66/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "solar-power",
+                "url": "https://pokeapi.co/api/v2/ability/94/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/6/encounters",
+          "species": {
+            "name": "charizard",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/6/"
+          },
+          "stats": [
+            {
+              "base_stat": 78,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 84,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 78,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 109,
+              "effort": 3,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 85,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 100,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              }
+            },
+            {
+              "slot": 2,
+              "type": {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/squirtle"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 7,
+          "name": "squirtle",
+          "base_experience": 63,
+          "height": 5,
+          "is_default": true,
+          "order": 10,
+          "weight": 90,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "torrent",
+                "url": "https://pokeapi.co/api/v2/ability/67/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "rain-dish",
+                "url": "https://pokeapi.co/api/v2/ability/44/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/7/encounters",
+          "species": {
+            "name": "squirtle",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/7/"
+          },
+          "stats": [
+            {
+              "base_stat": 44,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 48,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 65,
+              "effort": 1,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 50,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 64,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 43,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/wartortle"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 8,
+          "name": "wartortle",
+          "base_experience": 142,
+          "height": 10,
+          "is_default": true,
+          "order": 11,
+          "weight": 225,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "torrent",
+                "url": "https://pokeapi.co/api/v2/ability/67/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "rain-dish",
+                "url": "https://pokeapi.co/api/v2/ability/44/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/8/encounters",
+          "species": {
+            "name": "wartortle",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/8/"
+          },
+          "stats": [
+            {
+              "base_stat": 59,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 63,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 80,
+              "effort": 1,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 65,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 80,
+              "effort": 1,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 58,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/blastoise"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 9,
+          "name": "blastoise",
+          "base_experience": 239,
+          "height": 16,
+          "is_default": true,
+          "order": 12,
+          "weight": 855,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "torrent",
+                "url": "https://pokeapi.co/api/v2/ability/67/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "rain-dish",
+                "url": "https://pokeapi.co/api/v2/ability/44/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/9/encounters",
+          "species": {
+            "name": "blastoise",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/9/"
+          },
+          "stats": [
+            {
+              "base_stat": 79,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 83,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 100,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 85,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 105,
+              "effort": 3,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 78,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/caterpie"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 10,
+          "name": "caterpie",
+          "base_experience": 39,
+          "height": 3,
+          "is_default": true,
+          "order": 14,
+          "weight": 29,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "shield-dust",
+                "url": "https://pokeapi.co/api/v2/ability/19/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "run-away",
+                "url": "https://pokeapi.co/api/v2/ability/50/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/10/encounters",
+          "species": {
+            "name": "caterpie",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/10/"
+          },
+          "stats": [
+            {
+              "base_stat": 45,
+              "effort": 1,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 30,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 35,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 20,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 20,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 45,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/metapod"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 11,
+          "name": "metapod",
+          "base_experience": 72,
+          "height": 7,
+          "is_default": true,
+          "order": 15,
+          "weight": 99,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "shed-skin",
+                "url": "https://pokeapi.co/api/v2/ability/61/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/11/encounters",
+          "species": {
+            "name": "metapod",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/11/"
+          },
+          "stats": [
+            {
+              "base_stat": 50,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 20,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 55,
+              "effort": 2,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 25,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 25,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 30,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/butterfree"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 12,
+          "name": "butterfree",
+          "base_experience": 178,
+          "height": 11,
+          "is_default": true,
+          "order": 16,
+          "weight": 320,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "compound-eyes",
+                "url": "https://pokeapi.co/api/v2/ability/14/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "tinted-lens",
+                "url": "https://pokeapi.co/api/v2/ability/110/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/12/encounters",
+          "species": {
+            "name": "butterfree",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/12/"
+          },
+          "stats": [
+            {
+              "base_stat": 60,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 45,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 50,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 90,
+              "effort": 2,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 80,
+              "effort": 1,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 70,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              }
+            },
+            {
+              "slot": 2,
+              "type": {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/weedle"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 13,
+          "name": "weedle",
+          "base_experience": 39,
+          "height": 3,
+          "is_default": true,
+          "order": 17,
+          "weight": 32,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "shield-dust",
+                "url": "https://pokeapi.co/api/v2/ability/19/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "run-away",
+                "url": "https://pokeapi.co/api/v2/ability/50/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/13/encounters",
+          "species": {
+            "name": "weedle",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/13/"
+          },
+          "stats": [
+            {
+              "base_stat": 40,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 35,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 30,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 20,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 20,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 50,
+              "effort": 1,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              }
+            },
+            {
+              "slot": 2,
+              "type": {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/kakuna"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 14,
+          "name": "kakuna",
+          "base_experience": 72,
+          "height": 6,
+          "is_default": true,
+          "order": 18,
+          "weight": 100,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "shed-skin",
+                "url": "https://pokeapi.co/api/v2/ability/61/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/14/encounters",
+          "species": {
+            "name": "kakuna",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/14/"
+          },
+          "stats": [
+            {
+              "base_stat": 45,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 25,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 50,
+              "effort": 2,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 25,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 25,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 35,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              }
+            },
+            {
+              "slot": 2,
+              "type": {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/beedrill"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 15,
+          "name": "beedrill",
+          "base_experience": 178,
+          "height": 10,
+          "is_default": true,
+          "order": 19,
+          "weight": 295,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "swarm",
+                "url": "https://pokeapi.co/api/v2/ability/68/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "sniper",
+                "url": "https://pokeapi.co/api/v2/ability/97/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/15/encounters",
+          "species": {
+            "name": "beedrill",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/15/"
+          },
+          "stats": [
+            {
+              "base_stat": 65,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 90,
+              "effort": 2,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 40,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 45,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 80,
+              "effort": 1,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 75,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              }
+            },
+            {
+              "slot": 2,
+              "type": {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/pidgeotto"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 17,
+          "name": "pidgeotto",
+          "base_experience": 122,
+          "height": 11,
+          "is_default": true,
+          "order": 22,
+          "weight": 300,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "keen-eye",
+                "url": "https://pokeapi.co/api/v2/ability/51/"
+              }
+            },
+            {
+              "is_hidden": false,
+              "slot": 2,
+              "ability": {
+                "name": "tangled-feet",
+                "url": "https://pokeapi.co/api/v2/ability/77/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "big-pecks",
+                "url": "https://pokeapi.co/api/v2/ability/145/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/17/encounters",
+          "species": {
+            "name": "pidgeotto",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/17/"
+          },
+          "stats": [
+            {
+              "base_stat": 63,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 60,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 55,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 50,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 50,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 71,
+              "effort": 2,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "normal",
+                "url": "https://pokeapi.co/api/v2/type/1/"
+              }
+            },
+            {
+              "slot": 2,
+              "type": {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/pidgeot"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 18,
+          "name": "pidgeot",
+          "base_experience": 216,
+          "height": 15,
+          "is_default": true,
+          "order": 23,
+          "weight": 395,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "keen-eye",
+                "url": "https://pokeapi.co/api/v2/ability/51/"
+              }
+            },
+            {
+              "is_hidden": false,
+              "slot": 2,
+              "ability": {
+                "name": "tangled-feet",
+                "url": "https://pokeapi.co/api/v2/ability/77/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "big-pecks",
+                "url": "https://pokeapi.co/api/v2/ability/145/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/18/encounters",
+          "species": {
+            "name": "pidgeot",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/18/"
+          },
+          "stats": [
+            {
+              "base_stat": 83,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 80,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 75,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 70,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 70,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 101,
+              "effort": 3,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "normal",
+                "url": "https://pokeapi.co/api/v2/type/1/"
+              }
+            },
+            {
+              "slot": 2,
+              "type": {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/pidgey"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 16,
+          "name": "pidgey",
+          "base_experience": 50,
+          "height": 3,
+          "is_default": true,
+          "order": 21,
+          "weight": 18,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "keen-eye",
+                "url": "https://pokeapi.co/api/v2/ability/51/"
+              }
+            },
+            {
+              "is_hidden": false,
+              "slot": 2,
+              "ability": {
+                "name": "tangled-feet",
+                "url": "https://pokeapi.co/api/v2/ability/77/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "big-pecks",
+                "url": "https://pokeapi.co/api/v2/ability/145/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/16/encounters",
+          "species": {
+            "name": "pidgey",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/16/"
+          },
+          "stats": [
+            {
+              "base_stat": 40,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 45,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 40,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 35,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 35,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 56,
+              "effort": 1,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "normal",
+                "url": "https://pokeapi.co/api/v2/type/1/"
+              }
+            },
+            {
+              "slot": 2,
+              "type": {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/rattata"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 19,
+          "name": "rattata",
+          "base_experience": 51,
+          "height": 3,
+          "is_default": true,
+          "order": 25,
+          "weight": 35,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "run-away",
+                "url": "https://pokeapi.co/api/v2/ability/50/"
+              }
+            },
+            {
+              "is_hidden": false,
+              "slot": 2,
+              "ability": {
+                "name": "guts",
+                "url": "https://pokeapi.co/api/v2/ability/62/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "hustle",
+                "url": "https://pokeapi.co/api/v2/ability/55/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/19/encounters",
+          "species": {
+            "name": "rattata",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/19/"
+          },
+          "stats": [
+            {
+              "base_stat": 30,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 56,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 35,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 25,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 35,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 72,
+              "effort": 1,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "normal",
+                "url": "https://pokeapi.co/api/v2/type/1/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/raticate"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 20,
+          "name": "raticate",
+          "base_experience": 145,
+          "height": 7,
+          "is_default": true,
+          "order": 27,
+          "weight": 185,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "run-away",
+                "url": "https://pokeapi.co/api/v2/ability/50/"
+              }
+            },
+            {
+              "is_hidden": false,
+              "slot": 2,
+              "ability": {
+                "name": "guts",
+                "url": "https://pokeapi.co/api/v2/ability/62/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "hustle",
+                "url": "https://pokeapi.co/api/v2/ability/55/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/20/encounters",
+          "species": {
+            "name": "raticate",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/20/"
+          },
+          "stats": [
+            {
+              "base_stat": 55,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 81,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 60,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 50,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 70,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 97,
+              "effort": 2,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "normal",
+                "url": "https://pokeapi.co/api/v2/type/1/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/spearow"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 21,
+          "name": "spearow",
+          "base_experience": 52,
+          "height": 3,
+          "is_default": true,
+          "order": 30,
+          "weight": 20,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "keen-eye",
+                "url": "https://pokeapi.co/api/v2/ability/51/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "sniper",
+                "url": "https://pokeapi.co/api/v2/ability/97/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/21/encounters",
+          "species": {
+            "name": "spearow",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/21/"
+          },
+          "stats": [
+            {
+              "base_stat": 40,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 60,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 30,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 31,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 31,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 70,
+              "effort": 1,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "normal",
+                "url": "https://pokeapi.co/api/v2/type/1/"
+              }
+            },
+            {
+              "slot": 2,
+              "type": {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/fearow"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 22,
+          "name": "fearow",
+          "base_experience": 155,
+          "height": 12,
+          "is_default": true,
+          "order": 31,
+          "weight": 380,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "keen-eye",
+                "url": "https://pokeapi.co/api/v2/ability/51/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "sniper",
+                "url": "https://pokeapi.co/api/v2/ability/97/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/22/encounters",
+          "species": {
+            "name": "fearow",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/22/"
+          },
+          "stats": [
+            {
+              "base_stat": 65,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 90,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 65,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 61,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 61,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 100,
+              "effort": 2,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "normal",
+                "url": "https://pokeapi.co/api/v2/type/1/"
+              }
+            },
+            {
+              "slot": 2,
+              "type": {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/ekans"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 23,
+          "name": "ekans",
+          "base_experience": 58,
+          "height": 20,
+          "is_default": true,
+          "order": 32,
+          "weight": 69,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "intimidate",
+                "url": "https://pokeapi.co/api/v2/ability/22/"
+              }
+            },
+            {
+              "is_hidden": false,
+              "slot": 2,
+              "ability": {
+                "name": "shed-skin",
+                "url": "https://pokeapi.co/api/v2/ability/61/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "unnerve",
+                "url": "https://pokeapi.co/api/v2/ability/127/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/23/encounters",
+          "species": {
+            "name": "ekans",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/23/"
+          },
+          "stats": [
+            {
+              "base_stat": 35,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 60,
+              "effort": 1,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 44,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 40,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 54,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 55,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/arbok"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 24,
+          "name": "arbok",
+          "base_experience": 157,
+          "height": 35,
+          "is_default": true,
+          "order": 33,
+          "weight": 650,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "intimidate",
+                "url": "https://pokeapi.co/api/v2/ability/22/"
+              }
+            },
+            {
+              "is_hidden": false,
+              "slot": 2,
+              "ability": {
+                "name": "shed-skin",
+                "url": "https://pokeapi.co/api/v2/ability/61/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "unnerve",
+                "url": "https://pokeapi.co/api/v2/ability/127/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/24/encounters",
+          "species": {
+            "name": "arbok",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/24/"
+          },
+          "stats": [
+            {
+              "base_stat": 60,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 95,
+              "effort": 2,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 69,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 65,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 79,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 80,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/pikachu"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 25,
+          "name": "pikachu",
+          "base_experience": 112,
+          "height": 4,
+          "is_default": true,
+          "order": 35,
+          "weight": 60,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "static",
+                "url": "https://pokeapi.co/api/v2/ability/9/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "lightning-rod",
+                "url": "https://pokeapi.co/api/v2/ability/31/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/25/encounters",
+          "species": {
+            "name": "pikachu",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/25/"
+          },
+          "stats": [
+            {
+              "base_stat": 35,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 55,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 40,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 50,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 50,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 90,
+              "effort": 2,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "electric",
+                "url": "https://pokeapi.co/api/v2/type/13/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/raichu"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 26,
+          "name": "raichu",
+          "base_experience": 218,
+          "height": 8,
+          "is_default": true,
+          "order": 51,
+          "weight": 300,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "static",
+                "url": "https://pokeapi.co/api/v2/ability/9/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "lightning-rod",
+                "url": "https://pokeapi.co/api/v2/ability/31/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/26/encounters",
+          "species": {
+            "name": "raichu",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/26/"
+          },
+          "stats": [
+            {
+              "base_stat": 60,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 90,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 55,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 90,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 80,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 110,
+              "effort": 3,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "electric",
+                "url": "https://pokeapi.co/api/v2/type/13/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/sandshrew"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 27,
+          "name": "sandshrew",
+          "base_experience": 60,
+          "height": 6,
+          "is_default": true,
+          "order": 53,
+          "weight": 120,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "sand-veil",
+                "url": "https://pokeapi.co/api/v2/ability/8/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "sand-rush",
+                "url": "https://pokeapi.co/api/v2/ability/146/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/27/encounters",
+          "species": {
+            "name": "sandshrew",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/27/"
+          },
+          "stats": [
+            {
+              "base_stat": 50,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 75,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 85,
+              "effort": 1,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 20,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 30,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 40,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/sandslash"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 28,
+          "name": "sandslash",
+          "base_experience": 158,
+          "height": 10,
+          "is_default": true,
+          "order": 55,
+          "weight": 295,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "sand-veil",
+                "url": "https://pokeapi.co/api/v2/ability/8/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "sand-rush",
+                "url": "https://pokeapi.co/api/v2/ability/146/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/28/encounters",
+          "species": {
+            "name": "sandslash",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/28/"
+          },
+          "stats": [
+            {
+              "base_stat": 75,
+              "effort": 0,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 100,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 110,
+              "effort": 2,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 45,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 55,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 65,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/nidoran-f"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 29,
+          "name": "nidoran-f",
+          "base_experience": 55,
+          "height": 4,
+          "is_default": true,
+          "order": 57,
+          "weight": 70,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "poison-point",
+                "url": "https://pokeapi.co/api/v2/ability/38/"
+              }
+            },
+            {
+              "is_hidden": false,
+              "slot": 2,
+              "ability": {
+                "name": "rivalry",
+                "url": "https://pokeapi.co/api/v2/ability/79/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "hustle",
+                "url": "https://pokeapi.co/api/v2/ability/55/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/29/encounters",
+          "species": {
+            "name": "nidoran-f",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/29/"
+          },
+          "stats": [
+            {
+              "base_stat": 55,
+              "effort": 1,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 47,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 52,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 40,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 40,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 41,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/pokemon/nidorina"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 30,
+          "name": "nidorina",
+          "base_experience": 128,
+          "height": 8,
+          "is_default": true,
+          "order": 58,
+          "weight": 200,
+          "abilities": [
+            {
+              "is_hidden": false,
+              "slot": 1,
+              "ability": {
+                "name": "poison-point",
+                "url": "https://pokeapi.co/api/v2/ability/38/"
+              }
+            },
+            {
+              "is_hidden": false,
+              "slot": 2,
+              "ability": {
+                "name": "rivalry",
+                "url": "https://pokeapi.co/api/v2/ability/79/"
+              }
+            },
+            {
+              "is_hidden": true,
+              "slot": 3,
+              "ability": {
+                "name": "hustle",
+                "url": "https://pokeapi.co/api/v2/ability/55/"
+              }
+            }
+          ],
+          "location_area_encounters": "https://pokeapi.co/api/v2/pokemon/30/encounters",
+          "species": {
+            "name": "nidorina",
+            "url": "https://pokeapi.co/api/v2/pokemon-species/30/"
+          },
+          "stats": [
+            {
+              "base_stat": 70,
+              "effort": 2,
+              "stat": {
+                "name": "hp",
+                "url": "https://pokeapi.co/api/v2/stat/1/"
+              }
+            },
+            {
+              "base_stat": 62,
+              "effort": 0,
+              "stat": {
+                "name": "attack",
+                "url": "https://pokeapi.co/api/v2/stat/2/"
+              }
+            },
+            {
+              "base_stat": 67,
+              "effort": 0,
+              "stat": {
+                "name": "defense",
+                "url": "https://pokeapi.co/api/v2/stat/3/"
+              }
+            },
+            {
+              "base_stat": 55,
+              "effort": 0,
+              "stat": {
+                "name": "special-attack",
+                "url": "https://pokeapi.co/api/v2/stat/4/"
+              }
+            },
+            {
+              "base_stat": 55,
+              "effort": 0,
+              "stat": {
+                "name": "special-defense",
+                "url": "https://pokeapi.co/api/v2/stat/5/"
+              }
+            },
+            {
+              "base_stat": 56,
+              "effort": 0,
+              "stat": {
+                "name": "speed",
+                "url": "https://pokeapi.co/api/v2/stat/6/"
+              }
+            }
+          ],
+          "types": [
+            {
+              "slot": 1,
+              "type": {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/fighting"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 2,
+          "name": "fighting",
+          "damage_relations": {
+            "no_damage_to": [
+              {
+                "name": "ghost",
+                "url": "https://pokeapi.co/api/v2/type/8/"
+              }
+            ],
+            "half_damage_to": [
+              {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              },
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              },
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "psychic",
+                "url": "https://pokeapi.co/api/v2/type/14/"
+              },
+              {
+                "name": "fairy",
+                "url": "https://pokeapi.co/api/v2/type/18/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "normal",
+                "url": "https://pokeapi.co/api/v2/type/1/"
+              },
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "ice",
+                "url": "https://pokeapi.co/api/v2/type/15/"
+              },
+              {
+                "name": "dark",
+                "url": "https://pokeapi.co/api/v2/type/17/"
+              }
+            ],
+            "no_damage_from": [],
+            "half_damage_from": [
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "dark",
+                "url": "https://pokeapi.co/api/v2/type/17/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              },
+              {
+                "name": "psychic",
+                "url": "https://pokeapi.co/api/v2/type/14/"
+              },
+              {
+                "name": "fairy",
+                "url": "https://pokeapi.co/api/v2/type/18/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "physical",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/2/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/flying"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 3,
+          "name": "flying",
+          "damage_relations": {
+            "no_damage_to": [],
+            "half_damage_to": [
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "electric",
+                "url": "https://pokeapi.co/api/v2/type/13/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              }
+            ],
+            "no_damage_from": [
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              }
+            ],
+            "half_damage_from": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "electric",
+                "url": "https://pokeapi.co/api/v2/type/13/"
+              },
+              {
+                "name": "ice",
+                "url": "https://pokeapi.co/api/v2/type/15/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "physical",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/2/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/poison"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 4,
+          "name": "poison",
+          "damage_relations": {
+            "no_damage_to": [
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              }
+            ],
+            "half_damage_to": [
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              },
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              },
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "ghost",
+                "url": "https://pokeapi.co/api/v2/type/8/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "fairy",
+                "url": "https://pokeapi.co/api/v2/type/18/"
+              }
+            ],
+            "no_damage_from": [],
+            "half_damage_from": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              },
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "fairy",
+                "url": "https://pokeapi.co/api/v2/type/18/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              },
+              {
+                "name": "psychic",
+                "url": "https://pokeapi.co/api/v2/type/14/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "physical",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/2/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/ground"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 5,
+          "name": "ground",
+          "damage_relations": {
+            "no_damage_to": [
+              {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              }
+            ],
+            "half_damage_to": [
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              },
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              },
+              {
+                "name": "electric",
+                "url": "https://pokeapi.co/api/v2/type/13/"
+              }
+            ],
+            "no_damage_from": [
+              {
+                "name": "electric",
+                "url": "https://pokeapi.co/api/v2/type/13/"
+              }
+            ],
+            "half_damage_from": [
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              },
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "ice",
+                "url": "https://pokeapi.co/api/v2/type/15/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "physical",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/2/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/rock"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 6,
+          "name": "rock",
+          "damage_relations": {
+            "no_damage_to": [],
+            "half_damage_to": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              },
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              },
+              {
+                "name": "ice",
+                "url": "https://pokeapi.co/api/v2/type/15/"
+              }
+            ],
+            "no_damage_from": [],
+            "half_damage_from": [
+              {
+                "name": "normal",
+                "url": "https://pokeapi.co/api/v2/type/1/"
+              },
+              {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              },
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "physical",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/2/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/bug"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 7,
+          "name": "bug",
+          "damage_relations": {
+            "no_damage_to": [],
+            "half_damage_to": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              },
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              },
+              {
+                "name": "ghost",
+                "url": "https://pokeapi.co/api/v2/type/8/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              },
+              {
+                "name": "fairy",
+                "url": "https://pokeapi.co/api/v2/type/18/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "psychic",
+                "url": "https://pokeapi.co/api/v2/type/14/"
+              },
+              {
+                "name": "dark",
+                "url": "https://pokeapi.co/api/v2/type/17/"
+              }
+            ],
+            "no_damage_from": [],
+            "half_damage_from": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              },
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "physical",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/2/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/ghost"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 8,
+          "name": "ghost",
+          "damage_relations": {
+            "no_damage_to": [
+              {
+                "name": "normal",
+                "url": "https://pokeapi.co/api/v2/type/1/"
+              }
+            ],
+            "half_damage_to": [
+              {
+                "name": "dark",
+                "url": "https://pokeapi.co/api/v2/type/17/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "ghost",
+                "url": "https://pokeapi.co/api/v2/type/8/"
+              },
+              {
+                "name": "psychic",
+                "url": "https://pokeapi.co/api/v2/type/14/"
+              }
+            ],
+            "no_damage_from": [
+              {
+                "name": "normal",
+                "url": "https://pokeapi.co/api/v2/type/1/"
+              },
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              }
+            ],
+            "half_damage_from": [
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              },
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "ghost",
+                "url": "https://pokeapi.co/api/v2/type/8/"
+              },
+              {
+                "name": "dark",
+                "url": "https://pokeapi.co/api/v2/type/17/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "physical",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/2/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/steel"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 9,
+          "name": "steel",
+          "damage_relations": {
+            "no_damage_to": [],
+            "half_damage_to": [
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              },
+              {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              },
+              {
+                "name": "electric",
+                "url": "https://pokeapi.co/api/v2/type/13/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "ice",
+                "url": "https://pokeapi.co/api/v2/type/15/"
+              },
+              {
+                "name": "fairy",
+                "url": "https://pokeapi.co/api/v2/type/18/"
+              }
+            ],
+            "no_damage_from": [
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              }
+            ],
+            "half_damage_from": [
+              {
+                "name": "normal",
+                "url": "https://pokeapi.co/api/v2/type/1/"
+              },
+              {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              },
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "psychic",
+                "url": "https://pokeapi.co/api/v2/type/14/"
+              },
+              {
+                "name": "ice",
+                "url": "https://pokeapi.co/api/v2/type/15/"
+              },
+              {
+                "name": "dragon",
+                "url": "https://pokeapi.co/api/v2/type/16/"
+              },
+              {
+                "name": "fairy",
+                "url": "https://pokeapi.co/api/v2/type/18/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-ii",
+            "url": "https://pokeapi.co/api/v2/generation/2/"
+          },
+          "move_damage_class": {
+            "name": "physical",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/2/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/fire"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 10,
+          "name": "fire",
+          "damage_relations": {
+            "no_damage_to": [],
+            "half_damage_to": [
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              },
+              {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              },
+              {
+                "name": "dragon",
+                "url": "https://pokeapi.co/api/v2/type/16/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "ice",
+                "url": "https://pokeapi.co/api/v2/type/15/"
+              }
+            ],
+            "no_damage_from": [],
+            "half_damage_from": [
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "ice",
+                "url": "https://pokeapi.co/api/v2/type/15/"
+              },
+              {
+                "name": "fairy",
+                "url": "https://pokeapi.co/api/v2/type/18/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              },
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "special",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/3/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/water"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 11,
+          "name": "water",
+          "damage_relations": {
+            "no_damage_to": [],
+            "half_damage_to": [
+              {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "dragon",
+                "url": "https://pokeapi.co/api/v2/type/16/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              },
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              }
+            ],
+            "no_damage_from": [],
+            "half_damage_from": [
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              },
+              {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              },
+              {
+                "name": "ice",
+                "url": "https://pokeapi.co/api/v2/type/15/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "electric",
+                "url": "https://pokeapi.co/api/v2/type/13/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "special",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/3/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/grass"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 12,
+          "name": "grass",
+          "damage_relations": {
+            "no_damage_to": [],
+            "half_damage_to": [
+              {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              },
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              },
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "dragon",
+                "url": "https://pokeapi.co/api/v2/type/16/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              },
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              }
+            ],
+            "no_damage_from": [],
+            "half_damage_from": [
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              },
+              {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "electric",
+                "url": "https://pokeapi.co/api/v2/type/13/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              },
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              },
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              },
+              {
+                "name": "ice",
+                "url": "https://pokeapi.co/api/v2/type/15/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "special",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/3/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/electric"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 13,
+          "name": "electric",
+          "damage_relations": {
+            "no_damage_to": [
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              }
+            ],
+            "half_damage_to": [
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "electric",
+                "url": "https://pokeapi.co/api/v2/type/13/"
+              },
+              {
+                "name": "dragon",
+                "url": "https://pokeapi.co/api/v2/type/16/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              },
+              {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              }
+            ],
+            "no_damage_from": [],
+            "half_damage_from": [
+              {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "electric",
+                "url": "https://pokeapi.co/api/v2/type/13/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "special",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/3/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/psychic"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 14,
+          "name": "psychic",
+          "damage_relations": {
+            "no_damage_to": [
+              {
+                "name": "dark",
+                "url": "https://pokeapi.co/api/v2/type/17/"
+              }
+            ],
+            "half_damage_to": [
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "psychic",
+                "url": "https://pokeapi.co/api/v2/type/14/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              }
+            ],
+            "no_damage_from": [],
+            "half_damage_from": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "psychic",
+                "url": "https://pokeapi.co/api/v2/type/14/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "ghost",
+                "url": "https://pokeapi.co/api/v2/type/8/"
+              },
+              {
+                "name": "dark",
+                "url": "https://pokeapi.co/api/v2/type/17/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "special",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/3/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/ice"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 15,
+          "name": "ice",
+          "damage_relations": {
+            "no_damage_to": [],
+            "half_damage_to": [
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              },
+              {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              },
+              {
+                "name": "ice",
+                "url": "https://pokeapi.co/api/v2/type/15/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "flying",
+                "url": "https://pokeapi.co/api/v2/type/3/"
+              },
+              {
+                "name": "ground",
+                "url": "https://pokeapi.co/api/v2/type/5/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "dragon",
+                "url": "https://pokeapi.co/api/v2/type/16/"
+              }
+            ],
+            "no_damage_from": [],
+            "half_damage_from": [
+              {
+                "name": "ice",
+                "url": "https://pokeapi.co/api/v2/type/15/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "rock",
+                "url": "https://pokeapi.co/api/v2/type/6/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "special",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/3/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/dragon"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 16,
+          "name": "dragon",
+          "damage_relations": {
+            "no_damage_to": [
+              {
+                "name": "fairy",
+                "url": "https://pokeapi.co/api/v2/type/18/"
+              }
+            ],
+            "half_damage_to": [
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "dragon",
+                "url": "https://pokeapi.co/api/v2/type/16/"
+              }
+            ],
+            "no_damage_from": [],
+            "half_damage_from": [
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              },
+              {
+                "name": "water",
+                "url": "https://pokeapi.co/api/v2/type/11/"
+              },
+              {
+                "name": "grass",
+                "url": "https://pokeapi.co/api/v2/type/12/"
+              },
+              {
+                "name": "electric",
+                "url": "https://pokeapi.co/api/v2/type/13/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "ice",
+                "url": "https://pokeapi.co/api/v2/type/15/"
+              },
+              {
+                "name": "dragon",
+                "url": "https://pokeapi.co/api/v2/type/16/"
+              },
+              {
+                "name": "fairy",
+                "url": "https://pokeapi.co/api/v2/type/18/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-i",
+            "url": "https://pokeapi.co/api/v2/generation/1/"
+          },
+          "move_damage_class": {
+            "name": "special",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/3/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/dark"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 17,
+          "name": "dark",
+          "damage_relations": {
+            "no_damage_to": [],
+            "half_damage_to": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "dark",
+                "url": "https://pokeapi.co/api/v2/type/17/"
+              },
+              {
+                "name": "fairy",
+                "url": "https://pokeapi.co/api/v2/type/18/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "ghost",
+                "url": "https://pokeapi.co/api/v2/type/8/"
+              },
+              {
+                "name": "psychic",
+                "url": "https://pokeapi.co/api/v2/type/14/"
+              }
+            ],
+            "no_damage_from": [
+              {
+                "name": "psychic",
+                "url": "https://pokeapi.co/api/v2/type/14/"
+              }
+            ],
+            "half_damage_from": [
+              {
+                "name": "ghost",
+                "url": "https://pokeapi.co/api/v2/type/8/"
+              },
+              {
+                "name": "dark",
+                "url": "https://pokeapi.co/api/v2/type/17/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "fairy",
+                "url": "https://pokeapi.co/api/v2/type/18/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-ii",
+            "url": "https://pokeapi.co/api/v2/generation/2/"
+          },
+          "move_damage_class": {
+            "name": "special",
+            "url": "https://pokeapi.co/api/v2/move-damage-class/3/"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/fairy"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 18,
+          "name": "fairy",
+          "damage_relations": {
+            "no_damage_to": [],
+            "half_damage_to": [
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              },
+              {
+                "name": "fire",
+                "url": "https://pokeapi.co/api/v2/type/10/"
+              }
+            ],
+            "double_damage_to": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "dragon",
+                "url": "https://pokeapi.co/api/v2/type/16/"
+              },
+              {
+                "name": "dark",
+                "url": "https://pokeapi.co/api/v2/type/17/"
+              }
+            ],
+            "no_damage_from": [
+              {
+                "name": "dragon",
+                "url": "https://pokeapi.co/api/v2/type/16/"
+              }
+            ],
+            "half_damage_from": [
+              {
+                "name": "fighting",
+                "url": "https://pokeapi.co/api/v2/type/2/"
+              },
+              {
+                "name": "bug",
+                "url": "https://pokeapi.co/api/v2/type/7/"
+              },
+              {
+                "name": "dark",
+                "url": "https://pokeapi.co/api/v2/type/17/"
+              }
+            ],
+            "double_damage_from": [
+              {
+                "name": "poison",
+                "url": "https://pokeapi.co/api/v2/type/4/"
+              },
+              {
+                "name": "steel",
+                "url": "https://pokeapi.co/api/v2/type/9/"
+              }
+            ]
+          },
+          "generation": {
+            "name": "generation-vi",
+            "url": "https://pokeapi.co/api/v2/generation/6/"
+          },
+          "move_damage_class": null
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/stellar"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 19,
+          "name": "stellar",
+          "damage_relations": {
+            "no_damage_to": [],
+            "half_damage_to": [],
+            "double_damage_to": [],
+            "no_damage_from": [],
+            "half_damage_from": [],
+            "double_damage_from": []
+          },
+          "generation": {
+            "name": "generation-ix",
+            "url": "https://pokeapi.co/api/v2/generation/9/"
+          },
+          "move_damage_class": null
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/unknown"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 10001,
+          "name": "unknown",
+          "damage_relations": {
+            "no_damage_to": [],
+            "half_damage_to": [],
+            "double_damage_to": [],
+            "no_damage_from": [],
+            "half_damage_from": [],
+            "double_damage_from": []
+          },
+          "generation": {
+            "name": "generation-ii",
+            "url": "https://pokeapi.co/api/v2/generation/2/"
+          },
+          "move_damage_class": null
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/type/shadow"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": {
+          "id": 10002,
+          "name": "shadow",
+          "damage_relations": {
+            "no_damage_to": [],
+            "half_damage_to": [],
+            "double_damage_to": [],
+            "no_damage_from": [],
+            "half_damage_from": [],
+            "double_damage_from": []
+          },
+          "generation": {
+            "name": "generation-iii",
+            "url": "https://pokeapi.co/api/v2/generation/3/"
+          },
+          "move_damage_class": null
+        }
+      }
+    }
+  ],
+  "note": "Recorded from the live PokeAPI on 20 Sep 2026, then trimmed to stay small: the fields the connector blocks are dropped, each resource keeps one catalog page, and that page lists only the entries whose detail was recorded, so a replay finds every call it makes. Re-record with `haul connector test connectors/pokeapi.yaml --http record --limit 30`."
+}

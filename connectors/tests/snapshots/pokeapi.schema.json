@@ -1,0 +1,136 @@
+{
+  "pokemon": [
+    {
+      "column": "id",
+      "type": "BIGINT"
+    },
+    {
+      "column": "name",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "base_experience",
+      "type": "BIGINT"
+    },
+    {
+      "column": "height",
+      "type": "BIGINT"
+    },
+    {
+      "column": "is_default",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "order",
+      "type": "BIGINT"
+    },
+    {
+      "column": "weight",
+      "type": "BIGINT"
+    },
+    {
+      "column": "location_area_encounters",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "species_name",
+      "type": "VARCHAR"
+    }
+  ],
+  "pokemon_abilities": [
+    {
+      "column": "pokemon_id",
+      "type": "BIGINT"
+    },
+    {
+      "column": "is_hidden",
+      "type": "BOOLEAN"
+    },
+    {
+      "column": "slot",
+      "type": "BIGINT"
+    },
+    {
+      "column": "ability",
+      "type": "JSON"
+    }
+  ],
+  "pokemon_index": [
+    {
+      "column": "name",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "url",
+      "type": "VARCHAR"
+    }
+  ],
+  "pokemon_stats": [
+    {
+      "column": "pokemon_id",
+      "type": "BIGINT"
+    },
+    {
+      "column": "index",
+      "type": "BIGINT"
+    },
+    {
+      "column": "base_stat",
+      "type": "BIGINT"
+    },
+    {
+      "column": "effort",
+      "type": "BIGINT"
+    },
+    {
+      "column": "stat",
+      "type": "JSON"
+    }
+  ],
+  "pokemon_types": [
+    {
+      "column": "pokemon_id",
+      "type": "BIGINT"
+    },
+    {
+      "column": "slot",
+      "type": "BIGINT"
+    },
+    {
+      "column": "type",
+      "type": "JSON"
+    }
+  ],
+  "type_index": [
+    {
+      "column": "name",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "url",
+      "type": "VARCHAR"
+    }
+  ],
+  "types": [
+    {
+      "column": "id",
+      "type": "BIGINT"
+    },
+    {
+      "column": "name",
+      "type": "VARCHAR"
+    },
+    {
+      "column": "damage_relations",
+      "type": "JSON"
+    },
+    {
+      "column": "generation",
+      "type": "JSON"
+    },
+    {
+      "column": "move_damage_class",
+      "type": "JSON"
+    }
+  ]
+}

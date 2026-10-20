@@ -1,0 +1,63 @@
+# PokéAPI, the open Pokémon API.
+# Facts verified 20 Sep 2026 against https://pokeapi.co/docs/v2: every resource
+# lists as { count, next, previous, results: [{ name, url }] } with offset
+# paging (limit 200 accepted), detail lives at /<resource>/<name>, nothing is
+# filtered by update time, and no credentials exist. The catalog holds 1,351
+# Pokémon, so a full sync is one list page plus one call per Pokémon; fair use
+# is asked for rather than enforced, hence 10 requests a second.
+version: 1
+name: pokeapi
+description: Pokémon, their types, stats and abilities from PokéAPI. Needs no credentials.
+base_url: https://pokeapi.co/api/v2
+
+defaults:
+  records: results
+  paginator: { type: offset, limit_param: limit, offset_param: offset, page_size: 200 }
+  rate_limit: { rps: 10 }
+  retry: { max_attempts: 5, on_status: [429, "500-599"], backoff: exponential }
+
+streams:
+  pokemon_index:
+    description: One row per Pokémon in the catalog, with the URL its detail is at.
+    path: /pokemon
+    primary_key: name
+
+  pokemon:
+    description: One row per Pokémon, with its height, weight and base experience.
+    path: /pokemon/{parent.name}
+    parent: pokemon_index
+    records: $
+    paginator: none
+    primary_key: id
+    derive:
+      species_name: species.name
+    # Sprite URLs, move lists and per-game indices are large and change with
+    # every game; the demo keeps the Pokémon itself.
+    block: [sprites, moves, game_indices, held_items, forms, cries, past_types, past_abilities, past_stats, species]
+    flatten:
+      types:     { table: pokemon_types,     primary_key: [pokemon_id, slot],  parent_key: pokemon_id }
+      abilities: { table: pokemon_abilities, primary_key: [pokemon_id, slot],  parent_key: pokemon_id }
+      stats:     { table: pokemon_stats,     index_column: index, primary_key: [pokemon_id, index], parent_key: pokemon_id }
+
+  type_index:
+    description: One row per Pokémon type, with the URL its detail is at.
+    path: /type
+    primary_key: name
+
+  types:
+    description: One row per Pokémon type, with what it is strong and weak against.
+    path: /type/{parent.name}
+    parent: type_index
+    records: $
+    paginator: none
+    primary_key: id
+    # The 150-odd Pokémon of a type are already in pokemon_types.
+    block: [pokemon, moves, names, sprites, game_indices, past_damage_relations]
+
+tests:
+  cassette: tests/cassettes/pokeapi.json
+  limit: 20
+  expect:
+    pokemon_index: { min_records: 1, min_pages: 1 }
+    pokemon: { min_records: 1, min_parent_calls: 1 }
+    types: { min_records: 1, min_parent_calls: 1 }

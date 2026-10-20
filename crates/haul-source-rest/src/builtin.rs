@@ -28,6 +28,11 @@ const BUILTINS: &[Builtin] = &[
         docs: Some(include_str!("../../../connectors/clerk.docs.yaml")),
     },
     Builtin {
+        name: "pokeapi",
+        manifest: include_str!("../../../connectors/pokeapi.yaml"),
+        docs: Some(include_str!("../../../connectors/pokeapi.docs.yaml")),
+    },
+    Builtin {
         name: "autumn",
         manifest: include_str!("../../../connectors/autumn.yaml"),
         docs: Some(include_str!("../../../connectors/autumn.docs.yaml")),
@@ -124,7 +129,14 @@ mod tests {
                 validation.errors
             );
             builtin.parsed_docs().expect("docs");
-            assert!(!builtin.secrets().is_empty(), "{} reads no secret", builtin.name);
+            // A connector that authenticates names the variable its credential
+            // comes from; one over an open API needs none.
+            assert_eq!(
+                !builtin.secrets().is_empty(),
+                manifest.auth.is_some(),
+                "{}: a connector with auth names a secret, one without needs none",
+                builtin.name
+            );
         }
     }
 
