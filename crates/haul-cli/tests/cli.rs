@@ -189,7 +189,7 @@ fn builtin_connectors_are_listed_with_their_secrets() {
 #[test]
 fn shipped_manifests_validate() {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["clerk", "autumn"] {
+    for name in ["clerk", "autumn", "pokeapi"] {
         let manifest = repo_root().join(format!("connectors/{name}.yaml"));
         let doc = json(haul(dir.path()).arg("connector").arg("validate").arg(&manifest), 0);
         assert_eq!(doc["ok"], true, "{name}: {doc}");
@@ -197,26 +197,48 @@ fn shipped_manifests_validate() {
 }
 
 #[test]
-fn connectors_replay_offline_without_secrets() {
+fn every_connector_haul_ships_replays_offline_without_secrets() {
     let dir = tempfile::tempdir().unwrap();
     // A copy, because a test run writes its schema snapshot next to the
     // manifest.
     let connectors = dir.path().join("connectors");
     copy_dir(&repo_root().join("connectors"), &connectors);
-    let doc = json(
-        haul(dir.path()).env_remove("CLERK_SECRET_KEY").args([
-            "connector",
-            "test",
-            "connectors/clerk.yaml",
-            "--http",
-            "replay",
-        ]),
-        0,
-    );
-    assert_eq!(doc["ok"], true, "{doc}");
-    assert!(
-        doc["streams"].as_array().unwrap().iter().all(|s| s["status"] == "ok"),
-        "{doc}"
+
+    let mut replayed = Vec::new();
+    for entry in std::fs::read_dir(&connectors).unwrap() {
+        let manifest = entry.unwrap().path();
+        let name = match manifest.file_stem().and_then(|s| s.to_str()) {
+            Some(name) if manifest.extension().and_then(|e| e.to_str()) == Some("yaml") => name.to_string(),
+            _ => continue,
+        };
+        if name.ends_with(".docs") || !connectors.join(format!("tests/cassettes/{name}.json")).exists() {
+            continue;
+        }
+        let doc = json(
+            haul(dir.path())
+                .env_remove("CLERK_SECRET_KEY")
+                .env_remove("AUTUMN_SECRET_KEY")
+                .args([
+                    "connector",
+                    "test",
+                    &format!("connectors/{name}.yaml"),
+                    "--http",
+                    "replay",
+                ]),
+            0,
+        );
+        assert_eq!(doc["ok"], true, "{name}: {doc}");
+        assert!(
+            doc["streams"].as_array().unwrap().iter().all(|s| s["status"] == "ok"),
+            "{name}: {doc}"
+        );
+        replayed.push(name);
+    }
+    replayed.sort();
+    assert_eq!(
+        replayed,
+        vec!["autumn", "clerk", "pokeapi"],
+        "every shipped cassette replays"
     );
 }
 
@@ -255,6 +277,103 @@ fn project_with_models(dir: &Path) {
         "-- materialized: view\nselect * from {{ ref('identity') }}\n",
     )
     .unwrap();
+}
+
+/// A project whose source is a folder of CSV files, with one model over them.
+/// Nothing here reaches the network, so this is the whole path a first run
+/// takes: discover, sync, build, read back.
+fn project_with_files(dir: &Path) {
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(
+        dir.join("data/trainers.csv"),
+        "trainer,region,badges,joined_on\nana,kanto,8,2026-01-14\nben,johto,5,2026-02-03\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("haul.yaml"),
+        "version: 1\n\
+         sources:\n  files:\n    type: csv\n    path: ./data\n\
+         destinations:\n  local:\n    type: duckdb\n    path: ./haul.duckdb\n\
+         pipelines:\n  files_to_local:\n    source: files\n    destination: local\n\
+         models:\n  destination: local\n  path: models\n  schema: analytics\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::write(
+        dir.join("models/badges_by_region.sql"),
+        "select region, sum(badges) as badges\n\
+         from {{ source('files', 'trainers') }}\n\
+         where _haul_deleted is not true\n\
+         group by region\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_folder_of_csv_files_syncs_and_a_model_builds_on_it() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+
+    let doctor = json(haul(dir.path()).arg("doctor"), 0);
+    assert_eq!(doctor["checks"][0]["kind"], "source:csv");
+
+    // The file states its columns; their types come from the values.
+    let discovered = json(haul(dir.path()).args(["discover", "files"]), 0);
+    let columns = discovered["tables"][0]["columns"].as_array().unwrap();
+    let types: Vec<(&str, &str)> = columns
+        .iter()
+        .map(|c| (c["name"].as_str().unwrap(), c["canonical"]["type"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        types,
+        vec![
+            ("trainer", "string"),
+            ("region", "string"),
+            ("badges", "long"),
+            ("joined_on", "local_date"),
+        ]
+    );
+
+    let synced = json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+    assert_eq!(synced["streams"][0]["rows_written"], 2);
+    // A file has no key and no cursor, so every run re-reads it.
+    assert_eq!(synced["streams"][0]["mode"], "full refresh");
+    assert_eq!(synced["streams"][0]["write"], "replace");
+    assert_eq!(synced["models"]["models"][0]["status"], "ok");
+
+    let described = json(haul(dir.path()).args(["describe", "files.trainers"]), 0);
+    let landed: Vec<(&str, &str)> = described["table"]["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| !c["system"].as_bool().unwrap_or(false))
+        .map(|c| (c["name"].as_str().unwrap(), c["data_type"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        landed,
+        vec![
+            ("trainer", "VARCHAR"),
+            ("region", "VARCHAR"),
+            ("badges", "BIGINT"),
+            ("joined_on", "DATE"),
+        ],
+        "the warehouse keeps the types the file implied"
+    );
+    assert_eq!(described["table"]["read_by"][0], "analytics.badges_by_region");
+}
+
+#[test]
+fn a_csv_path_that_holds_no_files_says_what_a_path_can_be() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    std::fs::remove_file(dir.path().join("data/trainers.csv")).unwrap();
+
+    let doc = json(haul(dir.path()).args(["discover", "files"]), 3);
+    assert_eq!(doc["error"]["code"], "config");
+    assert!(
+        doc["error"]["fix"].as_str().unwrap().contains("*.csv"),
+        "the fix names what a path can be: {doc}"
+    );
 }
 
 #[test]

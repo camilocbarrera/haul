@@ -27,6 +27,12 @@ sources:
     type: postgres
     url: ${env:APP_DATABASE_URL}
     description: The application database.
+
+  # Files on disk are a source too: every .csv in the path becomes a table,
+  # with the columns its header names. See docs/files.md.
+  # files:
+  #   type: csv
+  #   path: ./data
 "#;
 
 /// The rest of the starter config, after the sources. `--connector` appends

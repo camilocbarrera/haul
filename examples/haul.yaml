@@ -1,19 +1,34 @@
-# haul pipeline config. Copy to the repo root as haul.yaml.
+# haul pipeline config. Copy to the repo root as haul.yaml, or run the commands
+# below from this directory. This example needs no credentials: it syncs an open
+# API and two CSV files, then builds models over both.
+#
+#   haul doctor                  # check the sources and the warehouse
+#   haul sync --all --limit 60   # both pipelines; a preview of 60 Pokémon
+#   haul build                   # materialize the models
+#   haul status                  # what landed, what is stale
+#
+# Drop --limit for the whole catalog: 1,351 Pokémon in about two and a half
+# minutes, with the models rebuilt as part of the run.
+#
 # Secrets are referenced, never written here. ${env:NAME} resolves at runtime,
 # and only for the sources a command actually uses.
 version: 1
 
 sources:
-  platform:
-    type: postgres
-    url: ${env:PLATFORM_DATABASE_URL}     # port 5432 on PlanetScale, never the pooler
-    description: The application database, with the API request log and terms acceptances.
-  clerk:
+  pokeapi:
     type: rest
-    connector: clerk                      # ships with haul, reads CLERK_SECRET_KEY
-  autumn:
-    type: rest
-    connector: autumn                     # ships with haul, reads AUTUMN_SECRET_KEY
+    connector: pokeapi          # ships with haul, and PokéAPI needs no key
+  files:
+    type: csv
+    path: ./data                # every .csv and .tsv in the folder is a table
+    description: Rosters this repo keeps by hand, as files.
+
+  # A database source looks like this. Nothing resolves PLATFORM_DATABASE_URL
+  # until a command uses the source, so leaving it here costs nothing.
+  # platform:
+  #   type: postgres
+  #   url: ${env:PLATFORM_DATABASE_URL}
+  #   description: The application database.
 
 destinations:
   local:
@@ -21,52 +36,42 @@ destinations:
     path: ./haul.duckdb
   # warehouse:
   #   type: motherduck
-  #   database: warehouse               # used as is if it exists, created if not
+  #   database: warehouse       # used as is if it exists, created if not
   #   token: ${secret:MOTHERDUCK_TOKEN}
 
 pipelines:
-  platform_to_local:
-    source: platform
+  files_to_local:
+    source: files
     destination: local
-    system_columns: haul        # haul | fivetran | custom:<prefix>
+    # No streams listed: every file the path holds, in auto mode. A file has no
+    # key and no cursor, so each run re-reads it and replaces what it landed.
+
+  pokeapi_to_local:
+    source: pokeapi
+    destination: local
     read:
-      partitions: 4             # connections used for one full read
-      batch_rows: 10000
+      batch_rows: 5000
     streams:
-      public.requests:
-        mode: incremental
-        cursor: created_at
-        description: One row per API call to the platform.
-        columns:
-          organization_clerk_id: { description: Clerk organization that made the call. }
-          api_key_clerk_id: { description: Clerk API key used for the call. }
-          endpoint: { description: API endpoint called. }
-          status: { description: HTTP status the API answered. }
-          cache_hit: { description: True when the answer came from cache. }
-          duration_ms: { description: Time to answer., unit: milliseconds }
-          created_at: { description: When the call arrived (UTC). }
-      public.terms_acceptances:
+      pokemon:
+        mode: auto              # the connector's own hints decide; see docs/sync-modes.md
+        description: One row per Pokémon, its height, weight and base experience.
+      pokemon_types:
         mode: auto
-        full_refresh_every: 24h
-        description: One row per terms version an organization accepted.
-      "public.*":
+        description: One row per type a Pokémon has, in slot order.
+      types:
         mode: auto
-        full_refresh_every: 24h # catch rows deleted at the source
-
-  clerk_to_local:
-    source: clerk
-    destination: local          # no streams listed: every enabled stream, auto mode
-
-  autumn_to_local:
-    source: autumn
-    destination: local
+        description: One row per type, with what it is strong and weak against.
+      # The catalogs the detail calls walk. The details still fan out over them;
+      # these two entries only keep the catalogs themselves out of the warehouse.
+      pokemon_index: { mode: auto, enabled: false }
+      type_index: { mode: auto, enabled: false }
 
 # SQL models built from what the pipelines land. Each .sql file becomes a table
 # in the `analytics` schema. Models read synced tables with
-# {{ source('clerk', 'organizations') }} and each other with {{ ref('name') }};
+# {{ source('pokeapi', 'pokemon') }} and each other with {{ ref('name') }};
 # a sync rebuilds the models that read its tables.
 models:
   destination: local
   path: models                # relative to this file
   schema: analytics
-  rebuild: after_sync           # after_sync | manual
+  rebuild: after_sync         # after_sync | manual
