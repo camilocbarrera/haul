@@ -9,7 +9,15 @@ all-features = true
 [advisories]
 # Every advisory fails the check unless it is listed here with a reason.
 yanked = "deny"
-ignore = []
+ignore = [
+    # zip 6 is a build dependency of libduckdb-sys, used only to extract the
+    # archive it downloads when DUCKDB_DOWNLOAD_LIB is set. haul links the
+    # checksum-pinned library from scripts/fetch-libduckdb.sh or compiles it
+    # (`bundled`), so no archive is ever extracted. Gone with duckdb 1.20000.
+    { id = "RUSTSEC-2026-0367", reason = "zip extraction never runs: DUCKDB_DOWNLOAD_LIB is unused" },
+    { id = "RUSTSEC-2026-0368", reason = "zip extraction never runs: DUCKDB_DOWNLOAD_LIB is unused" },
+    { id = "RUSTSEC-2026-0369", reason = "zip extraction never runs: DUCKDB_DOWNLOAD_LIB is unused" },
+]
 
 [licenses]
 # Permissive licenses only. Anything new needs a decision, not a default.
