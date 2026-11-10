@@ -25,15 +25,16 @@ crates/
   haul-source-rest/      declarative REST connectors: manifest schema and compiler, paginators, templates, record shaping,
                          extractor, discovery, HTTP client with retries and rate limits, record/replay cassettes
                          (public: RestSource, builtin, manifest, metrics, openapi; the rest is crate-private)
+  haul-source-csv/       CSV files as a source: a path of files, column types inferred from the values, cursor filtering
   haul-dest-duckdb/      DuckDB and MotherDuck destination: staging (same file or local memory), schema evolution,
                          merge / replace / append per stream in one transaction, state in _haul.state;
                          WarehouseReader, the read-only side status, search, describe and check use
   haul-engine/           plan and run a pipeline: match streams and child tables, decide each run, move batches, advance state
   haul-cli/              the `haul` binary: pipeline, model, connector and context commands, the MCP server over stdio,
                          completions and man pages, signal handling; tests/cli.rs runs the binary against the contract
-connectors/              REST manifests (clerk.yaml, autumn.yaml), their docs (clerk.docs.yaml, from OpenAPI) and tests/cassettes, tests/snapshots
-docs/                    manifest reference, sync modes, destinations, metadata, context, mcp, schedules, install, system columns and naming, CLI contract, manifest requirements
-examples/                haul.yaml and a model to copy
+connectors/              REST manifests (clerk.yaml, autumn.yaml, pokeapi.yaml), their docs (clerk.docs.yaml, from OpenAPI) and tests/cassettes, tests/snapshots
+docs/                    manifest reference, files, sync modes, destinations, metadata, context, mcp, schedules, install, system columns and naming, CLI contract, manifest requirements
+examples/                a project that runs with no credentials: PokéAPI and CSV files, with models over both
 scripts/                 check.sh (what CI runs), fetch-libduckdb.sh (checksum-pinned), install.sh (from a release), seed-test-db.sql
 .github/workflows/       ci (the pull request gate), haul linux (the build the runners use), release (tarballs per platform)
 deny.toml, _typos.toml   dependency policy (advisories, licenses, sources) and the spell check, both run in CI
@@ -53,6 +54,7 @@ haul sync platform_to_local --json
 haul build                  # rebuild SQL models in the warehouse
 haul connector validate connectors/clerk.yaml
 haul connector test connectors/clerk.yaml --http replay   # offline, no secrets
+cd examples && haul sync files_to_local && haul build     # the example, no credentials
 ```
 
 Writing or fixing a REST connector: read `docs/manifest.md`, run `haul
@@ -89,3 +91,4 @@ the MotherDuck layout without an account.
 ## Where the thinking lives
 
 - `docs/` holds the parts that must be true for the code: presets, naming rules, sync-mode selection, manifest requirements.
+- `examples/` is the shortest way to see all of it run: no credentials, an open API and two CSV files, two models over both.

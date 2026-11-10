@@ -1,6 +1,6 @@
 -- Seeds the haul_test database used by integration tests and local runs.
 -- Usage: createdb haul_test && psql -d haul_test -f scripts/seed-test-db.sql
--- Shapes mirror the Croma platform database plus edge cases: an enum, an
+-- Shapes mirror a typical application database plus edge cases: an enum, an
 -- array, jsonb, a constrained numeric, and a table without a primary key.
 CREATE TYPE request_kind AS ENUM ('live', 'dataset');
 CREATE TABLE requests (

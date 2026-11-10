@@ -75,7 +75,7 @@ and prefixes match (`orgs`, `organization`).
 ```json
 {
   "ok": true,
-  "location": "motherduck database croma",
+  "location": "motherduck database warehouse",
   "query": "mcp calls per organization",
   "results": [
     {
@@ -156,9 +156,9 @@ Without MCP, put this in the repo's agent instructions:
 
 ```
 Before writing SQL against the warehouse:
-1. haul search <the question> --warehouse md:croma
-2. haul describe <table> --warehouse md:croma
+1. haul search <the question> --warehouse md:warehouse
+2. haul describe <table> --warehouse md:warehouse
 3. Write the query, reading models before raw tables.
-4. haul check <file.sql> --warehouse md:croma, and fix every error and warning.
+4. haul check <file.sql> --warehouse md:warehouse, and fix every error and warning.
 If no model fits, say so: the fix may be a new model in the haul project, not SQL in this repo.
 ```

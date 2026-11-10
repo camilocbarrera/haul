@@ -25,6 +25,6 @@ Two styles, chosen per source kind:
 - **Database style** (Postgres, MySQL, ...): lowercase, characters outside `[a-z0-9_]` become `_`, capped at 127 characters. `_id` stays `_id`. `MyTable` becomes `mytable`.
 - **Application style** (REST connectors): transliterate to ASCII, strip accents, split at letter/digit and lower/upper boundaries, lowercase, non-alphanumerics to `_`, runs of `_` collapsed, leading digit prefixed with `_`, capped at 127. `MyName123` becomes `my_name_123`, `firstName` becomes `first_name`.
 
-Destination schema for a database source is `<connection name>_<source schema>`, so the Croma platform database lands as `platform_public`. For an application source it is the connection name.
+Destination schema for a database source is `<connection name>_<source schema>`, so a `platform` connection's `public` schema lands as `platform_public`. For an application source it is the connection name.
 
 `source` naming is also available: names pass through exactly as the source spells them, case included. It must be chosen before the first sync of a pipeline.

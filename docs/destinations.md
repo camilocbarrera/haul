@@ -12,7 +12,7 @@ destinations:
     path: ./haul.duckdb                  # created if missing
   warehouse:
     type: motherduck
-    database: croma                      # used as is if it exists, created if not
+    database: warehouse                  # used as is if it exists, created if not
     token: ${secret:MOTHERDUCK_TOKEN}    # the default when omitted
 ```
 
@@ -88,8 +88,8 @@ write to it but not create databases is enough. A missing database is created.
   somewhere else on purpose, set `HAUL_MOTHERDUCK_HOST`.
 - **Versions.** haul links DuckDB 1.5.5, which MotherDuck supports until May
   2027. Upgrade DuckDB only after MotherDuck lists the new version.
-- **Measured on the Croma pilot.** 63,884 rows landed in 9 s. An incremental run
-  with nothing new takes about 1.6 s per stream, most of it round trips.
+- **Measured on a pilot.** 63,884 rows landed in 9 s. An incremental run with
+  nothing new takes about 1.6 s per stream, most of it round trips.
 
 ## Reading the data
 
@@ -98,6 +98,6 @@ DataGrip and other JDBC tools:
 | Destination | Driver | URL |
 |---|---|---|
 | `duckdb` | DuckDB | `jdbc:duckdb:/path/to/haul.duckdb` with `duckdb.read_only=true`; disconnect before `haul sync`, the file allows one writer |
-| `motherduck` | DuckDB (JDBC 1.5.x) | `jdbc:duckdb:md:croma` with property `motherduck_token`; no file lock |
+| `motherduck` | DuckDB (JDBC 1.5.x) | `jdbc:duckdb:md:<database>` with property `motherduck_token`; no file lock |
 
 For people who only read, create a `read_scaling` token: it cannot write.

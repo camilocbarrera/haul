@@ -10,6 +10,7 @@ query.
 |---|---|---|---|
 | Postgres | `COMMENT ON TABLE` | `COMMENT ON COLUMN` | enum values, single-column foreign keys |
 | REST connectors | stream `description` in the manifest, or `<name>.docs.yaml` | `<name>.docs.yaml`, imported from the API's OpenAPI spec | `format`, `enum`, references from child tables to their parent |
+| CSV files | `description` or a stream entry in haul.yaml | `columns:` in haul.yaml | |
 | SQL models | `-- description:` | `-- column <name>: <text>` | |
 | haul | | system columns (`_haul_synced`, ...) | |
 
@@ -25,7 +26,7 @@ sources:
   platform:
     type: postgres
     url: ${env:PLATFORM_DATABASE_URL}
-    description: Croma platform database, with the API request log.
+    description: The application database, with the API request log.
 
 pipelines:
   platform_to_warehouse:

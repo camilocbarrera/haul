@@ -13,7 +13,13 @@ sources:
   clerk:
     type: rest
     connector: clerk      # reads CLERK_SECRET_KEY
+  pokeapi:
+    type: rest
+    connector: pokeapi    # an open API: no credentials at all
 ```
+
+`pokeapi` is the one to try first: `examples/` syncs it and builds models over
+it without an account anywhere.
 
 They are compiled into the binary, so an installed haul already has them and a
 release pins them. To change one, `haul connector eject clerk` writes it into

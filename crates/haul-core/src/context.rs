@@ -937,7 +937,7 @@ mod tests {
         );
     }
 
-    fn croma() -> WarehouseContext {
+    fn warehouse() -> WarehouseContext {
         let deleted = ColumnContext {
             name: "_haul_deleted".into(),
             system: true,
@@ -947,7 +947,7 @@ mod tests {
             "platform_public",
             "requests",
             TableKind::Synced,
-            "One row per API call to the Croma platform.",
+            "One row per API call to the platform.",
             vec![
                 column("organization_clerk_id", "Clerk organization that made the call."),
                 column("api_key_clerk_id", "Clerk API key used for the call."),
@@ -1010,7 +1010,7 @@ mod tests {
 
     #[test]
     fn links_readers_and_the_oldest_upstream_sync() {
-        let context = croma();
+        let context = warehouse();
         let requests = context.get("platform_public.requests").unwrap();
         assert_eq!(requests.read_by, vec!["analytics.api_calls"]);
         let calls = context.get("analytics.api_calls").unwrap();
@@ -1022,7 +1022,7 @@ mod tests {
 
     #[test]
     fn search_prefers_models_and_names_raw_tables_readers() {
-        let context = croma();
+        let context = warehouse();
         let hits = search(&context, "How many MCP calls per organization?", 5);
         assert_eq!(hits[0].table, "analytics.api_calls");
         assert!(hits[0].columns.iter().any(|c| c.name == "channel"));
@@ -1035,10 +1035,10 @@ mod tests {
 
     #[test]
     fn finds_tables_by_any_spelling_and_suggests_typos() {
-        let context = croma();
+        let context = warehouse();
         assert_eq!(context.find("org_profiles").unwrap().schema, "analytics");
         assert_eq!(
-            context.find("\"croma\".\"analytics\".\"api_calls\"").unwrap().name,
+            context.find("\"warehouse\".\"analytics\".\"api_calls\"").unwrap().name,
             "api_calls"
         );
         let missing = context.find("analytics.org_profile").unwrap_err();
@@ -1060,7 +1060,7 @@ mod tests {
 
     #[test]
     fn review_points_raw_reads_at_models_and_missing_delete_filters() {
-        let context = croma();
+        let context = warehouse();
         let raw = inspection(SqlShape {
             statements: 1,
             tables: vec![TableRef {
@@ -1090,7 +1090,7 @@ mod tests {
 
     #[test]
     fn a_freshness_query_against_hauls_own_tables_is_not_a_finding() {
-        let context = croma();
+        let context = warehouse();
         let inspection = inspection(SqlShape {
             statements: 1,
             tables: vec![TableRef {
@@ -1109,7 +1109,7 @@ mod tests {
 
     #[test]
     fn review_flags_unknown_tables_personal_data_and_skips_ctes() {
-        let context = croma();
+        let context = warehouse();
         let query = inspection(SqlShape {
             statements: 1,
             tables: vec![

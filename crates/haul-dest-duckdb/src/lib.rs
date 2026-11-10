@@ -256,7 +256,7 @@ pub(crate) fn motherduck_connection(database: &str, token: &str, create_missing:
     {
         return Err(
             HaulError::config(format!("{database:?} is not a usable MotherDuck database name"))
-                .with_fix("Use letters, digits, `_` or `-`, starting with a letter, for example `croma`."),
+                .with_fix("Use letters, digits, `_` or `-`, starting with a letter, for example `warehouse`."),
         );
     }
     let user_agent = format!("haul/{}", env!("CARGO_PKG_VERSION"));

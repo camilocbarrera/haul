@@ -7,7 +7,7 @@ run the same logic, answer the same JSON, and open the same read-only
 connection: nothing they expose can write.
 
 ```sh
-haul mcp --warehouse md:croma --env-file .env.local
+haul mcp --warehouse md:warehouse --env-file .env.local
 haul mcp                                  # in a haul project, the destination models run in
 ```
 
@@ -33,7 +33,7 @@ tables they are built from.
 With Claude Code, from the repo the agent works in:
 
 ```sh
-claude mcp add haul -- haul mcp --warehouse md:croma --env-file .env.local
+claude mcp add haul -- haul mcp --warehouse md:warehouse --env-file .env.local
 ```
 
 Any MCP client works the same way: the command is `haul mcp`, the transport is

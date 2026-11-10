@@ -8,8 +8,10 @@ Working name. Private, nothing published.
 ## What works
 
 - **Postgres**, any schema: parallel initial loads, cursor incremental.
-- **REST APIs from YAML manifests**, tested offline with record/replay. Clerk
-  and Autumn ship inside the binary: `connector: clerk`, no file to copy.
+- **REST APIs from YAML manifests**, tested offline with record/replay. Clerk,
+  Autumn and PokéAPI ship inside the binary: `connector: clerk`, no file to copy.
+- **CSV files**, as a path of files whose columns and types come from the files
+  themselves (`docs/files.md`).
 - **DuckDB and MotherDuck** destinations whose tables evolve as sources change;
   existing databases work as is.
 - **Merge, replace and append**, with soft deletes; each stream's tables and
@@ -41,6 +43,22 @@ scripts/install.sh              # the latest release, macOS arm64 or Linux x64
 
 It unpacks the binary and its DuckDB library into `~/.haul` and links
 `~/.local/bin/haul`. See `docs/install.md`.
+
+## Try it in a minute
+
+No credentials needed. The example project syncs an open API and two CSV
+files, then builds models that join them.
+
+```sh
+cd examples
+haul sync --all --limit 60              # two CSV files and a slice of PokéAPI
+haul build                              # materialize the SQL models
+haul status                             # what landed, what is stale
+haul describe analytics.trainer_picks   # what it means, and where each column came from
+```
+
+Drop `--limit` for the whole catalog: 1,351 Pokémon in about two and a half
+minutes, models rebuilt as part of the run.
 
 ## Quickstart
 

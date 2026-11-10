@@ -7,6 +7,47 @@ never break.
 
 ## [Unreleased]
 
+### Added
+
+- **CSV files as a source.** `type: csv` with a `path` naming a file, a
+  directory of them, or a glob: each file is a table, the header names the
+  columns and the values decide their types. Inference reads the whole file by
+  default, which also counts its rows exactly; `infer_rows:` caps it. Only ISO
+  dates and timestamps are recognized, and numbers that would lose meaning as
+  numbers (`02134`) stay text. A file states no key, so `auto` re-reads and
+  replaces it; a `primary_key` and a `cursor` make it incremental, filtering
+  rows as it streams. `docs/files.md`.
+- **PokéAPI ships inside the binary**: `connector: pokeapi` needs no
+  credentials, so haul can be run end to end without an account anywhere.
+- **An example that runs with no credentials.** `examples/` syncs PokéAPI and
+  two CSV files into a local DuckDB file and builds two models over both, one
+  of them joining a file to the API. `README.md` opens with it.
+
+### Changed
+
+- `haul init` names a `csv` source, commented out, in the config it writes.
+
+### Documentation
+
+- `docs/files.md`: what a `csv` source reads, how types are inferred and what
+  is deliberately not read.
+- The docs and fixtures no longer carry the first pilot's name, and `AGENTS.md`
+  no longer links documents that are not public. `docs/models.md` describes the
+  models in `examples/` instead.
+
+### Security
+
+- rustls 0.23.46, rustls-webpki 0.103.16, webpki-roots 1.0.11, tokio 1.54 and
+  ctutils 0.4.6, for RUSTSEC-2026-0346 to -0349, -0381, -0382, -0385 and
+  -0386. The `zip` advisories (-0367 to -0369) are ignored with a reason in
+  `deny.toml`: DuckDB's build script only extracts an archive when
+  `DUCKDB_DOWNLOAD_LIB` is set, and haul never sets it.
+
+### Internal
+
+- Every connector haul ships replays from its cassette in the CLI tests, not
+  only Clerk, and a connector without `auth:` is allowed to name no secret.
+
 ## [0.0.5] - 2026-09-20
 
 ### Added
@@ -163,8 +204,8 @@ never break.
 
 ### Removed
 
-- The Croma models and scheduled runner moved to the Croma repository; haul
-  keeps the engine, the connectors and one example.
+- The first pilot's models and scheduled runner moved to that project's own
+  repository; haul keeps the engine, the connectors and one example.
 
 ## [0.0.2] - 2026-09-17
 

@@ -14,8 +14,10 @@ discovery found.
 | `cdc` | pgoutput logical replication, DBLog snapshot | LSN | logical replication (week 3) |
 | `xmin` | rows with `xmin` newer than the last snapshot | xmin ceiling | later |
 
-`lookback` in `haul.yaml` applies to Postgres cursors. A REST stream takes its
-`lookback` from the manifest instead (`docs/manifest.md`).
+`lookback` in `haul.yaml` applies to Postgres and CSV cursors. A REST stream
+takes its `lookback` from the manifest instead (`docs/manifest.md`). A CSV
+file has no key of its own, so `auto` reads it whole and replaces what it
+landed (`docs/files.md`).
 
 ## Write modes
 

@@ -101,24 +101,23 @@ A failing model reports the database error with its file; models that depend
 on it are skipped, independent ones still run. Tables are replaced atomically,
 so a failed run leaves the previous version in place.
 
-## The Croma models
+## The example models
+
+`examples/` is a project that runs with no credentials: it syncs the open
+PokéAPI and two CSV files, then builds two models over both.
 
 | Model | Grain | Built from |
 |---|---|---|
-| `org_identity` | organization | Clerk organizations, memberships, API keys, invitations; platform terms acceptances |
-| `org_usage_daily` | organization, day, endpoint | platform request log |
-| `org_billing` | Autumn customer | subscriptions, credits balance, 30-day usage events, invoices |
-| `org_overview` | organization | the three above, plus an `attention` flag |
-| `team_users` (view) | user | Clerk users with a verified team email, plus members of listed team organizations |
-| `team_orgs` (view) | organization | organizations whose members are all team users |
-| `api_calls` (view) | API call | platform request log, with channel (api or mcp), auth, market, data source and error kind |
-| `org_profiles` | organization | identity, billing and `api_calls`: first call, usage, errors, day-one signals, `stage` and `recency` |
-| `org_active_weeks` | organization, basis, week offset | `org_profiles` and `api_calls`: calls per week since signup or first call |
-| `org_retention_weekly` | basis, cohort week, week offset | `org_active_weeks`, team excluded |
-| `error_groups` | status, error code, endpoint | `api_calls`: volume, 24 h and 7 day trend, affected orgs, latest request ids |
+| `pokemon_by_type` | type | `pokeapi.pokemon_types` and `pokeapi.pokemon`: how many Pokémon carry each type, and how heavy they are |
+| `trainer_picks` | trainer | `files.trainers` and `files.regions`, joined to `pokeapi.pokemon` and `ref('pokemon_by_type')` |
 
-Autumn customers are keyed by the Clerk organization id, which is what makes
-the cross-source join exact. Error kinds: `upstream` (a government source down
-or busy), `limit` (429, 402), `platform` (other 5xx) and `request` (other 4xx).
-Croma BI (`apps/bi` in the Croma monorepo) reads these models, so a column rename
-here is a change there too.
+`trainer_picks` is the one worth reading: a file a team keeps by hand and a
+public API join like any two tables once both have landed, and
+`haul describe analytics.trainer_picks` reads the lineage back across both.
+
+```sh
+cd examples
+haul sync --all --limit 60   # a preview; drop --limit for all 1,351 Pokémon
+haul build
+haul status
+```

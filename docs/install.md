@@ -58,8 +58,8 @@ status` reports.
 
 A runner installs a release rather than building haul: the tarball carries the
 binary and its library, so an image can unpack it and run it. Pin the release
-in the project and take a new one deliberately, the way Croma's warehouse app
-does in `apps/data-wh/haul.version`.
+in the project and take a new one deliberately, by keeping the version in a
+file the image reads, such as `haul.version`.
 
 ## In another repo
 
@@ -67,8 +67,8 @@ An agent working in a dashboard repo needs `haul` on PATH and a read-only
 token, and nothing else: no haul.yaml, no source credentials.
 
 ```sh
-haul search "mcp calls per organization" --warehouse md:croma --env-file .env.local
-claude mcp add haul -- haul mcp --warehouse md:croma --env-file .env.local
+haul search "calls per organization" --warehouse md:warehouse --env-file .env.local
+claude mcp add haul -- haul mcp --warehouse md:warehouse --env-file .env.local
 ```
 
 ## Cutting a release
