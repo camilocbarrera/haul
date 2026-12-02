@@ -28,6 +28,15 @@ fn map_connect_error(e: tokio_postgres::Error) -> HaulError {
         Some(&SqlState::INVALID_CATALOG_NAME) => HaulError::config(format!("database does not exist: {e}"))
             .with_fix("Check the database name at the end of the source url.")
             .with_source(e),
+        _ if is_certificate_error(&e) => {
+            HaulError::connection(format!("postgres presented a certificate haul does not trust: {e}"))
+                .with_fix(
+                    "The server's certificate is not signed by a public authority, as with a proxy that signs its own \
+             (Railway's TCP proxy does). Set `tls: unverified` on the source in haul.yaml to encrypt without \
+             checking it.",
+                )
+                .with_source(e)
+        }
         _ => HaulError::connection(format!("cannot connect to postgres: {e}"))
             .with_fix(
                 "Check host, port and network access. Use port 5432 directly, not a transaction pooler, \
@@ -35,6 +44,20 @@ fn map_connect_error(e: tokio_postgres::Error) -> HaulError {
             )
             .with_source(e),
     }
+}
+
+/// Whether the handshake failed on the certificate itself, as opposed to the
+/// network or the protocol.
+fn is_certificate_error(e: &tokio_postgres::Error) -> bool {
+    let mut source = std::error::Error::source(e);
+    while let Some(inner) = source {
+        let text = inner.to_string();
+        if text.contains("invalid peer certificate") || text.contains("UnknownIssuer") {
+            return true;
+        }
+        source = inner.source();
+    }
+    false
 }
 
 /// The connection as messages show it, `postgres://user@host:port/dbname`,
