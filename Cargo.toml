@@ -19,7 +19,7 @@ license = "Apache-2.0"
 # use the toolchain pinned in rust-toolchain.toml.
 rust-version = "1.89"
 repository = "https://github.com/camilocbarrera/haul"
-# Private: nothing is published to crates.io. Releases are GitHub tarballs.
+# Nothing is published to crates.io. Releases are GitHub tarballs.
 publish = false
 
 # One lint policy for every crate; each opts in with `[lints] workspace = true`.

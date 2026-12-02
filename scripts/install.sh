@@ -2,12 +2,14 @@
 # Installs haul from a GitHub release: the binary and the DuckDB library it
 # links against, unpacked into ~/.haul and linked into a directory on PATH.
 #
-#   scripts/install.sh              the latest release
-#   scripts/install.sh v0.1.0       one release
+#   curl -fsSL https://raw.githubusercontent.com/camilocbarrera/haul/main/scripts/install.sh | bash
+#   curl -fsSL .../scripts/install.sh | bash -s -- v0.1.0     one release
+#   scripts/install.sh [tag]                                   from a checkout
 #
-# The repository is private, so this uses the GitHub CLI and whatever account
-# `gh auth status` reports. HAUL_HOME (~/.haul) and HAUL_BIN_DIR (~/.local/bin)
-# choose where it lands.
+# Releases download over plain HTTPS. A fork that keeps its releases private
+# works too: when HTTPS is refused and the GitHub CLI is signed in, the
+# download goes through `gh`. HAUL_REPO names the repository, HAUL_HOME
+# (~/.haul) and HAUL_BIN_DIR (~/.local/bin) choose where it lands.
 set -euo pipefail
 
 REPO="${HAUL_REPO:-camilocbarrera/haul}"
@@ -22,16 +24,34 @@ fail() {
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) TARGET="macos-arm64" ;;
   Linux-x86_64) TARGET="linux-x64" ;;
-  *) fail "no release for $(uname -s)-$(uname -m). Build from source: cargo build --release -p haul-cli" ;;
+  *) fail "no release for $(uname -s)-$(uname -m). Build from source: scripts/fetch-libduckdb.sh && cargo build --release -p haul-cli" ;;
 esac
 
-command -v gh >/dev/null || fail "the GitHub CLI is needed for a private repository: brew install gh, then gh auth login"
+command -v curl >/dev/null || fail "curl is needed"
 command -v tar >/dev/null || fail "tar is needed"
+
+has_gh() {
+  command -v gh >/dev/null && gh auth status >/dev/null 2>&1
+}
+
+latest_tag() {
+  local url
+  url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null)" || url=""
+  case "$url" in
+    */releases/tag/*) echo "${url##*/}" ;;
+    *) has_gh && gh release view --repo "$REPO" --json tagName --jq .tagName ;;
+  esac
+}
+
+download() {
+  curl -fsSL --retry 3 -o "$SCRATCH/$1" "https://github.com/$REPO/releases/download/$TAG/$1" 2>/dev/null && return 0
+  has_gh && gh release download "$TAG" --repo "$REPO" --pattern "$1" --dir "$SCRATCH" --clobber 2>/dev/null
+}
 
 TAG="${1:-}"
 if [ -z "$TAG" ]; then
-  TAG="$(gh release view --repo "$REPO" --json tagName --jq .tagName)" ||
-    fail "no release yet in $REPO. Tag one: git tag v0.1.0 && git push origin v0.1.0"
+  TAG="$(latest_tag)" || TAG=""
+  [ -n "$TAG" ] || fail "no release found in $REPO. Name one: install.sh v0.1.0"
 fi
 
 NAME="haul-$TAG-$TARGET"
@@ -39,8 +59,8 @@ SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT
 
 echo "installing $NAME"
-gh release download "$TAG" --repo "$REPO" --pattern "$NAME.tar.gz" --pattern "$NAME.tar.gz.sha256" --dir "$SCRATCH" ||
-  fail "$TAG has no build for $TARGET"
+download "$NAME.tar.gz" || fail "$TAG has no build for $TARGET in $REPO"
+download "$NAME.tar.gz.sha256" || fail "$TAG has no checksum for $TARGET in $REPO"
 
 (
   cd "$SCRATCH"

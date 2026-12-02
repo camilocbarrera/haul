@@ -29,9 +29,12 @@ Anything else builds from source: `scripts/fetch-libduckdb.sh && cargo build
 ## From a release
 
 ```sh
-scripts/install.sh              # the latest release
-scripts/install.sh v0.0.1       # one release
+curl -fsSL https://raw.githubusercontent.com/camilocbarrera/haul/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/camilocbarrera/haul/main/scripts/install.sh | bash -s -- v0.0.6
 ```
+
+The first line installs the latest release, the second one release. From a
+checkout it is `scripts/install.sh [tag]`.
 
 It downloads the tarball for this platform, checks it against its `sha256`,
 unpacks it into `~/.haul/versions/<tag>`, points `~/.haul/current` at it and
@@ -50,16 +53,22 @@ haul completions fish > ~/.config/fish/completions/haul.fish
 ```
 
 `man ~/.haul/current/share/man/man1/haul.1` has the manual, a page per
-command. The repository is
-private, so the script uses the GitHub CLI and whatever account `gh auth
-status` reports.
+command.
+
+Releases download over plain HTTPS, so the script needs only `curl` and `tar`.
+`HAUL_REPO` points it at a fork; when that fork keeps its releases private and
+the GitHub CLI is signed in, the download goes through `gh` instead.
 
 ## In a project that runs haul on a schedule
 
 A runner installs a release rather than building haul: the tarball carries the
 binary and its library, so an image can unpack it and run it. Pin the release
 in the project and take a new one deliberately, by keeping the version in a
-file the image reads, such as `haul.version`.
+file the image reads, such as `haul.version`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/camilocbarrera/haul/main/scripts/install.sh | bash -s -- "$(cat haul.version)"
+```
 
 ## In another repo
 

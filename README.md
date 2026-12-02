@@ -3,8 +3,6 @@
 Agent-first data movement. One Rust binary that discovers a source, syncs it
 into a warehouse and builds SQL models on top.
 
-Working name. Private, nothing published.
-
 ## What works
 
 - **Postgres**, any schema: parallel initial loads, cursor incremental.
@@ -38,11 +36,13 @@ Working name. Private, nothing published.
 ## Install
 
 ```sh
-scripts/install.sh              # the latest release, macOS arm64 or Linux x64
+curl -fsSL https://raw.githubusercontent.com/camilocbarrera/haul/main/scripts/install.sh | bash
 ```
 
-It unpacks the binary and its DuckDB library into `~/.haul` and links
-`~/.local/bin/haul`. See `docs/install.md`.
+The latest release, for macOS arm64 or Linux x64. It checks the download
+against its sha256, unpacks the binary and its DuckDB library into `~/.haul`
+and links `~/.local/bin/haul`. Pinning a version and everything else:
+`docs/install.md`.
 
 ## Try it in a minute
 
