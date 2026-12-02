@@ -48,6 +48,11 @@ never break.
   -0386. The `zip` advisories (-0367 to -0369) are ignored with a reason in
   `deny.toml`: DuckDB's build script only extracts an archive when
   `DUCKDB_DOWNLOAD_LIB` is set, and haul never sets it.
+- url 2.5.9 for RUSTSEC-2026-0592, and pin-project-lite moves off a yanked
+  release. Four more `zip` advisories (-0429, -0545, -0547, -0548) are ignored
+  for the same reason as the earlier ones, and chrono's unmaintained notice
+  (-0543) is ignored with a reason: it is not a vulnerability, and arrow,
+  duckdb and tokio-postgres all require it.
 
 ### Internal
 

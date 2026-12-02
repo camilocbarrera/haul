@@ -17,6 +17,14 @@ ignore = [
     { id = "RUSTSEC-2026-0367", reason = "zip extraction never runs: DUCKDB_DOWNLOAD_LIB is unused" },
     { id = "RUSTSEC-2026-0368", reason = "zip extraction never runs: DUCKDB_DOWNLOAD_LIB is unused" },
     { id = "RUSTSEC-2026-0369", reason = "zip extraction never runs: DUCKDB_DOWNLOAD_LIB is unused" },
+    { id = "RUSTSEC-2026-0429", reason = "zip extraction never runs: DUCKDB_DOWNLOAD_LIB is unused" },
+    { id = "RUSTSEC-2026-0545", reason = "zip extraction never runs: DUCKDB_DOWNLOAD_LIB is unused" },
+    { id = "RUSTSEC-2026-0547", reason = "zip extraction never runs: DUCKDB_DOWNLOAD_LIB is unused" },
+    { id = "RUSTSEC-2026-0548", reason = "zip extraction never runs: DUCKDB_DOWNLOAD_LIB is unused" },
+    # chrono is flagged as unmaintained, not as vulnerable, and nothing replaces
+    # it yet: arrow, duckdb and tokio-postgres all take their timestamps as
+    # chrono types. Revisit when arrow moves off it.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no vulnerability; arrow, duckdb and tokio-postgres require it" },
 ]
 
 [licenses]
