@@ -39,7 +39,7 @@ latest_tag() {
   url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null)" || url=""
   case "$url" in
     */releases/tag/*) echo "${url##*/}" ;;
-    *) has_gh && gh release view --repo "$REPO" --json tagName --jq .tagName ;;
+    *) has_gh && gh release view --repo "$REPO" --json tagName --jq .tagName 2>/dev/null ;;
   esac
 }
 
