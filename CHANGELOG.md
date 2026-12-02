@@ -7,6 +7,13 @@ never break.
 
 ## [Unreleased]
 
+### Changed
+
+- Nothing runs on GitHub for a push or a pull request. `scripts/check.sh` is
+  the gate, run on the machine doing the work; the `ci` and `haul linux`
+  workflows run the same checks when started by hand, and `release` still
+  builds on a tag.
+
 ## [0.0.6] - 2026-12-02
 
 ### Added

@@ -23,12 +23,13 @@ export HAUL_TEST_PG_URL=postgres://localhost:5432/haul_test
 ## Before a pull request
 
 ```sh
-scripts/check.sh                # what CI runs: fmt, clippy, tests, docs, deny, typos
+scripts/check.sh                # fmt, clippy, tests, docs, msrv, deny, typos, zizmor
 ```
 
-CI also checks the minimum supported Rust (`rust-version` in `Cargo.toml`),
-runs the Postgres tests against a fresh database, and audits the workflows
-with zizmor.
+This is the gate, and it runs on your machine: no workflow starts for a push
+or a pull request. Say in the pull request that it passed. The `ci` workflow
+runs the same jobs on Linux and macOS with a fresh Postgres, and a maintainer
+starts it by hand before a release (`gh workflow run ci`).
 
 A change is ready when:
 

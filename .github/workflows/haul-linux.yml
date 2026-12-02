@@ -3,19 +3,12 @@
 # The artifact holds bin/haul and lib/libduckdb.so, and the binary finds the
 # library through an rpath of $ORIGIN/../lib. A scheduled runner should install
 # a release instead (docs/install.md); this artifact is for testing a commit
-# that has no release yet.
+# that has no release yet. It runs only when started by hand:
+# `gh workflow run "haul linux"`.
 name: haul linux
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/**"
-      - "scripts/fetch-libduckdb.sh"
-      - ".github/workflows/haul-linux.yml"
 
 permissions:
   contents: read

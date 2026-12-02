@@ -1,13 +1,14 @@
-# The gate every pull request passes: formatting, lints, tests on both release
-# platforms (Postgres integration tests included), docs, the minimum supported
-# Rust version, the dependency policy in deny.toml, spelling and workflow
-# security. scripts/check.sh runs the same checks locally.
+# The full gate: formatting, lints, tests on both release platforms (Postgres
+# integration tests included), docs, the minimum supported Rust version, the
+# dependency policy in deny.toml, spelling and workflow security.
+#
+# It runs only when started by hand. The everyday gate is scripts/check.sh,
+# which runs the same checks on the machine doing the work, so a push or a
+# pull request spends no runner minutes. Start this before a release, or when
+# a change needs the second platform: `gh workflow run ci`.
 name: ci
 
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:

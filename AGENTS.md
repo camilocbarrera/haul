@@ -35,8 +35,8 @@ crates/
 connectors/              REST manifests (clerk.yaml, autumn.yaml, pokeapi.yaml), their docs (clerk.docs.yaml, from OpenAPI) and tests/cassettes, tests/snapshots
 docs/                    manifest reference, files, sync modes, destinations, metadata, context, mcp, schedules, install, system columns and naming, CLI contract, manifest requirements
 examples/                a project that runs with no credentials: PokéAPI and CSV files, with models over both
-scripts/                 check.sh (what CI runs), fetch-libduckdb.sh (checksum-pinned), install.sh (from a release), seed-test-db.sql
-.github/workflows/       ci (the pull request gate), haul linux (the build the runners use), release (tarballs per platform)
+scripts/                 check.sh (the gate, run locally before every push), fetch-libduckdb.sh (checksum-pinned), install.sh (from a release), seed-test-db.sql
+.github/workflows/       ci (the full gate on both platforms) and haul linux (a Linux build of one commit), both started by hand only; release (tarballs per platform, on a tag)
 deny.toml, _typos.toml   dependency policy (advisories, licenses, sources) and the spell check, both run in CI
 ```
 
@@ -67,8 +67,8 @@ them, not for the edit-test loop.
 
 Integration tests that need Postgres read `HAUL_TEST_PG_URL`; they skip when it
 is unset. `scripts/seed-test-db.sql` creates the tables they expect, in a
-database of any name; CI seeds a Postgres service and runs them on every pull
-request. The
+database of any name; the `ci` workflow seeds a Postgres service for them when
+it is started by hand. The
 MotherDuck test reads `MOTHERDUCK_TOKEN` from the environment (never from
 `.env`), skips when it is unset, and drops the throwaway database it creates.
 The writer tests run every case in both staging layouts; `open_attached` gives

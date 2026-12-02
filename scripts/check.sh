@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Runs every job .github/workflows/ci.yml runs, in the same order, so a green
-# run here is a green pull request. Needs scripts/fetch-libduckdb.sh once.
+# The gate for every change, run on the machine doing the work: nothing runs
+# on GitHub for a push or a pull request. It runs every job
+# .github/workflows/ci.yml runs, in the same order; that workflow is started
+# by hand, before a release. Needs scripts/fetch-libduckdb.sh once.
 # cargo-nextest, cargo-deny, typos and zizmor are optional locally
 # (brew install cargo-nextest cargo-deny typos-cli zizmor), as is the MSRV
 # toolchain; each is skipped when absent, and the line says what is missing.
