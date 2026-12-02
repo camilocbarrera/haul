@@ -7,6 +7,8 @@ never break.
 
 ## [Unreleased]
 
+## [0.0.6] - 2026-12-02
+
 ### Added
 
 - **CSV files as a source.** `type: csv` with a `path` naming a file, a
@@ -26,6 +28,10 @@ never break.
 ### Changed
 
 - `haul init` names a `csv` source, commented out, in the config it writes.
+- **Installing needs only `curl` and `tar`.** `scripts/install.sh` downloads a
+  release over plain HTTPS and can be piped straight from the repository, so a
+  machine or an image needs no GitHub CLI and no token. A fork that keeps its
+  releases private still installs through `gh`. `docs/install.md`.
 
 ### Documentation
 
@@ -233,7 +239,8 @@ never break.
   tools over stdio (`haul mcp`).
 - Release tarballs for macOS arm64 and Linux x64, each with its DuckDB library.
 
-[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.5...HEAD
+[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.6...HEAD
+[0.0.6]: https://github.com/camilocbarrera/haul/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/camilocbarrera/haul/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/camilocbarrera/haul/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/camilocbarrera/haul/compare/v0.0.2...v0.0.3

@@ -1186,7 +1186,7 @@ dependencies = [
 
 [[package]]
 name = "haul-cli"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "assert_cmd",
  "chrono",
@@ -1210,7 +1210,7 @@ dependencies = [
 
 [[package]]
 name = "haul-core"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1232,7 +1232,7 @@ dependencies = [
 
 [[package]]
 name = "haul-dest-duckdb"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1249,7 +1249,7 @@ dependencies = [
 
 [[package]]
 name = "haul-engine"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1270,7 +1270,7 @@ dependencies = [
 
 [[package]]
 name = "haul-source-csv"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1288,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "haul-source-postgres"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1306,7 +1306,7 @@ dependencies = [
 
 [[package]]
 name = "haul-source-rest"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "arrow",
  "async-trait",
