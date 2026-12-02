@@ -1,4 +1,6 @@
-# haul
+<p align="center">
+  <img src=".github/assets/banner.jpg" alt="haul" width="100%">
+</p>
 
 Agent-first data movement. One Rust binary that discovers a source, syncs it
 into a warehouse and builds SQL models on top.
