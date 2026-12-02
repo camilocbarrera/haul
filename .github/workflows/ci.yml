@@ -83,7 +83,7 @@ jobs:
       - run: cargo test --workspace --locked --doc
 
   test-macos:
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       DYLD_LIBRARY_PATH: ${{ github.workspace }}/vendor/libduckdb
     steps:

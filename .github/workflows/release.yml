@@ -33,7 +33,7 @@ jobs:
             target: linux-x64
             library: libduckdb.so
             rpath: $ORIGIN/../lib
-          - os: macos-14
+          - os: macos-15
             target: macos-arm64
             library: libduckdb.dylib
             rpath: "@loader_path/../lib"

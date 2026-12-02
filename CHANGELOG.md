@@ -54,6 +54,11 @@ never break.
   (-0543) is ignored with a reason: it is not a vulnerability, and arrow,
   duckdb and tokio-postgres all require it.
 
+### Fixed
+
+- The macOS test and release jobs run on `macos-15`; GitHub no longer offers
+  the `macos-14` runner they named, so a macOS release could not be built.
+
 ### Internal
 
 - Every connector haul ships replays from its cassette in the CLI tests, not
