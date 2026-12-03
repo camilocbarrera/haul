@@ -7,6 +7,8 @@ never break.
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-12-02
+
 ### Added
 
 - **`tls: unverified` on a Postgres source.** haul checks the server's
@@ -266,7 +268,8 @@ never break.
   tools over stdio (`haul mcp`).
 - Release tarballs for macOS arm64 and Linux x64, each with its DuckDB library.
 
-[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.6...HEAD
+[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.7...HEAD
+[0.0.7]: https://github.com/camilocbarrera/haul/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/camilocbarrera/haul/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/camilocbarrera/haul/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/camilocbarrera/haul/compare/v0.0.3...v0.0.4

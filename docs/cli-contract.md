@@ -93,7 +93,7 @@ haul completions <bash|zsh|fish|elvish|powershell>
 Global flags: `--config <path>` (also `HAUL_CONFIG`), `--env-file <path>` (also
 `HAUL_ENV_FILE`), `--json`, `-v`/`--verbose` (repeatable), `-q`/`--quiet`.
 `haul --version` prints the release, the commit and the target, for example
-`haul 0.0.6 (c517b0a26a74 aarch64-apple-darwin)`.
+`haul 0.0.7 (c517b0a26a74 aarch64-apple-darwin)`.
 
 Each action has one verb: `sync` moves data, `build` materializes SQL models.
 `haul run`, `haul models run` and `haul context <verb>` were the earlier names;
