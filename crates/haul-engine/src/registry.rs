@@ -15,7 +15,9 @@ use haul_source_rest::{RestOptions, RestSource};
 /// secrets resolved.
 pub fn build_source(config: &HaulConfig, name: &str) -> Result<Box<dyn Source>> {
     match config.source(name)? {
-        SourceConfig::Postgres { url, .. } => Ok(Box::new(PostgresSource::new(&resolve_placeholders(url)?)?)),
+        SourceConfig::Postgres { url, tls, .. } => {
+            Ok(Box::new(PostgresSource::with_tls(&resolve_placeholders(url)?, *tls)?))
+        }
         SourceConfig::Csv {
             path,
             delimiter,

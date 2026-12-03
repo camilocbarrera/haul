@@ -7,6 +7,16 @@ never break.
 
 ## [Unreleased]
 
+### Added
+
+- **`tls: unverified` on a Postgres source.** haul checks the server's
+  certificate against the public authorities whatever `sslmode` says, so a
+  database behind a proxy that signs its own certificate (Railway's TCP proxy)
+  could not be read at all: the handshake failed. With `tls: unverified` the
+  connection is still encrypted and the certificate is accepted as presented,
+  which is what `sslmode=require` means to libpq. The default stays `verified`,
+  and a failed handshake over a certificate now says so and names the setting.
+
 ### Changed
 
 - Nothing runs on GitHub for a push or a pull request. `scripts/check.sh` is

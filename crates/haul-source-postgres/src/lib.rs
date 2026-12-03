@@ -14,6 +14,7 @@ pub mod partition;
 pub mod types;
 
 use async_trait::async_trait;
+use haul_core::config::TlsVerification;
 use haul_core::error::{HaulError, Result};
 use haul_core::schema::Catalog;
 use haul_core::source::{BatchStream, CheckReport, ReadRequest, Source};
@@ -31,6 +32,13 @@ impl PostgresSource {
     /// A source for the database at `url`. A malformed URL fails here; nothing
     /// connects until a check, discovery or read.
     pub fn new(url: &str) -> Result<Self> {
+        Self::with_tls(url, TlsVerification::Verified)
+    }
+
+    /// As [`PostgresSource::new`], saying how the server's certificate is
+    /// checked. `Unverified` still encrypts; it accepts a certificate no
+    /// public authority signed, such as a managed proxy's own.
+    pub fn with_tls(url: &str, verification: TlsVerification) -> Result<Self> {
         let config: tokio_postgres::Config = url.parse().map_err(|e: tokio_postgres::Error| {
             HaulError::config(format!("invalid postgres url: {e}"))
                 .with_fix("Use the form postgres://user:password@host:5432/dbname?sslmode=require.")
@@ -38,7 +46,10 @@ impl PostgresSource {
         Ok(Self {
             redacted_url: connect::describe(&config),
             config,
-            tls: haul_core::tls::client_config()?,
+            tls: match verification {
+                TlsVerification::Verified => haul_core::tls::client_config()?,
+                TlsVerification::Unverified => haul_core::tls::client_config_unverified()?,
+            },
         })
     }
 

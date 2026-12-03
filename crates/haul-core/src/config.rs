@@ -85,6 +85,9 @@ pub enum SourceConfig {
     Postgres {
         /// Connection URL, normally a `${env:NAME}` reference. Resolved only when the source is built.
         url: String,
+        /// How the server's certificate is checked. `verified` unless set.
+        #[serde(default, skip_serializing_if = "TlsVerification::is_default")]
+        tls: TlsVerification,
         /// What this source is. Wins over the database's own comment.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
@@ -174,6 +177,26 @@ impl SourceConfig {
             | SourceConfig::Csv { description, .. }
             | SourceConfig::Rest { description, .. } => description.as_deref(),
         }
+    }
+}
+
+/// How a Postgres source checks the certificate its server presents. Whether
+/// the connection is encrypted at all is the URL's `sslmode`; this is what
+/// happens once it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsVerification {
+    /// The certificate must chain to a public authority and name the host.
+    #[default]
+    Verified,
+    /// Any certificate is accepted: encrypted, but the server is not proven to
+    /// be the one asked for. For a proxy that signs its own certificate.
+    Unverified,
+}
+
+impl TlsVerification {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -629,6 +652,24 @@ pipelines: {}
         assert!(neither.fix.unwrap_or_default().contains("connector: clerk"));
     }
 
+    #[test]
+    fn a_postgres_source_verifies_its_certificate_unless_told_otherwise() {
+        let with = |line: &str| {
+            SAMPLE.replace(
+                "url: ${env:HAUL_TEST_URL}",
+                &format!("url: ${{env:HAUL_TEST_URL}}{line}"),
+            )
+        };
+        let tls = |yaml: &str| match &HaulConfig::parse(yaml).unwrap().sources["platform"] {
+            SourceConfig::Postgres { tls, .. } => *tls,
+            other => panic!("not postgres: {other:?}"),
+        };
+        assert_eq!(tls(SAMPLE), TlsVerification::Verified);
+        assert_eq!(tls(&with("\n    tls: unverified")), TlsVerification::Unverified);
+        assert_eq!(tls(&with("\n    tls: verified")), TlsVerification::Verified);
+        assert!(HaulConfig::parse(&with("\n    tls: off")).is_err());
+    }
+
     const SAMPLE: &str = r#"
 version: 1
 sources:
@@ -663,6 +704,7 @@ pipelines:
             cfg.sources["platform"],
             SourceConfig::Postgres {
                 url: "${env:HAUL_TEST_URL}".into(),
+                tls: TlsVerification::Verified,
                 description: None,
             }
         );
