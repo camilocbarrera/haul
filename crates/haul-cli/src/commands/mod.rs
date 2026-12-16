@@ -2,6 +2,7 @@
 
 pub(crate) mod connector;
 pub(crate) mod context;
+pub(crate) mod lineage;
 pub(crate) mod mcp;
 pub(crate) mod models;
 pub(crate) mod pipeline;

@@ -147,6 +147,10 @@ derived from it when context is read. A model that reads a plain `schema.table`
 is not linked. A catalog written before lineage existed gains the column the
 next time haul writes to it; run `haul build` once to fill it in.
 
+`haul lineage` reads the same record as one graph, with each node's state, and
+writes it as a flowchart for a pull request or a page to open: see
+`docs/lineage.md`.
+
 ## For agents in another repo
 
 Register it as an MCP server and the agent gets the same three answers as

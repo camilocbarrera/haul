@@ -73,6 +73,16 @@ else
   skipped "typos" "typos not installed"
 fi
 
+# The page haul embeds is built from web/lineage and committed; this keeps the
+# two the same.
+if command -v pnpm >/dev/null; then
+  step "lineage page"
+  (cd web/lineage && pnpm install --frozen-lockfile --ignore-workspace --silent && pnpm --silent build >/dev/null)
+  git diff --exit-code --stat -- crates/haul-cli/assets/lineage.html
+else
+  skipped "lineage page" "pnpm not installed"
+fi
+
 # The workflows themselves: injection, action pinning, token permissions.
 if command -v zizmor >/dev/null; then
   step "zizmor"

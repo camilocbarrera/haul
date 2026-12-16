@@ -1,0 +1,26 @@
+{
+  "name": "haul-lineage-page",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "The page `haul lineage --out lineage.html` writes. Built into one file the binary embeds.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && node scripts/embed.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@xyflow/react": "^12.3.5",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "simple-icons": "^13.21.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "vite-plugin-singlefile": "^2.1.0"
+  }
+}

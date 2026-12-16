@@ -51,7 +51,7 @@ pub(crate) fn open(config_path: &Path, target: &ContextTarget) -> Result<Opened>
     })
 }
 
-fn load_context(opened: &Opened) -> Result<WarehouseContext> {
+pub(crate) fn load_context(opened: &Opened) -> Result<WarehouseContext> {
     tokio::task::block_in_place(|| opened.source.context())
 }
 

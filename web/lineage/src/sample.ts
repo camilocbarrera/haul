@@ -1,0 +1,48 @@
+import type { Graph } from "./types";
+
+/** What `pnpm dev` draws: every kind and every state, so the page can be worked on with no warehouse. */
+export const sample: Graph = {
+  location: "md:warehouse",
+  generated_at: "2026-09-19T12:30:00Z",
+  counts: { sources: 4, tables: 7, models: 6, failing: 2, stale: 1 },
+  nodes: [
+    { id: "source:app", kind: "source", label: "app", source_kind: "postgres", description: "The application database.", state: "ok", freshness: "2026-09-19T12:00:00Z" },
+    { id: "source:billing", kind: "source", label: "billing", source_kind: "stripe", state: "failing", error: "invoices did not land on its last run", freshness: "2026-09-19T08:00:00Z" },
+    { id: "source:identity", kind: "source", label: "identity", source_kind: "clerk", state: "ok", freshness: "2026-09-19T12:00:00Z" },
+    { id: "source:files", kind: "source", label: "files", source_kind: "csv", description: "Rosters kept by hand, as files.", state: "ok", freshness: "2026-09-18T07:00:00Z" },
+    { id: "app_public.orders", kind: "table", label: "orders", schema: "app_public", source: "app", source_kind: "postgres", pipeline: "app_to_warehouse", state: "ok", freshness: "2026-09-19T12:00:00Z", description: "One row per order.",
+      columns: [
+        { name: "id", data_type: "UUID", primary_key: true, description: "Order id." },
+        { name: "user_id", data_type: "UUID", refers_to: "app_public.users.id" },
+        { name: "amount_cents", data_type: "BIGINT", unit: "cents", description: "What the order charged." },
+        { name: "created_at", data_type: "TIMESTAMP" },
+        { name: "_haul_synced", data_type: "TIMESTAMP", system: true },
+      ] },
+    { id: "app_public.users", kind: "table", label: "users", schema: "app_public", source: "app", source_kind: "postgres", pipeline: "app_to_warehouse", state: "ok", freshness: "2026-09-19T12:00:00Z",
+      columns: [{ name: "id", data_type: "UUID", primary_key: true }, { name: "email", data_type: "VARCHAR", pii: "email" }] },
+    { id: "app_public.requests", kind: "table", label: "requests", schema: "app_public", source: "app", source_kind: "postgres", pipeline: "app_to_warehouse", state: "ok", freshness: "2026-09-19T12:00:00Z" },
+    { id: "billing.invoices", kind: "table", label: "invoices", schema: "billing", source: "billing", source_kind: "stripe", pipeline: "billing_to_warehouse", state: "failing", error: "connection refused", freshness: "2026-09-19T08:00:00Z" },
+    { id: "billing.subscriptions", kind: "table", label: "subscriptions", schema: "billing", source: "billing", source_kind: "stripe", pipeline: "billing_to_warehouse", state: "ok", freshness: "2026-09-19T12:00:00Z" },
+    { id: "identity.organizations", kind: "table", label: "organizations", schema: "identity", source: "identity", source_kind: "clerk", pipeline: "identity_to_warehouse", state: "ok", freshness: "2026-09-19T12:00:00Z" },
+    { id: "files.regions", kind: "table", label: "regions", schema: "files", source: "files", source_kind: "csv", pipeline: "files_to_warehouse", state: "ok", freshness: "2026-09-18T07:00:00Z" },
+    { id: "analytics.org_identity", kind: "model", label: "org_identity", schema: "analytics", materialized: "table", state: "ok", freshness: "2026-09-19T12:00:00Z", built_at: "2026-09-19T12:05:00Z", description: "One row per organization, with who it is." },
+    { id: "analytics.orders_daily", kind: "model", label: "orders_daily", schema: "analytics", materialized: "table", state: "stale", freshness: "2026-09-19T12:00:00Z", built_at: "2026-09-19T09:00:00Z" },
+    { id: "analytics.usage_daily", kind: "model", label: "usage_daily", schema: "analytics", materialized: "table", state: "ok", freshness: "2026-09-19T12:00:00Z", built_at: "2026-09-19T12:05:00Z" },
+    { id: "analytics.revenue_daily", kind: "model", label: "revenue_daily", schema: "analytics", materialized: "table", state: "ok", freshness: "2026-09-19T08:00:00Z", built_at: "2026-09-19T12:05:00Z" },
+    { id: "analytics.org_overview", kind: "model", label: "org_overview", schema: "analytics", materialized: "view", state: "ok", freshness: "2026-09-19T08:00:00Z", built_at: "2026-09-19T12:05:00Z" },
+    { id: "analytics.regional", kind: "model", label: "regional", schema: "analytics", materialized: "view", state: "unknown" },
+    { id: "main.notes", kind: "external", label: "notes", schema: "main", state: "unknown" },
+  ],
+  edges: [
+    ["source:app", "app_public.orders"], ["source:app", "app_public.users"], ["source:app", "app_public.requests"],
+    ["source:billing", "billing.invoices"], ["source:billing", "billing.subscriptions"],
+    ["source:identity", "identity.organizations"], ["source:files", "files.regions"],
+    ["identity.organizations", "analytics.org_identity"], ["app_public.users", "analytics.org_identity"],
+    ["app_public.orders", "analytics.orders_daily"], ["app_public.requests", "analytics.usage_daily"],
+    ["analytics.orders_daily", "analytics.revenue_daily"], ["billing.invoices", "analytics.revenue_daily"],
+    ["billing.subscriptions", "analytics.revenue_daily"],
+    ["analytics.org_identity", "analytics.org_overview"], ["analytics.usage_daily", "analytics.org_overview"],
+    ["analytics.revenue_daily", "analytics.org_overview"],
+    ["files.regions", "analytics.regional"], ["main.notes", "analytics.regional"],
+  ].map(([from, to]) => ({ from: from as string, to: to as string })),
+};

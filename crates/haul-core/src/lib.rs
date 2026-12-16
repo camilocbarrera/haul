@@ -16,6 +16,7 @@ pub mod duration;
 pub mod env;
 pub mod error;
 pub mod json;
+pub mod lineage;
 pub mod mapping;
 pub mod metadata;
 pub mod naming;

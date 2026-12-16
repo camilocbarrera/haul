@@ -27,6 +27,10 @@ into a warehouse and builds SQL models on top.
   what a table means, where it comes from and whether a query reads it well,
   from any repo with a read-only token, as commands or as MCP tools
   (`haul mcp`).
+- **Lineage you can show**: `haul lineage` is one graph of sources, tables and
+  models with what is failing or stale: JSON for an agent, a flowchart a pull
+  request draws (`--out lineage.md`), or a page to open (`--out lineage.html`,
+  one file, no network). See `docs/lineage.md`.
 - **Releases** for macOS and Linux, each carrying its DuckDB library, man pages
   and shell completions (`haul completions zsh`), so a project runs haul from a
   pinned version (`docs/install.md`).
@@ -57,6 +61,7 @@ haul sync --all --limit 60              # two CSV files and a slice of PokéAPI
 haul build                              # materialize the SQL models
 haul status                             # what landed, what is stale
 haul describe analytics.trainer_picks   # what it means, and where each column came from
+haul lineage --out lineage.html         # the whole picture, as a page to open
 ```
 
 Drop `--limit` for the whole catalog: 1,351 Pokémon in about two and a half
