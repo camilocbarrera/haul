@@ -78,6 +78,7 @@ haul models compile [--select s ...] [--exclude s ...]
 haul status [--destination d | --warehouse md:<db>|file]
 haul search <words ...> [--limit N] [--destination d | --warehouse md:<db>|file]
 haul describe <table> [--destination d | --warehouse md:<db>|file]
+haul lineage [<table>] [--out <file.html|.md|.mmd|.json>] [--destination d | --warehouse md:<db>|file]
 haul check <file.sql|-> [--destination d | --warehouse md:<db>|file]
 haul mcp [--destination d | --warehouse md:<db>|file]
 haul init [--connector <name> ...] [--force]
@@ -133,6 +134,13 @@ a sync has landed since. A failed run records the reason in `_haul.state`
 without moving the cursor or the last sync, so `status` and `state get` can
 report it after the process is gone. `check` exits 1
 when the query has an error finding. See `docs/context.md`.
+
+`lineage` opens the warehouse the same way and prints one graph: every source,
+table and model with its state, and every arrow between them. A table name
+narrows it to that table, what feeds it and what reads it. `--out` writes a
+file instead, in the format its extension names, and prints what was written;
+an extension it does not know exits 3 before the warehouse is opened. See
+`docs/lineage.md`.
 
 `mcp` serves `search`, `describe` and `check` as MCP tools over stdio, under
 those same names, so stdout carries protocol messages only; an error starting

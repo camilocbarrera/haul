@@ -1,7 +1,14 @@
 # Spell check for code, comments and docs (`typos`, run in CI).
 
 [files]
-extend-exclude = ["connectors/tests/cassettes/*.json", "Cargo.lock", "LICENSE"]
+extend-exclude = [
+  "connectors/tests/cassettes/*.json",
+  "Cargo.lock",
+  "LICENSE",
+  # Built from web/lineage: minified code, not prose.
+  "crates/haul-cli/assets/lineage.html",
+  "web/lineage/pnpm-lock.yaml",
+]
 
 [default.extend-words]
 # Misspelled on purpose: tests that unknown manifest fields are reported.

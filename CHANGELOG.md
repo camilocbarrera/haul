@@ -7,6 +7,19 @@ never break.
 
 ## [Unreleased]
 
+### Added
+
+- **`haul lineage`.** The sources, tables and models of a warehouse as one
+  graph, each with its state: `failing` for a stream whose last run did not
+  land (and its source), `stale` for a model built before the last sync
+  upstream. It prints JSON for an agent, and `--out` writes it for a person by
+  the file's extension: `.md` is a Mermaid flowchart with what needs attention,
+  which a pull request draws (`gh pr comment --body-file lineage.md`); `.html`
+  is a page to open, one file with no network in it, with search and each
+  table's columns; `.mmd` and `.json` are the flowchart and the graph alone. A
+  table name narrows it to that table, what feeds it and what reads it. It
+  reads the warehouse read-only, like `status`. See `docs/lineage.md`.
+
 ## [0.0.7] - 2026-12-02
 
 ### Added

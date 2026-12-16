@@ -538,6 +538,66 @@ fn status_reports_a_stream_whose_last_run_failed() {
 }
 
 #[test]
+fn lineage_is_one_graph_for_an_agent_and_a_file_for_a_person() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+    json(haul(dir.path()).arg("build"), 0);
+
+    // For an agent: every node with its state, every arrow.
+    let doc = json(haul(dir.path()).arg("lineage"), 0);
+    assert!(doc["generated_at"].is_string(), "{doc}");
+    assert_eq!(doc["counts"]["sources"], 1, "{doc}");
+    assert_eq!(doc["counts"]["models"], 1, "{doc}");
+    let nodes = doc["nodes"].as_array().unwrap();
+    let source = nodes.iter().find(|n| n["id"] == "source:files").expect("the source");
+    assert_eq!(source["source_kind"], "csv", "haul.yaml says what the source is: {doc}");
+    let model = nodes
+        .iter()
+        .find(|n| n["id"] == "analytics.badges_by_region")
+        .expect("the model");
+    assert_eq!(model["state"], "ok", "{doc}");
+    let edges = doc["edges"].as_array().unwrap();
+    let has = |from: &str, to: &str| edges.iter().any(|e| e["from"] == from && e["to"] == to);
+    assert!(has("source:files", "files.trainers"), "{doc}");
+    assert!(has("files.trainers", "analytics.badges_by_region"), "{doc}");
+
+    // For a pull request: a flowchart GitHub draws, narrowed to one model.
+    let written = json(
+        haul(dir.path()).args(["lineage", "badges_by_region", "--out", "lineage.md"]),
+        0,
+    );
+    assert_eq!(written["format"], "markdown", "{written}");
+    assert_eq!(written["focus"], "analytics.badges_by_region", "{written}");
+    let markdown = std::fs::read_to_string(dir.path().join("lineage.md")).unwrap();
+    assert!(markdown.contains("```mermaid\nflowchart LR\n"), "{markdown}");
+    assert!(markdown.contains("analytics.badges_by_region"), "{markdown}");
+
+    // For a person: one page with the graph in it and nothing left to fetch.
+    let written = json(haul(dir.path()).args(["lineage", "--out", "lineage.html"]), 0);
+    assert_eq!(written["format"], "html", "{written}");
+    let html = std::fs::read_to_string(dir.path().join("lineage.html")).unwrap();
+    assert!(
+        html.contains("\"id\":\"analytics.badges_by_region\""),
+        "the graph is in the page"
+    );
+    assert!(!html.contains("__HAUL_LINEAGE__"), "the placeholder is gone");
+
+    // A name that does not say what to write is refused before anything is read.
+    let refused = json(haul(dir.path()).args(["lineage", "--out", "lineage.png"]), 3);
+    assert!(refused["error"]["fix"].as_str().unwrap().contains(".md"), "{refused}");
+    // A table that does not exist gets the same suggestion describe gives.
+    let missing = json(haul(dir.path()).args(["lineage", "badges_per_region"]), 3);
+    assert!(
+        missing["error"]["fix"]
+            .as_str()
+            .unwrap()
+            .contains("analytics.badges_by_region"),
+        "{missing}"
+    );
+}
+
+#[test]
 fn man_pages_cover_every_command() {
     let dir = tempfile::tempdir().unwrap();
     haul(dir.path()).args(["man", "man1"]).assert().success();

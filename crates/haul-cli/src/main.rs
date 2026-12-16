@@ -161,6 +161,24 @@ enum Command {
         #[command(flatten)]
         target: ContextTarget,
     },
+    /// The sources, tables and models of the warehouse as one graph, with what
+    /// is failing or stale. JSON for an agent; `--out` writes it for a person.
+    #[command(
+        after_long_help = "Examples:\n  haul lineage --json                          # the whole graph: nodes, edges, states\n  haul lineage analytics.revenue_daily         # one table, what feeds it and what reads it\n  haul lineage --out lineage.html              # a page to open, one file, no network\n  haul lineage revenue_daily --out lineage.md  # a flowchart a pull request draws\n  gh pr comment --body-file lineage.md         # post it"
+    )]
+    Lineage {
+        /// Narrow the graph to this table, everything that feeds it and
+        /// everything that reads it: `schema.table`, a name only one table
+        /// has, or `source:<name>`.
+        table: Option<String>,
+        /// Write a file instead of printing the graph. The extension picks
+        /// the format: `.html` a page to open, `.md` a Mermaid flowchart with
+        /// what needs attention, `.mmd` the flowchart alone, `.json` the graph.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        #[command(flatten)]
+        target: ContextTarget,
+    },
     /// Review one SELECT before it ships: whether it plans, reads models
     /// rather than raw tables, filters deleted rows, and uses personal data.
     /// Exits 1 when the query has errors.
@@ -499,6 +517,9 @@ async fn dispatch(cli: Cli, output: Output) -> haul_core::Result<u8> {
             commands::context::search(&output, &cli.config, &target, &query, limit)
         }
         Command::Describe { table, target } => commands::context::describe(&output, &cli.config, &target, &table),
+        Command::Lineage { table, out, target } => {
+            commands::lineage::lineage(&output, &cli.config, &target, table.as_deref(), out.as_deref())
+        }
         Command::Check { file, target } => commands::context::check(&output, &cli.config, &target, &file),
         Command::Models { command } => match command {
             ModelsCommand::List { selection } => commands::models::list(&output, &cli.config, &selection),

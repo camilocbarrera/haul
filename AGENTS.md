@@ -19,7 +19,7 @@ Fast, agent-operated data movement. A single Rust binary that discovers a source
 
 ```
 crates/
-  haul-core/             primitives: canonical types and widening, schema, metadata (descriptions, semantics), context (search, lineage, query review), naming, column mapping, system columns,
+  haul-core/             primitives: canonical types and widening, schema, metadata (descriptions, semantics), context (search, query review), lineage (the graph, its focus, Mermaid and Markdown), naming, column mapping, system columns,
                          sync modes and run decisions, state, config, JSON inference, durations, TLS, source and destination traits
   haul-source-postgres/  Postgres source: catalog discovery, type mapping, block-range partitioned reads, cursor incremental (CDC later)
   haul-source-rest/      declarative REST connectors: manifest schema and compiler, paginators, templates, record shaping,
@@ -32,8 +32,9 @@ crates/
   haul-engine/           plan and run a pipeline: match streams and child tables, decide each run, move batches, advance state
   haul-cli/              the `haul` binary: pipeline, model, connector and context commands, the MCP server over stdio,
                          completions and man pages, signal handling; tests/cli.rs runs the binary against the contract
+web/lineage/             the page `haul lineage --out lineage.html` writes: React, built into crates/haul-cli/assets/lineage.html, which is committed
 connectors/              REST manifests (clerk.yaml, autumn.yaml, pokeapi.yaml), their docs (clerk.docs.yaml, from OpenAPI) and tests/cassettes, tests/snapshots
-docs/                    manifest reference, files, sync modes, destinations, metadata, context, mcp, schedules, install, system columns and naming, CLI contract, manifest requirements
+docs/                    manifest reference, files, sync modes, destinations, metadata, context, lineage, mcp, schedules, install, system columns and naming, CLI contract, manifest requirements
 examples/                a project that runs with no credentials: PokéAPI and CSV files, with models over both
 scripts/                 check.sh (the gate, run locally before every push), fetch-libduckdb.sh (checksum-pinned), install.sh (from a release), seed-test-db.sql
 .github/workflows/       ci (the full gate on both platforms) and haul linux (a Linux build of one commit), both started by hand only; release (tarballs per platform, on a tag)
