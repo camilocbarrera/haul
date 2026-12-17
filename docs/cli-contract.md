@@ -94,7 +94,7 @@ haul completions <bash|zsh|fish|elvish|powershell>
 Global flags: `--config <path>` (also `HAUL_CONFIG`), `--env-file <path>` (also
 `HAUL_ENV_FILE`), `--json`, `-v`/`--verbose` (repeatable), `-q`/`--quiet`.
 `haul --version` prints the release, the commit and the target, for example
-`haul 0.0.8 (c517b0a26a74 aarch64-apple-darwin)`.
+`haul 0.0.9 (c517b0a26a74 aarch64-apple-darwin)`.
 
 Each action has one verb: `sync` moves data, `build` materializes SQL models.
 `haul run`, `haul models run` and `haul context <verb>` were the earlier names;
@@ -103,6 +103,13 @@ was typed in `next_actions`.
 
 `sync --limit N` and `sync --dry-run` are previews: cursors are not advanced,
 replace degrades to merge, and the report carries `state_saved: false`.
+
+`plan` lists, per stream and child table, the columns the stream leaves at
+the source (`excluded`), lands as a hash (`hashed`) and lands readable though
+its docs mark them as personal data (`personal_data`); each is absent when
+empty. Under `pii: strict` an undecided column of personal data exits 3 at the
+plan, before `sync` reads anything. A stream setting haul does not know is a
+config error that names the closest one. See `docs/columns.md`.
 
 `plan`, `sync` and `state` open the pipeline's destination, because state lives
 there (`_haul.state`, see `docs/destinations.md`). `state get` reports it as

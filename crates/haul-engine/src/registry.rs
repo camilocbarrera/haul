@@ -5,6 +5,7 @@
 use haul_core::config::{DestinationConfig, HaulConfig, RestManifest, SourceConfig, resolve_placeholders};
 use haul_core::destination::{ContextSource, Destination};
 use haul_core::error::{HaulError, Result};
+use haul_core::schema::Catalog;
 use haul_core::source::Source;
 use haul_dest_duckdb::{DuckDbDestination, WarehouseReader};
 use haul_source_csv::{CsvOptions, CsvSource};
@@ -35,6 +36,16 @@ pub fn build_source(config: &HaulConfig, name: &str) -> Result<Box<dyn Source>> 
             )?),
         }),
     }
+}
+
+/// Discovers a source's catalog and lays the source's `docs:` file over it,
+/// so every command that reads the catalog sees the same descriptions.
+pub async fn discover(config: &HaulConfig, name: &str, source: &dyn Source) -> Result<Catalog> {
+    let mut catalog = source.discover().await?;
+    if let Some(docs) = config.source_docs(name)? {
+        docs.apply(&mut catalog);
+    }
+    Ok(catalog)
 }
 
 /// The destination named in haul.yaml, opened for writing, with its secrets

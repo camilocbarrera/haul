@@ -237,6 +237,27 @@ pub(crate) fn qualified(namespace: &str, name: &str) -> String {
     format!("{}.{}", quote(namespace), quote(name))
 }
 
+/// A failed read, saying what the database said. tokio-postgres prints a
+/// server error as "db error" alone, which hides the one line that tells a
+/// refused column from a wrong type.
+fn query_error(table: &str, error: tokio_postgres::Error) -> HaulError {
+    let (reason, refused) = match error.as_db_error() {
+        Some(db) => (
+            db.message().to_string(),
+            db.code() == &tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE,
+        ),
+        None => (error.to_string(), false),
+    };
+    let fix = if refused {
+        "Grant the role SELECT on the table, or on each column that lands: haul reads every column the stream does not leave out with `exclude` or `select`."
+    } else {
+        "Check the role has SELECT on the table and that the cursor column type matches the saved state."
+    };
+    HaulError::extract(format!("reading {table} failed: {reason}"))
+        .with_fix(fix)
+        .with_source(error)
+}
+
 async fn stream_rows(
     client: &Client,
     job: &Job,
@@ -248,19 +269,14 @@ async fn stream_rows(
     let boxed: Vec<Box<dyn ToSql + Sync + Send>> = job.param.iter().map(Param::to_sql).collect();
     let params: Vec<&(dyn ToSql + Sync)> = boxed.iter().map(|b| &**b as &(dyn ToSql + Sync)).collect();
 
-    let rows = client.query_raw(&job.sql, params).await.map_err(|e| {
-        HaulError::extract(format!("query failed: {e}"))
-            .with_fix("Check the role has SELECT on the table and that the cursor column type matches the saved state.")
-            .with_source(e)
-    })?;
+    let rows = client
+        .query_raw(&job.sql, params)
+        .await
+        .map_err(|e| query_error(table_name, e))?;
     pin_mut!(rows);
 
     let mut builder = BatchBuilder::new(schema.clone(), batch_rows);
-    while let Some(row) = rows
-        .try_next()
-        .await
-        .map_err(|e| HaulError::extract(format!("row fetch failed: {e}")).with_source(e))?
-    {
+    while let Some(row) = rows.try_next().await.map_err(|e| query_error(table_name, e))? {
         builder.append(&row)?;
         if builder.len() >= batch_rows {
             let batch = builder.finish()?;

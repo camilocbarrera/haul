@@ -362,6 +362,128 @@ fn a_folder_of_csv_files_syncs_and_a_model_builds_on_it() {
     assert_eq!(described["table"]["read_by"][0], "analytics.badges_by_region");
 }
 
+/// A roster with an email and a birthday, described in a docs file, under a
+/// pipeline that must decide about every column of personal data.
+fn project_with_personal_data(dir: &Path, stream: &str) {
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(
+        dir.join("data/trainers.csv"),
+        "trainer,email,born_on,badges\nana,ana@example.com,1998-03-02,8\nben,ben@example.com,2001-11-20,5\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("files.docs.yaml"),
+        "tables:\n  trainers:\n    description: One row per trainer.\n    columns:\n      \
+         trainer: { description: Display name., pii: name }\n      \
+         email: { description: Where we write to them., format: email }\n      \
+         born_on: { pii: other }\n      \
+         badges: { description: Gym badges won. }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("haul.yaml"),
+        format!(
+            "version: 1\n\
+             sources:\n  files:\n    type: csv\n    path: ./data\n    docs: files.docs.yaml\n\
+             destinations:\n  local:\n    type: duckdb\n    path: ./haul.duckdb\n\
+             pipelines:\n  files_to_local:\n    source: files\n    destination: local\n    \
+             hash_salt: ${{secret:HAUL_HASH_SALT}}\n    pii: strict\n    streams:\n      trainers:\n{stream}"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_stream_says_which_columns_land_and_which_land_hashed() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_personal_data(
+        dir.path(),
+        "        exclude: [born_on]\n        hash: [email]\n        allow_pii: [trainer]\n",
+    );
+
+    // The docs file reaches discovery, so every command sees it.
+    let discovered = json(haul(dir.path()).args(["discover", "files"]), 0);
+    assert_eq!(discovered["tables"][0]["description"], "One row per trainer.");
+
+    // The plan says what stays behind before anything moves, and needs no secret.
+    let plan = json(
+        haul(dir.path())
+            .env_remove("HAUL_HASH_SALT")
+            .args(["plan", "files_to_local"]),
+        0,
+    );
+    let stream = &plan["streams"][0];
+    assert_eq!(stream["columns"], 3);
+    assert_eq!(stream["excluded"], serde_json::json!(["born_on"]));
+    assert_eq!(stream["hashed"], serde_json::json!(["email"]));
+    assert_eq!(stream["personal_data"], serde_json::json!(["trainer"]));
+
+    // Hashing needs the salt, and a missing secret is exit 2 like any other.
+    let unsalted = json(
+        haul(dir.path())
+            .env_remove("HAUL_HASH_SALT")
+            .args(["sync", "files_to_local"]),
+        2,
+    );
+    assert!(unsalted.to_string().contains("HAUL_HASH_SALT"), "{unsalted}");
+
+    let synced = json(
+        haul(dir.path())
+            .env("HAUL_HASH_SALT", "a-long-random-value")
+            .args(["sync", "files_to_local"]),
+        0,
+    );
+    assert_eq!(synced["streams"][0]["rows_written"], 2);
+
+    let described = json(haul(dir.path()).args(["describe", "files.trainers"]), 0);
+    assert_eq!(described["table"]["description"], "One row per trainer.");
+    let columns: Vec<&Value> = described["table"]["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| !c["system"].as_bool().unwrap_or(false))
+        .collect();
+    let landed: Vec<(&str, &str)> = columns
+        .iter()
+        .map(|c| (c["name"].as_str().unwrap(), c["data_type"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        landed,
+        vec![("trainer", "VARCHAR"), ("email", "VARCHAR"), ("badges", "BIGINT")],
+        "the excluded column never reached the warehouse"
+    );
+    let email = columns[1];
+    assert_eq!(
+        email["description"],
+        "Where we write to them. A salted SHA-256 of the source value."
+    );
+    assert!(email["pii"].is_null(), "a hash is not readable personal data: {email}");
+    assert_eq!(columns[0]["pii"], "name");
+}
+
+#[test]
+fn a_strict_pipeline_stops_at_the_plan_when_personal_data_is_undecided() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_personal_data(dir.path(), "        hash: [email]\n");
+    let doc = json(haul(dir.path()).args(["plan", "files_to_local"]), 3);
+    assert_eq!(doc["error"]["code"], "validation");
+    let message = doc["error"]["message"].as_str().unwrap();
+    assert!(message.contains("trainer, born_on"), "{message}");
+    assert!(doc["error"]["fix"].as_str().unwrap().contains("allow_pii"));
+
+    // Settings that contradict each other fail when the file is read.
+    project_with_personal_data(dir.path(), "        select: [trainer]\n        exclude: [email]\n");
+    let doc = json(haul(dir.path()).args(["plan", "files_to_local"]), 3);
+    assert_eq!(doc["error"]["code"], "config");
+    assert!(
+        doc["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("stream trainers: `select` and `exclude` are both set"),
+        "{doc}"
+    );
+}
+
 #[test]
 fn a_csv_path_that_holds_no_files_says_what_a_path_can_be() {
     let dir = tempfile::tempdir().unwrap();

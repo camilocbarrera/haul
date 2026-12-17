@@ -320,7 +320,7 @@ pub(crate) async fn discover(
 ) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
     let source = build_source(&config, source_name)?;
-    let catalog = source.discover().await?;
+    let catalog = haul_engine::discover(&config, source_name, source.as_ref()).await?;
     let tables: Vec<_> = match pattern {
         Some(p) => {
             let mut matched = Vec::new();
@@ -404,7 +404,7 @@ async fn load_plan(
 ) -> Result<(haul_engine::Plan, Box<dyn Source>)> {
     let pipeline = config.pipeline(pipeline_name)?;
     let source = build_source(config, &pipeline.source)?;
-    let catalog = source.discover().await?;
+    let catalog = haul_engine::discover(config, &pipeline.source, source.as_ref()).await?;
     let files = state_store(config_path);
     let state = haul_engine::state_backend(destination, &files).load(pipeline_name)?;
     let source_config = config.source(&pipeline.source)?;
@@ -490,6 +490,21 @@ fn emit_plan(output: &Output, plan: &haul_engine::Plan) {
                 &rows
             )
         );
+        // What each table leaves behind or hides, so it is read before the
+        // run and not found out after.
+        for s in &plan.streams {
+            for t in std::iter::once(&s.root).chain(s.children.iter()) {
+                for (label, columns) in [
+                    ("not landed", &t.excluded),
+                    ("hashed", &t.hashed),
+                    ("personal data, as it is", &t.personal_data),
+                ] {
+                    if !columns.is_empty() {
+                        text.push_str(&format!("\n{} {label}: {}", t.source, columns.join(", ")));
+                    }
+                }
+            }
+        }
         for s in &plan.streams {
             for w in &s.warnings {
                 text.push_str(&format!("\nwarning {}: {w}", s.stream));

@@ -144,6 +144,12 @@ pub struct TableSchema {
     /// were empty in every sampled record. They apply when the column lands.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub late_column_docs: IndexMap<String, ColumnMeta>,
+    /// Whether a read can carry columns discovery did not list, as an API
+    /// does when a field was empty in every sampled record. A database's
+    /// catalog is complete, so there a column a stream names and the table
+    /// lacks is a mistake.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late_columns: bool,
 }
 
 impl TableSchema {
@@ -162,6 +168,7 @@ impl TableSchema {
             hints: SyncHints::default(),
             child_of: None,
             late_column_docs: IndexMap::new(),
+            late_columns: false,
         }
     }
 

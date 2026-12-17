@@ -79,6 +79,7 @@ pub(crate) async fn discover(rt: Arc<Runtime>, now: DateTime<Utc>) -> Result<Cat
 /// the manifest guarantees: keys, derived columns, the cursor.
 pub(crate) fn tables_for(stream: &CompiledStream, sampled: &mut HashMap<String, Vec<Column>>) -> Vec<TableSchema> {
     let mut root = TableSchema::new("", &stream.name);
+    root.late_columns = true;
     root.description = stream.description.clone();
     root.columns = sampled.remove(&stream.name).unwrap_or_default();
     root.primary_key = stream.primary_key.clone();
@@ -129,6 +130,7 @@ pub(crate) fn tables_for(stream: &CompiledStream, sampled: &mut HashMap<String, 
     let mut tables = vec![root];
     for rule in &stream.flatten {
         let mut child = TableSchema::new("", &rule.table);
+        child.late_columns = true;
         child.columns = sampled.remove(&rule.table).unwrap_or_default();
         for (key, canonical) in rule.parent_key.iter().zip(parent_key_types.iter()) {
             match child.columns.iter_mut().find(|c| &c.name == key) {

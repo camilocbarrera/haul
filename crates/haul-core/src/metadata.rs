@@ -4,10 +4,14 @@
 //! agents can act on, such as masking personal data in previews or joining on
 //! a column's reference.
 
+use std::path::Path;
+
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use crate::schema::TableSchema;
+use crate::error::{HaulError, Result};
+use crate::schema::{Catalog, TableSchema};
+use crate::suggest;
 
 /// Personal data a column holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +237,59 @@ impl TableDocs {
     }
 }
 
+/// What a source's tables and columns mean, kept in a file of its own so
+/// haul.yaml holds what a pipeline does and not pages of descriptions. A
+/// database or CSV source names the file with `docs:`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceDocs {
+    /// Where the docs came from, for people reading the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_from: Option<String>,
+    /// Docs by table, under the name stream patterns use: `schema.table` for
+    /// a database, the bare name otherwise.
+    #[serde(default)]
+    pub tables: IndexMap<String, TableDocs>,
+}
+
+impl SourceDocs {
+    /// Reads a docs file. A missing or malformed file is an error: the
+    /// source names it, so it is meant to be there.
+    pub fn load(path: &Path) -> Result<SourceDocs> {
+        let text = std::fs::read_to_string(path).map_err(|e| {
+            HaulError::config(format!("cannot read the docs file {}: {e}", path.display()))
+                .with_fix("Create it, or remove `docs:` from the source. The path is relative to haul.yaml.")
+        })?;
+        crate::yaml::from_str(&text).map_err(|e| {
+            HaulError::validation(format!("{} is not a valid docs file: {}", path.display(), crate::yaml::describe(&e))).with_fix(
+                "It holds `tables:`, keyed by table name; each table takes `description` and `columns`, and each column description, pii, unit, format, values and references.",
+            )
+        })
+    }
+
+    /// Lays the docs over a discovered catalog, on top of what the source
+    /// says about itself and below haul.yaml. A table the docs name that the
+    /// source does not have becomes a catalog warning, since docs outlive
+    /// renames.
+    pub fn apply(&self, catalog: &mut Catalog) {
+        for (name, docs) in &self.tables {
+            match catalog.tables.iter_mut().find(|t| &t.qualified_name() == name) {
+                Some(table) => docs.apply(table),
+                None => {
+                    let known: Vec<String> = catalog.tables.iter().map(TableSchema::qualified_name).collect();
+                    let hint = match suggest::closest(name, known.iter().map(String::as_str)) {
+                        Some(near) => format!(" Did you mean `{near}`?"),
+                        None => String::new(),
+                    };
+                    catalog.warnings.push(format!(
+                        "the docs file describes {name}, which the source does not have.{hint}"
+                    ));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,5 +350,45 @@ mod tests {
         assert_eq!(table.columns[1].meta.format, Some(Format::Email));
         assert_eq!(table.late_column_docs["missing"].pii, Some(Pii::Name));
         assert!(crate::yaml::from_str::<TableDocs>("columns: { a: { colour: red } }").is_err());
+    }
+
+    #[test]
+    fn source_docs_sit_above_the_source_and_warn_about_tables_it_lacks() {
+        let docs: SourceDocs = crate::yaml::from_str(
+            "tables:\n  public.users:\n    description: One row per user.\n    columns:\n      email: { pii: email }\n  public.usres:\n    description: A typo.\n",
+        )
+        .unwrap();
+        let mut users = TableSchema::new("public", "users");
+        users.description = Some("From the database comment.".into());
+        users.columns = vec![Column::inferred("email", CanonicalType::String, 1)];
+        users.columns[0].meta.description = Some("From the column comment.".into());
+        let mut catalog = Catalog {
+            description: None,
+            tables: vec![users],
+            warnings: vec![],
+        };
+        docs.apply(&mut catalog);
+        let users = &catalog.tables[0];
+        assert_eq!(users.description.as_deref(), Some("One row per user."));
+        let email = &users.columns[0].meta;
+        assert_eq!(email.pii, Some(Pii::Email));
+        assert_eq!(email.description.as_deref(), Some("From the column comment."));
+        assert_eq!(catalog.warnings.len(), 1);
+        assert!(catalog.warnings[0].contains("public.usres"));
+        assert!(catalog.warnings[0].contains("Did you mean `public.users`?"));
+    }
+
+    #[test]
+    fn a_docs_file_that_is_missing_or_malformed_says_which_file() {
+        let dir = std::env::temp_dir().join(format!("haul-docs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = SourceDocs::load(&dir.join("nope.docs.yaml")).unwrap_err();
+        assert!(missing.message.contains("nope.docs.yaml"));
+        let path = dir.join("bad.docs.yaml");
+        std::fs::write(&path, "tables:\n  users: { colour: red }\n").unwrap();
+        let malformed = SourceDocs::load(&path).unwrap_err();
+        assert_eq!(malformed.code, crate::ErrorCode::Validation);
+        assert!(malformed.message.contains("bad.docs.yaml"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

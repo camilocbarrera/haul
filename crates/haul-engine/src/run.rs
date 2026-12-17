@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use haul_core::batch::{max_cursor, stamp_system_columns};
-use haul_core::config::PipelineConfig;
+use haul_core::config::{PipelineConfig, resolve_placeholders};
 use haul_core::destination::{Destination, DestinationTable, StateUpdate, StreamTarget};
 use haul_core::error::{HaulError, Result};
 use haul_core::mapping::ColumnMapper;
@@ -151,6 +151,11 @@ pub async fn run(
     let mut state = state_backend(destination, files).load(&plan.pipeline)?;
     let mut results = Vec::with_capacity(plan.streams.len());
     let mut ok = true;
+    let salt = if options.dry_run {
+        String::new()
+    } else {
+        hash_salt(plan, pipeline, options)?
+    };
 
     for stream_plan in &plan.streams {
         if !options.only.is_empty() && !options.only.contains(&stream_plan.stream) {
@@ -190,6 +195,7 @@ pub async fn run(
                 source,
                 destination,
                 run_id: &run_id,
+                salt: salt.as_bytes(),
                 synced_at: started_at,
                 decision: &decision,
                 options,
@@ -240,6 +246,35 @@ pub async fn run(
     })
 }
 
+/// The pipeline's `hash_salt`, resolved, when a stream this run covers hashes
+/// a column. A run that hashes nothing never reads the secret.
+fn hash_salt(plan: &Plan, pipeline: &PipelineConfig, options: &RunOptions) -> Result<String> {
+    let hashes = plan
+        .streams
+        .iter()
+        .filter(|s| options.only.is_empty() || options.only.contains(&s.stream))
+        .flat_map(|s| std::iter::once(&s.root).chain(s.children.iter()))
+        .any(|t| t.selection.hashes_any());
+    if !hashes {
+        return Ok(String::new());
+    }
+    let reference = pipeline.hash_salt.as_deref().ok_or_else(|| {
+        HaulError::config(format!(
+            "pipeline {} hashes columns and has no `hash_salt`",
+            plan.pipeline
+        ))
+        .with_fix("Add `hash_salt: ${secret:HAUL_HASH_SALT}` to the pipeline.")
+    })?;
+    let salt = resolve_placeholders(reference)?;
+    if salt.trim().is_empty() {
+        return Err(
+            HaulError::auth(format!("the hash salt of pipeline {} is empty", plan.pipeline))
+                .with_fix("Set the variable `hash_salt` names to a long random value, and keep it: changing it changes every hash."),
+        );
+    }
+    Ok(salt)
+}
+
 /// A table being written during one stream run.
 struct TableSink {
     plan: TablePlan,
@@ -253,6 +288,8 @@ struct StreamRun<'a> {
     source: &'a dyn Source,
     destination: &'a dyn Destination,
     run_id: &'a str,
+    /// What `hash:` columns are hashed with. Empty when no stream hashes.
+    salt: &'a [u8],
     synced_at: DateTime<Utc>,
     decision: &'a RunDecision,
     options: &'a RunOptions,
@@ -330,7 +367,10 @@ impl StreamRun<'_> {
                 }
                 result.rows_read += item.batch.num_rows() as u64;
             }
-            let mapped = sink.mapper.map_batch(&item.batch)?;
+            // Selection runs on source names, after the cursor was read from
+            // the batch as the source sent it.
+            let selected = sink.plan.selection.project(&item.batch, self.salt)?;
+            let mapped = sink.mapper.map_batch(&selected)?;
             let dest: &DestinationTable = &sink.plan.destination_table;
             let stamped = stamp_system_columns(&mapped, &dest.system, self.synced_at, false, dest.has_surrogate)?;
             result.batches += 1;

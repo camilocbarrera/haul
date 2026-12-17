@@ -194,6 +194,110 @@ async fn row_limit_caps_the_read() {
     assert!(rows <= 2_000 && rows > 0, "got {rows} rows");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_column_the_stream_excludes_is_never_asked_for() {
+    let Some(source) = source() else { return };
+    let catalog = source.discover().await.unwrap();
+    let mut table = catalog.find("public", "requests").unwrap().clone();
+    let selection =
+        haul_core::selection::ColumnSelection::new(None, vec!["meta".into(), "api_key_clerk_id".into()], vec![])
+            .unwrap();
+    selection.apply(&mut table, true).unwrap();
+
+    let mut stream = source
+        .read(ReadRequest {
+            table,
+            mode: ResolvedSyncMode::FullRefresh,
+            state: StreamState::default(),
+            options: ReadOptions {
+                partitions: 2,
+                batch_rows: 500,
+            },
+            row_limit: Some(500),
+            children: vec![],
+            now: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    let batch = stream.next().await.expect("a batch").unwrap().batch;
+    let schema = batch.schema();
+    assert!(batch.num_rows() > 0);
+    assert!(schema.field_with_name("endpoint").is_ok());
+    assert!(
+        schema.field_with_name("meta").is_err() && schema.field_with_name("api_key_clerk_id").is_err(),
+        "the SELECT lists only the columns that land"
+    );
+}
+
+/// The test database read as `haul_column_reader`, which the seed grants four
+/// columns of `requests` and nothing else.
+fn column_reader() -> Option<PostgresSource> {
+    let url = std::env::var("HAUL_TEST_PG_URL").ok()?;
+    let separator = if url.contains('?') { '&' } else { '?' };
+    Some(PostgresSource::new(&format!("{url}{separator}options=-c%20role%3Dhaul_column_reader")).expect("valid url"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_granted_only_some_columns_reads_a_stream_that_selects_them() {
+    let Some(source) = column_reader() else { return };
+    let catalog = source
+        .discover()
+        .await
+        .expect("the seed creates haul_column_reader; run scripts/seed-test-db.sql on a database seeded before it did");
+    let discovered = catalog.find("public", "requests").unwrap().clone();
+    assert!(
+        discovered.column("organization_clerk_id").is_some(),
+        "the catalog lists every column, readable or not"
+    );
+    let request = |table| ReadRequest {
+        table,
+        mode: ResolvedSyncMode::FullRefresh,
+        state: StreamState::default(),
+        options: ReadOptions {
+            partitions: 1,
+            batch_rows: 100,
+        },
+        row_limit: Some(100),
+        children: vec![],
+        now: chrono::Utc::now(),
+    };
+
+    // The whole table is refused by the database, which is the point of the grant.
+    let mut whole = source.read(request(discovered.clone())).await.unwrap();
+    let refused = whole.next().await.expect("an item").unwrap_err();
+    assert!(
+        refused
+            .message
+            .contains("reading public.requests failed: permission denied"),
+        "{refused}"
+    );
+    assert!(
+        refused
+            .fix
+            .as_deref()
+            .unwrap_or_default()
+            .contains("each column that lands")
+    );
+
+    let mut granted = discovered;
+    let selection = haul_core::selection::ColumnSelection::new(
+        Some(vec![
+            "_id".into(),
+            "endpoint".into(),
+            "status".into(),
+            "created_at".into(),
+        ]),
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    selection.apply(&mut granted, true).unwrap();
+    let mut stream = source.read(request(granted)).await.unwrap();
+    let batch = stream.next().await.expect("a batch").unwrap().batch;
+    assert_eq!(batch.num_columns(), 4);
+    assert!(batch.num_rows() > 0);
+}
+
 /// Raw count through tokio-postgres, so expectations follow the data instead
 /// of a fixed seed.
 async fn count(sql: &str, params: &[&(dyn tokio_postgres::types::ToSql + Sync)]) -> i64 {

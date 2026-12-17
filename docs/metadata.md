@@ -8,17 +8,18 @@ query.
 
 | Source kind | Tables | Columns | Semantics |
 |---|---|---|---|
-| Postgres | `COMMENT ON TABLE` | `COMMENT ON COLUMN` | enum values, single-column foreign keys |
+| Postgres | `COMMENT ON TABLE`, or the source's docs file | `COMMENT ON COLUMN`, or the source's docs file | enum values, single-column foreign keys |
 | REST connectors | stream `description` in the manifest, or `<name>.docs.yaml` | `<name>.docs.yaml`, imported from the API's OpenAPI spec | `format`, `enum`, references from child tables to their parent |
-| CSV files | `description` or a stream entry in haul.yaml | `columns:` in haul.yaml | |
+| CSV files | the source's docs file, or a stream entry in haul.yaml | the source's docs file, or `columns:` in haul.yaml | |
 | SQL models | `-- description:` | `-- column <name>: <text>` | |
 | haul | | system columns (`_haul_synced`, ...) | |
 
 The source itself is described by `description` on the source in haul.yaml,
 else by the database's own comment or the manifest's `description`.
 
-Layers win top down: haul.yaml, then connector docs, then what the source says
-about itself.
+Layers win top down: haul.yaml, then the docs file (a connector's
+`<name>.docs.yaml`, or the file a database or CSV source names with `docs:`),
+then what the source says about itself.
 
 ```yaml
 # haul.yaml
@@ -43,7 +44,47 @@ pipelines:
 ```
 
 A Postgres database needs no OpenAPI spec: whatever it documents with comments,
-enum types and foreign keys is read at discovery. haul.yaml covers the rest.
+enum types and foreign keys is read at discovery. The rest goes in a docs file.
+
+## A docs file for a database or CSV source
+
+Descriptions written under each stream make haul.yaml long, and most of the
+file stops being about what a pipeline does. A source can keep them in a file
+of its own:
+
+```yaml
+# haul.yaml
+sources:
+  platform:
+    type: postgres
+    url: ${env:PLATFORM_DATABASE_URL}
+    docs: docs/platform.docs.yaml      # relative to haul.yaml
+```
+
+```yaml
+# docs/platform.docs.yaml
+tables:
+  public.requests:
+    description: One row per API call.
+    columns:
+      duration_ms: { description: Time to answer., unit: milliseconds }
+      organization_clerk_id: { description: Clerk organization that made the call. }
+  public.users:
+    columns:
+      email: { format: email }
+```
+
+It has the shape of a connector's docs file: `tables:`, keyed by the name
+stream patterns use (`schema.table` for a database, the bare name for CSV
+files), each with `description` and `columns`. haul.yaml then holds what a
+stream does: its mode, cursor, key, and which columns land
+(`docs/columns.md`). A stream may still carry `description` and `columns`,
+and they win over the file.
+
+The file is read wherever the catalog is: `discover`, `plan` and `sync`. A
+table it describes that the source does not have is a warning with the
+closest name, since docs outlive renames. A file that is missing or does not
+parse is an error that names it.
 
 ## Semantics
 
