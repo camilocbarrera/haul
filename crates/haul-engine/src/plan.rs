@@ -8,16 +8,18 @@ use std::sync::Arc;
 
 use arrow::datatypes::Schema;
 use chrono::Utc;
-use haul_core::config::{PipelineConfig, StreamConfig};
+use haul_core::config::{PiiPolicy, PipelineConfig, StreamConfig};
 use haul_core::destination::DestinationTable;
 use haul_core::error::{HaulError, Result};
 use haul_core::mapping::ColumnMapper;
+use haul_core::metadata::ColumnMeta;
 use haul_core::naming::{NamingStyle, destination_table_name, normalize};
 use haul_core::schema::{Catalog, Column, TableKind, TableSchema};
+use haul_core::selection::ColumnSelection;
 use haul_core::state::{CursorValue, PipelineState};
-use haul_core::sync::{self, Resolution, ResolvedSyncMode, WriteMode};
+use haul_core::sync::{self, Resolution, ResolvedSyncMode, SyncMode, WriteMode};
 use haul_core::system_columns::SystemColumns;
-use haul_core::types;
+use haul_core::types::{self, CanonicalType};
 use indexmap::IndexMap;
 use serde::Serialize;
 
@@ -34,15 +36,29 @@ pub struct TablePlan {
     /// Columns with a description or semantics.
     #[serde(skip_serializing_if = "is_zero")]
     pub documented_columns: usize,
-    /// Source columns discovered, system columns not counted.
+    /// Source columns that land, system columns not counted.
     pub columns: usize,
+    /// Source columns the stream leaves at the source, in source names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<String>,
+    /// Columns that land as a salted hash of their value, in destination names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hashed: Vec<String>,
+    /// Columns marked as personal data that land as they are, in destination
+    /// names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub personal_data: Vec<String>,
     /// Primary key in destination names. Empty when the table has none and
     /// merges on the surrogate id.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub primary_key: Vec<String>,
-    /// The discovered table with haul.yaml's docs and key override applied.
+    /// The discovered table with haul.yaml's docs, key override and column
+    /// selection applied: what the source is asked to read.
     #[serde(skip)]
     pub table: TableSchema,
+    /// Which columns land and which land hashed, applied to every batch.
+    #[serde(skip)]
+    pub selection: ColumnSelection,
     /// The table as the destination writes it.
     #[serde(skip)]
     pub destination_table: DestinationTable,
@@ -88,8 +104,19 @@ pub struct StreamPlan {
     /// no estimate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimated_rows: Option<i64>,
-    /// Source columns on the root table, system columns not counted.
+    /// Source columns of the root table that land, system columns not counted.
     pub columns: usize,
+    /// Root columns the stream leaves at the source, in source names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<String>,
+    /// Root columns that land as a salted hash of their value, in
+    /// destination names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hashed: Vec<String>,
+    /// Root columns marked as personal data that land as they are, in
+    /// destination names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub personal_data: Vec<String>,
     /// Child tables filled from the same read.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<TablePlan>,
@@ -228,18 +255,43 @@ fn plan_stream(
         table.primary_key = key.clone();
     }
 
+    // Selection comes before the sync mode is resolved, so `auto` never picks
+    // a cursor that does not land.
+    let selection = stream_config.selection()?;
+    if let SyncMode::Incremental { cursor, .. } | SyncMode::Append { cursor, .. } = &stream_config.mode
+        && (!selection.keeps(cursor) || selection.hashes(cursor))
+    {
+        return Err(HaulError::validation(format!(
+            "cursor column {cursor:?} of {} must land as it is: the next read starts past the greatest value landed",
+            table.qualified_name()
+        ))
+        .with_fix(format!(
+            "Take {cursor:?} out of `exclude` and `hash`, or choose another cursor."
+        )));
+    }
+    let discovered: Vec<String> = table.columns.iter().map(|c| c.name.clone()).collect();
+    let exact = pattern == table.qualified_name();
+    selection.apply(&mut table, exact)?;
+
     let resolution = sync::resolve(&stream_config.mode, &stream_config.overrides()?, &table)?;
     let stream_state = state.stream(&table.qualified_name());
 
     let mut children = Vec::new();
     for child in catalog.children_of(&table.qualified_name()) {
         let config = child_config(child, patterns)?;
-        if config.is_none_or(|c| c.enabled) {
+        if config.is_none_or(|(_, c)| c.enabled) {
             let mut child = child.clone();
-            if let Some(config) = config {
+            let discovered: Vec<String> = child.columns.iter().map(|c| c.name.clone()).collect();
+            let mut selection = ColumnSelection::default();
+            let mut allow_pii: &[String] = &[];
+            if let Some((pattern, config)) = config {
                 config.docs().apply(&mut child);
+                selection = config.selection()?;
+                let exact = pattern == child.qualified_name();
+                selection.apply(&mut child, exact)?;
+                allow_pii = &config.allow_pii;
             }
-            children.push(table_plan(ctx, &child)?);
+            children.push(table_plan(ctx, &child, selection, &discovered, allow_pii)?);
         }
     }
 
@@ -261,7 +313,7 @@ fn plan_stream(
         warnings.push("views are read with a single scan and have no primary key".into());
     }
 
-    let root = table_plan(ctx, &table)?;
+    let root = table_plan(ctx, &table, selection, &discovered, &stream_config.allow_pii)?;
     Ok(StreamPlan {
         stream: table.qualified_name(),
         description: root.description.clone(),
@@ -276,6 +328,9 @@ fn plan_stream(
         partitions,
         estimated_rows: table.estimated_rows,
         columns: table.columns.len(),
+        excluded: root.excluded.clone(),
+        hashed: root.hashed.clone(),
+        personal_data: root.personal_data.clone(),
         children,
         warnings,
         resolution,
@@ -283,16 +338,17 @@ fn plan_stream(
     })
 }
 
-/// The first stream entry that names a child table. A child follows its root
-/// unless that entry turns it off, and takes that entry's docs.
+/// The first stream entry that names a child table, with its pattern. A child
+/// follows its root unless that entry turns it off, and takes that entry's
+/// docs and column selection.
 fn child_config<'a>(
     child: &TableSchema,
     patterns: &'a IndexMap<String, StreamConfig>,
-) -> Result<Option<&'a StreamConfig>> {
+) -> Result<Option<(&'a str, &'a StreamConfig)>> {
     let name = child.qualified_name();
     for (pattern, config) in patterns {
         if Catalog::pattern_matches(pattern, &name)? {
-            return Ok(Some(config));
+            return Ok(Some((pattern.as_str(), config)));
         }
     }
     Ok(None)
@@ -315,18 +371,78 @@ fn destination_reference(reference: &str, namespaced: bool, ctx: &PlanContext<'_
     format!("{dest_namespace}.{dest_table}.{}", normalize(column, ctx.naming))
 }
 
-fn table_plan(ctx: &PlanContext<'_>, table: &TableSchema) -> Result<TablePlan> {
-    let destination_table = destination_table(table, ctx)?;
+/// `table` is the discovered table after `selection` was applied to it, and
+/// `discovered` its column names before.
+fn table_plan(
+    ctx: &PlanContext<'_>,
+    table: &TableSchema,
+    selection: ColumnSelection,
+    discovered: &[String],
+    allow_pii: &[String],
+) -> Result<TablePlan> {
+    let destination_table = destination_table(table, &selection, ctx)?;
+
+    // Personal data that lands readable: known columns, and documented ones
+    // the source has not shown yet. A hashed column is no longer readable.
+    let personal: Vec<&str> = table
+        .columns
+        .iter()
+        .map(|c| (c.name.as_str(), &c.meta))
+        .chain(table.late_column_docs.iter().map(|(name, meta)| (name.as_str(), meta)))
+        .filter(|(name, meta)| meta.effective_pii().is_some() && !selection.hashes(name))
+        .map(|(name, _)| name)
+        .collect();
+    if ctx.pipeline.pii == PiiPolicy::Strict {
+        let unhandled: Vec<&str> = personal
+            .iter()
+            .copied()
+            .filter(|name| !allow_pii.iter().any(|a| a == name))
+            .collect();
+        if !unhandled.is_empty() {
+            return Err(HaulError::validation(format!(
+                "{} would land personal data as it is: {}",
+                table.qualified_name(),
+                unhandled.join(", ")
+            ))
+            .with_fix(
+                "The pipeline has `pii: strict`. List each column under `exclude` or `hash` on the stream, or under `allow_pii` when the warehouse needs the value.",
+            ));
+        }
+    }
+
     Ok(TablePlan {
         source: table.qualified_name(),
         destination: destination_table.qualified_name(),
         description: destination_table.description.clone(),
         documented_columns: destination_table.columns.iter().filter(|c| !c.meta.is_empty()).count(),
         columns: table.columns.len(),
+        excluded: discovered.iter().filter(|c| !selection.keeps(c)).cloned().collect(),
+        hashed: destination_table
+            .columns
+            .iter()
+            .zip(&table.columns)
+            .filter(|(_, source)| selection.hashes(&source.name))
+            .map(|(destination, _)| destination.name.clone())
+            .collect(),
+        personal_data: personal.iter().map(|name| normalize(name, ctx.naming)).collect(),
         primary_key: destination_table.primary_key.clone(),
         table: table.clone(),
+        selection,
         destination_table,
     })
+}
+
+/// What a hashed column means once it lands: the description says it is a
+/// hash, and the semantics of the value it replaced no longer hold.
+fn hashed_meta(meta: &ColumnMeta) -> ColumnMeta {
+    const NOTE: &str = "A salted SHA-256 of the source value.";
+    ColumnMeta {
+        description: Some(match meta.description.as_deref().map(str::trim) {
+            Some(description) if !description.is_empty() => format!("{description} {NOTE}"),
+            _ => NOTE.to_string(),
+        }),
+        ..ColumnMeta::default()
+    }
 }
 
 /// A column mapper that already knows a table's discovered columns, in order,
@@ -339,8 +455,12 @@ pub fn mapper_for(table: &TableSchema, destination: &DestinationTable, naming: N
     Ok(mapper)
 }
 
-/// Applies the naming policy and system columns to one table.
-fn destination_table(table: &TableSchema, ctx: &PlanContext<'_>) -> Result<DestinationTable> {
+/// Applies the naming policy, hashing and system columns to one table.
+fn destination_table(
+    table: &TableSchema,
+    selection: &ColumnSelection,
+    ctx: &PlanContext<'_>,
+) -> Result<DestinationTable> {
     let source_namespace = (!table.namespace.is_empty()).then_some(table.namespace.as_str());
     let (namespace, name) = destination_table_name(ctx.connection, source_namespace, &table.name, ctx.naming);
     let qualified = format!("{namespace}.{name}");
@@ -356,10 +476,21 @@ fn destination_table(table: &TableSchema, ctx: &PlanContext<'_>) -> Result<Desti
                 .references
                 .as_deref()
                 .map(|r| destination_reference(r, namespaced, ctx));
-            Ok(Column {
-                name: mapper.destination_name(&c.name)?,
-                meta,
-                ..c.clone()
+            let name = mapper.destination_name(&c.name)?;
+            // A hash is text, whatever the source column holds.
+            Ok(if selection.hashes(&c.name) {
+                Column {
+                    name,
+                    canonical: CanonicalType::String,
+                    meta: hashed_meta(&meta),
+                    ..c.clone()
+                }
+            } else {
+                Column {
+                    name,
+                    meta,
+                    ..c.clone()
+                }
             })
         })
         .collect::<Result<_>>()?;
@@ -386,7 +517,14 @@ fn destination_table(table: &TableSchema, ctx: &PlanContext<'_>) -> Result<Desti
         late_column_meta: table
             .late_column_docs
             .iter()
-            .map(|(name, meta)| (normalize(name, ctx.naming), meta.clone()))
+            .map(|(name, meta)| {
+                let meta = if selection.hashes(name) {
+                    hashed_meta(meta)
+                } else {
+                    meta.clone()
+                };
+                (normalize(name, ctx.naming), meta)
+            })
             .collect(),
         primary_key,
         system: ctx.system.clone(),
@@ -430,6 +568,8 @@ mod tests {
             schema_prefix: None,
             schedule: None,
             read: ReadOptions::default(),
+            hash_salt: None,
+            pii: PiiPolicy::Allow,
             streams: streams.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
         }
     }
@@ -528,7 +668,12 @@ mod tests {
             system: &system,
             connection: "platform",
         };
-        let dt = destination_table(&table("public", "requests", &["_id"]), &ctx).unwrap();
+        let dt = destination_table(
+            &table("public", "requests", &["_id"]),
+            &ColumnSelection::default(),
+            &ctx,
+        )
+        .unwrap();
         let names: Vec<&str> = dt.arrow_schema.fields().iter().map(|f| f.name().as_str()).collect();
         assert_eq!(names, vec!["_id", "createdat", "_haul_synced", "_haul_deleted"]);
         assert_eq!(dt.primary_key, vec!["_id"]);
@@ -545,7 +690,7 @@ mod tests {
             system: &system,
             connection: "platform",
         };
-        let dt = destination_table(&table("public", "log", &[]), &ctx).unwrap();
+        let dt = destination_table(&table("public", "log", &[]), &ColumnSelection::default(), &ctx).unwrap();
         assert!(dt.has_surrogate);
         assert_eq!(dt.merge_key(), vec!["_haul_id"]);
     }
@@ -617,7 +762,7 @@ mod tests {
     fn docs_from_config_win_and_references_use_destination_names() {
         let mut requests = table("public", "requests", &["_id"]);
         requests.description = Some("From the database comment.".into());
-        requests.columns[0].meta = haul_core::metadata::ColumnMeta {
+        requests.columns[0].meta = ColumnMeta {
             description: Some("Row id.".into()),
             references: Some("public.api_keys.Id".into()),
             ..Default::default()
@@ -629,7 +774,7 @@ mod tests {
                 description: Some("One row per API call.".into()),
                 columns: [(
                     "createdAt".to_string(),
-                    haul_core::metadata::ColumnMeta {
+                    ColumnMeta {
                         description: Some("When the call arrived.".into()),
                         ..Default::default()
                     },
@@ -650,5 +795,251 @@ mod tests {
         assert_eq!(id.meta.references.as_deref(), Some("platform_public.api_keys.id"));
         let created = table.columns.iter().find(|c| c.name == "createdat").unwrap();
         assert_eq!(created.meta.description.as_deref(), Some("When the call arrived."));
+    }
+
+    fn names(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// `public.users` with an email its docs mark as personal data.
+    fn users() -> TableSchema {
+        let mut t = table("public", "users", &["_id"]);
+        t.columns.push(Column::inferred("email", CanonicalType::String, 3));
+        t.columns
+            .push(Column::inferred("password_hash", CanonicalType::String, 4));
+        t.columns[2].meta = ColumnMeta {
+            description: Some("Where we write to them.".into()),
+            format: Some(haul_core::metadata::Format::Email),
+            ..Default::default()
+        };
+        t
+    }
+
+    #[test]
+    fn excluded_columns_are_not_read_and_hashed_ones_land_as_text() {
+        let c = catalog(vec![users()]);
+        let p = pipeline(vec![(
+            "public.users",
+            StreamConfig {
+                exclude: names(&["password_hash"]),
+                hash: names(&["email"]),
+                ..Default::default()
+            },
+        )]);
+        let plan = plan("p", &p, &c, &PipelineState::default(), NamingStyle::Database).unwrap();
+        let stream = &plan.streams[0];
+        assert_eq!(stream.columns, 3);
+        assert_eq!(stream.excluded, vec!["password_hash"]);
+        assert_eq!(stream.hashed, vec!["email"]);
+        assert!(stream.personal_data.is_empty(), "a hash is not readable personal data");
+
+        // What the source is asked for has no trace of the excluded column,
+        // and still reads the hashed one as the type it is.
+        let asked: Vec<&str> = stream.root.table.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(asked, vec!["_id", "createdAt", "email"]);
+
+        let landed = &stream.root.destination_table;
+        let email = landed.columns.iter().find(|c| c.name == "email").unwrap();
+        assert_eq!(email.canonical, CanonicalType::String);
+        assert_eq!(
+            email.meta.description.as_deref(),
+            Some("Where we write to them. A salted SHA-256 of the source value.")
+        );
+        assert_eq!(email.meta.effective_pii(), None);
+        assert!(landed.arrow_schema.field_with_name("password_hash").is_err());
+    }
+
+    #[test]
+    fn a_cursor_that_does_not_land_as_it_is_cannot_drive_the_stream() {
+        let c = catalog(vec![users()]);
+        let auto = pipeline(vec![(
+            "public.users",
+            StreamConfig {
+                exclude: names(&["createdAt"]),
+                ..Default::default()
+            },
+        )]);
+        let plan_auto = plan("p", &auto, &c, &PipelineState::default(), NamingStyle::Database).unwrap();
+        assert_eq!(
+            plan_auto.streams[0].sync,
+            ResolvedSyncMode::FullRefresh,
+            "auto does not pick a cursor that was left at the source"
+        );
+
+        let named = pipeline(vec![(
+            "public.users",
+            StreamConfig {
+                mode: SyncMode::Incremental {
+                    cursor: "createdAt".into(),
+                    lookback_seconds: 0,
+                },
+                hash: names(&["createdAt"]),
+                ..Default::default()
+            },
+        )]);
+        let err = plan("p", &named, &c, &PipelineState::default(), NamingStyle::Database).unwrap_err();
+        assert_eq!(err.code, haul_core::ErrorCode::Validation);
+        assert!(err.message.contains("cursor column \"createdAt\""));
+    }
+
+    #[test]
+    fn a_glob_entry_excludes_a_column_wherever_it_exists() {
+        let c = catalog(vec![users(), table("public", "requests", &["_id"])]);
+        let p = pipeline(vec![(
+            "public.*",
+            StreamConfig {
+                exclude: names(&["password_hash"]),
+                ..Default::default()
+            },
+        )]);
+        let planned = plan("p", &p, &c, &PipelineState::default(), NamingStyle::Database).unwrap();
+        assert_eq!(planned.streams[0].excluded, vec!["password_hash"]);
+        assert!(planned.streams[1].excluded.is_empty());
+
+        let typo = pipeline(vec![(
+            "public.users",
+            StreamConfig {
+                exclude: names(&["pasword_hash"]),
+                ..Default::default()
+            },
+        )]);
+        let err = plan("p", &typo, &c, &PipelineState::default(), NamingStyle::Database).unwrap_err();
+        assert!(err.fix.unwrap().contains("Did you mean `password_hash`?"));
+    }
+
+    #[test]
+    fn a_strict_pipeline_refuses_personal_data_nobody_decided_about() {
+        let c = catalog(vec![users()]);
+        let strict = |stream: StreamConfig| PipelineConfig {
+            pii: PiiPolicy::Strict,
+            ..pipeline(vec![("public.users", stream)])
+        };
+        let state = PipelineState::default();
+
+        let listed = plan("p", &pipeline(vec![]), &c, &state, NamingStyle::Database).unwrap();
+        assert_eq!(
+            listed.streams[0].personal_data,
+            vec!["email"],
+            "without strict it lands, and the plan says so"
+        );
+
+        let err = plan("p", &strict(StreamConfig::default()), &c, &state, NamingStyle::Database).unwrap_err();
+        assert_eq!(err.code, haul_core::ErrorCode::Validation);
+        assert!(
+            err.message
+                .contains("public.users would land personal data as it is: email")
+        );
+
+        for decided in [
+            StreamConfig {
+                exclude: names(&["email"]),
+                ..Default::default()
+            },
+            StreamConfig {
+                hash: names(&["email"]),
+                ..Default::default()
+            },
+            StreamConfig {
+                allow_pii: names(&["email"]),
+                ..Default::default()
+            },
+        ] {
+            plan("p", &strict(decided), &c, &state, NamingStyle::Database).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_child_table_takes_the_selection_of_the_entry_that_names_it() {
+        let users = table("", "users", &["_id"]);
+        let mut emails = TableSchema::new("", "user_email_addresses");
+        emails.columns = vec![
+            Column::inferred("id", CanonicalType::String, 1),
+            Column::inferred("user_id", CanonicalType::String, 2),
+            Column::inferred("email_address", CanonicalType::String, 3),
+            Column::inferred("verification", CanonicalType::Json, 4),
+        ];
+        emails.primary_key = vec!["id".into()];
+        emails.late_columns = true;
+        emails.child_of = Some(ChildOf {
+            table: "users".into(),
+            parent_keys: vec!["user_id".into()],
+        });
+        let c = catalog(vec![users, emails]);
+        let entry = |child: StreamConfig| {
+            pipeline(vec![
+                ("user_email_addresses", child),
+                ("users", StreamConfig::default()),
+            ])
+        };
+        let state = PipelineState::default();
+
+        let p = entry(StreamConfig {
+            exclude: names(&["verification", "not_seen_yet"]),
+            hash: names(&["email_address"]),
+            ..Default::default()
+        });
+        let planned = plan("p", &p, &c, &state, NamingStyle::Application).unwrap();
+        let child = &planned.streams[0].children[0];
+        assert_eq!(child.columns, 3);
+        assert_eq!(child.excluded, vec!["verification"]);
+        assert_eq!(child.hashed, vec!["email_address"]);
+        assert!(
+            planned.streams[0].excluded.is_empty(),
+            "the root keeps its own selection"
+        );
+        assert!(
+            !child.selection.keeps("not_seen_yet"),
+            "kept out when the API first sends it"
+        );
+
+        // The column that ties a child row to its parent has to land.
+        let orphaned = entry(StreamConfig {
+            exclude: names(&["user_id"]),
+            ..Default::default()
+        });
+        let err = plan("p", &orphaned, &c, &state, NamingStyle::Application).unwrap_err();
+        assert!(err.message.contains("key column \"user_id\""));
+    }
+
+    #[test]
+    fn strict_also_covers_personal_data_the_source_has_not_shown_yet() {
+        let mut users = users();
+        users.late_columns = true;
+        users.late_column_docs.insert(
+            "phoneNumber".into(),
+            ColumnMeta {
+                format: Some(haul_core::metadata::Format::Phone),
+                ..Default::default()
+            },
+        );
+        let c = catalog(vec![users]);
+        let strict = |stream: StreamConfig| PipelineConfig {
+            pii: PiiPolicy::Strict,
+            ..pipeline(vec![("public.users", stream)])
+        };
+        let state = PipelineState::default();
+        let err = plan(
+            "p",
+            &strict(StreamConfig {
+                hash: names(&["email"]),
+                ..Default::default()
+            }),
+            &c,
+            &state,
+            NamingStyle::Database,
+        )
+        .unwrap_err();
+        assert!(err.message.contains("phoneNumber"), "{}", err.message);
+        plan(
+            "p",
+            &strict(StreamConfig {
+                hash: names(&["email", "phoneNumber"]),
+                ..Default::default()
+            }),
+            &c,
+            &state,
+            NamingStyle::Database,
+        )
+        .unwrap();
     }
 }

@@ -7,6 +7,36 @@ never break.
 
 ## [Unreleased]
 
+### Added
+
+- **Column selection in haul.yaml.** A stream says which columns land with
+  `exclude: [...]` or `select: [...]`, and which land as a salted SHA-256
+  with `hash: [...]` and the pipeline's `hash_salt: ${secret:NAME}`. A
+  Postgres source is never asked for an excluded column; for an API or a file
+  it is dropped from every batch before staging. `haul plan` lists what each
+  table leaves out, hashes and lands as personal data. See `docs/columns.md`.
+- **`pii: strict` on a pipeline.** The plan fails when a column its docs mark
+  as personal data is not under `exclude`, `hash` or `allow_pii`.
+- **A docs file for database and CSV sources.** `docs: path` on the source
+  names a file of table and column descriptions, in the shape of a
+  connector's `<name>.docs.yaml`, so haul.yaml holds what a pipeline does and
+  not pages of descriptions. haul.yaml still wins over it. See
+  `docs/metadata.md`.
+
+- A Postgres role granted only the columns a stream lands can sync it
+  (`GRANT SELECT (a, b) ON t TO reader`), since an excluded column is never
+  in the `SELECT`.
+
+### Changed
+
+- A failed Postgres read says what the database said (`reading public.users
+  failed: permission denied for table users`) where it said `db error`, and
+  a refused read's fix names the grant.
+- A stream entry no longer needs `mode:`; without it the stream is `auto`.
+- A stream setting haul does not know is a config error that suggests the
+  closest one. It was ignored before, so a misspelled key did nothing; a
+  haul.yaml that carried one now fails to load until it is fixed.
+
 ## [0.0.8] - 2026-12-16
 
 ### Added

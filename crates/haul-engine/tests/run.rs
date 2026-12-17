@@ -106,6 +106,8 @@ fn pipeline() -> PipelineConfig {
         schema_prefix: None,
         schedule: None,
         read: ReadOptions::default(),
+        hash_salt: None,
+        pii: Default::default(),
         streams: [(
             "public.items".to_string(),
             StreamConfig {

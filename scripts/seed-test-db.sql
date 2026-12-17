@@ -56,5 +56,15 @@ DO $$ BEGIN
 END $$;
 COMMENT ON TABLE requests IS 'One row per API call.';
 COMMENT ON COLUMN requests.duration_ms IS 'Time to answer, in milliseconds.';
+-- A role that may read some columns of requests and not the rest, as a
+-- warehouse reader is granted. A stream that leaves the others out has to
+-- sync under it. Roles belong to the server, so a second seeded database
+-- finds it already there.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'haul_column_reader') THEN
+    CREATE ROLE haul_column_reader;
+  END IF;
+END $$;
+GRANT SELECT (_id, endpoint, status, created_at) ON requests TO haul_column_reader;
 ANALYZE organizations;
 ANALYZE;

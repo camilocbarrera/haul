@@ -29,6 +29,7 @@ sources:
   #   type: postgres
   #   url: ${env:PLATFORM_DATABASE_URL}
   #   description: The application database.
+  #   docs: docs/platform.docs.yaml   # what its tables and columns mean; see docs/metadata.md
 
 destinations:
   local:

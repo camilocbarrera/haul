@@ -81,3 +81,7 @@ Batches may bring new columns or wider types mid-run. Destinations add the
 column or widen the type (integers to wider integers, numbers to double, dates
 to instants, anything to text) and report it as `columns_added` and
 `columns_widened`. Types never narrow; columns are never dropped.
+
+A stream chooses which columns land with `select`, `exclude` and `hash`; a
+column it leaves out is not a schema change, and one left out after it landed
+stays in the warehouse unfilled. See `docs/columns.md`.

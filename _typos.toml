@@ -14,5 +14,10 @@ extend-exclude = [
 # Misspelled on purpose: tests that unknown manifest fields are reported.
 sise = "sise"
 feilds = "feilds"
+# Misspelled on purpose: tests that a mistyped stream setting, column or
+# table is reported with the name it was meant to be.
+exlude = "exlude"
+pasword = "pasword"
+usres = "usres"
 # Both spellings are in use; the code says unparseable.
 unparseable = "unparseable"

@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::cron::{self, Cron};
 use crate::error::{HaulError, Result};
-use crate::metadata::{ColumnMeta, TableDocs};
+use crate::metadata::{ColumnMeta, SourceDocs, TableDocs};
 use crate::naming::NamingStyle;
+use crate::selection::ColumnSelection;
 use crate::sync::{Overrides, SyncMode, WriteMode};
 use crate::system_columns::Preset;
 
@@ -91,6 +92,10 @@ pub enum SourceConfig {
         /// What this source is. Wins over the database's own comment.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
+        /// A file saying what the tables and columns mean, relative to
+        /// haul.yaml. Wins over the database's comments; haul.yaml wins over it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        docs: Option<String>,
     },
     /// CSV files on disk: one file, a directory of them, or a glob. Each file
     /// is a table, with the columns its header names.
@@ -108,6 +113,10 @@ pub enum SourceConfig {
         /// What this source is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
+        /// A file saying what the tables and columns mean, relative to
+        /// haul.yaml. haul.yaml wins over it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        docs: Option<String>,
     },
     /// A declarative REST connector: one haul ships, or a manifest of your own.
     Rest {
@@ -176,6 +185,15 @@ impl SourceConfig {
             SourceConfig::Postgres { description, .. }
             | SourceConfig::Csv { description, .. }
             | SourceConfig::Rest { description, .. } => description.as_deref(),
+        }
+    }
+
+    /// The docs file set with `docs:`, as written. A REST source keeps its
+    /// docs next to its manifest instead.
+    pub fn docs(&self) -> Option<&str> {
+        match self {
+            SourceConfig::Postgres { docs, .. } | SourceConfig::Csv { docs, .. } => docs.as_deref(),
+            SourceConfig::Rest { .. } => None,
         }
     }
 }
@@ -252,10 +270,36 @@ pub struct PipelineConfig {
     /// Read parallelism and batch size.
     #[serde(default)]
     pub read: ReadOptions,
+    /// The secret every `hash:` column of this pipeline is hashed with, as a
+    /// `${secret:NAME}` reference. Pipelines sharing it produce hashes that
+    /// join. Required when a stream hashes a column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash_salt: Option<String>,
+    /// Whether columns holding personal data may land as they are.
+    #[serde(default, skip_serializing_if = "PiiPolicy::is_default")]
+    pub pii: PiiPolicy,
     /// Ordered: the first pattern that matches a table wins. An empty map
     /// selects every table with `mode: auto`.
     #[serde(default)]
     pub streams: IndexMap<String, StreamConfig>,
+}
+
+/// What a pipeline does with a column its docs mark as personal data.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PiiPolicy {
+    /// It lands, and the plan lists it.
+    #[default]
+    Allow,
+    /// The plan fails unless the stream excludes it, hashes it, or names it
+    /// under `allow_pii`.
+    Strict,
+}
+
+impl PiiPolicy {
+    fn is_default(&self) -> bool {
+        *self == PiiPolicy::default()
+    }
 }
 
 /// A cadence, and the pipelines that share it. Built from the `schedule:` on
@@ -312,8 +356,9 @@ impl Default for ReadOptions {
 /// tables it matches sync, and what they mean.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StreamConfig {
-    /// `mode:` and its settings, such as `cursor:`. `auto` lets discovery choose.
-    #[serde(flatten, default)]
+    /// `mode:` and its settings, such as `cursor:`. `auto`, or no `mode:` at
+    /// all, lets discovery choose.
+    #[serde(flatten, deserialize_with = "stream_mode")]
     pub mode: SyncMode,
     /// Overrides the write mode the sync mode resolves to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -334,6 +379,65 @@ pub struct StreamConfig {
     /// What columns mean, by source column name. Wins over the source's docs.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub columns: IndexMap<String, ColumnMeta>,
+    /// The only columns that land, by source name. Columns the source adds
+    /// later do not land until they are listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub select: Option<Vec<String>>,
+    /// Columns that never land, by source name. Every other column does,
+    /// including ones the source adds later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+    /// Columns that land as a hash of their value, salted with the
+    /// pipeline's `hash_salt`, so they still join and count but cannot be read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hash: Vec<String>,
+    /// Personal data this stream lands as it is, on purpose, under a
+    /// pipeline with `pii: strict`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_pii: Vec<String>,
+}
+
+/// Every key a stream entry takes. The mode's own keys come first.
+const STREAM_KEYS: [&str; 13] = [
+    "mode",
+    "cursor",
+    "lookback_seconds",
+    "write",
+    "enabled",
+    "primary_key",
+    "full_refresh_every",
+    "description",
+    "columns",
+    "select",
+    "exclude",
+    "hash",
+    "allow_pii",
+];
+
+/// Reads a stream's sync mode from the keys its other settings did not
+/// take. An entry without `mode:` is `auto`. A key that is not a stream
+/// setting is refused rather than ignored: a misspelled `exclude` would
+/// otherwise land the column it was meant to keep out.
+fn stream_mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<SyncMode, D::Error> {
+    use serde::de::Error;
+    let rest = IndexMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    let mode_keys = STREAM_KEYS.get(..3).unwrap_or_default();
+    if let Some(unknown) = rest.keys().find(|k| !mode_keys.contains(&k.as_str())) {
+        let hint = match crate::suggest::closest(unknown, STREAM_KEYS) {
+            Some(near) => format!(", did you mean `{near}`?"),
+            None => format!(", a stream takes {}", STREAM_KEYS.join(", ")),
+        };
+        return Err(D::Error::custom(format!("unknown stream setting `{unknown}`{hint}")));
+    }
+    if !rest.contains_key("mode") {
+        return match rest.keys().next() {
+            Some(key) => Err(D::Error::custom(format!(
+                "`{key}` needs a `mode`: incremental or append"
+            ))),
+            None => Ok(SyncMode::Auto),
+        };
+    }
+    serde_json::from_value(serde_json::Value::Object(rest.into_iter().collect())).map_err(D::Error::custom)
 }
 
 impl StreamConfig {
@@ -347,6 +451,12 @@ impl StreamConfig {
             description: self.description.clone(),
             columns: self.columns.clone(),
         }
+    }
+
+    /// Which columns land and which land hashed, from `select`, `exclude`
+    /// and `hash`.
+    pub fn selection(&self) -> Result<ColumnSelection> {
+        ColumnSelection::new(self.select.clone(), self.exclude.clone(), self.hash.clone())
     }
 
     /// The overrides this stream applies on top of its resolved mode.
@@ -375,6 +485,10 @@ impl Default for StreamConfig {
             full_refresh_every: None,
             description: None,
             columns: IndexMap::new(),
+            select: None,
+            exclude: Vec::new(),
+            hash: Vec::new(),
+            allow_pii: Vec::new(),
         }
     }
 }
@@ -481,6 +595,15 @@ impl HaulConfig {
         })
     }
 
+    /// The docs file a source names with `docs:`, read and parsed. `None`
+    /// when the source names none.
+    pub fn source_docs(&self, name: &str) -> Result<Option<SourceDocs>> {
+        match self.source(name)?.docs() {
+            Some(path) => SourceDocs::load(&self.resolve_path(path)).map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// A destination by name, or a config error that lists the known ones.
     pub fn destination(&self, name: &str) -> Result<&DestinationConfig> {
         self.destinations.get(name).ok_or_else(|| {
@@ -508,10 +631,30 @@ impl HaulConfig {
                 )));
             }
             for (pattern, stream) in &pipeline.streams {
-                stream.overrides().map_err(|e| {
+                let in_stream = |e: HaulError| {
                     HaulError::config(format!("pipeline {name}, stream {pattern}: {}", e.message))
                         .with_fix(e.fix.unwrap_or_default())
-                })?;
+                };
+                stream.overrides().map_err(in_stream)?;
+                let selection = stream.selection().map_err(in_stream)?;
+                if selection.hashes_any() && pipeline.hash_salt.is_none() {
+                    return Err(in_stream(
+                        HaulError::config("`hash` needs a salt, and the pipeline has no `hash_salt`").with_fix(format!(
+                            "Add `hash_salt: ${{secret:HAUL_HASH_SALT}}` to pipeline {name}, and set the variable to a long random value."
+                        )),
+                    ));
+                }
+            }
+            // A salt written into the file is a secret in a config file.
+            if let Some(salt) = &pipeline.hash_salt
+                && placeholder_names(salt).is_empty()
+            {
+                return Err(HaulError::config(format!(
+                    "pipeline {name}: `hash_salt` must be a reference, not the value"
+                ))
+                .with_fix(
+                    "Write `hash_salt: ${secret:HAUL_HASH_SALT}` and set the variable in the environment or `.env`.",
+                ));
             }
         }
         if let Some(models) = &self.models {
@@ -706,6 +849,7 @@ pipelines:
                 url: "${env:HAUL_TEST_URL}".into(),
                 tls: TlsVerification::Verified,
                 description: None,
+                docs: None,
             }
         );
         assert_eq!(
@@ -819,6 +963,69 @@ mod schedule_tests {
              destinations:\n  local:\n    type: duckdb\n    path: ./haul.duckdb\npipelines:\n{pipelines}"
         );
         crate::yaml::from_str(&text).expect("parses")
+    }
+
+    /// A config with one Postgres pipeline whose body is `pipeline`.
+    fn with_pipeline(pipeline: &str) -> Result<HaulConfig> {
+        HaulConfig::parse(&format!(
+            "version: 1\nsources:\n  app:\n    type: postgres\n    url: ${{env:APP_URL}}\n    docs: docs/app.yaml\n\
+             destinations:\n  local:\n    type: duckdb\n    path: ./haul.duckdb\n\
+             pipelines:\n  app_to_local:\n    source: app\n    destination: local\n{pipeline}"
+        ))
+    }
+
+    #[test]
+    fn a_stream_selects_excludes_and_hashes_columns() {
+        let config = with_pipeline(
+            "    hash_salt: ${secret:HAUL_HASH_SALT}\n    pii: strict\n    streams:\n      \
+             public.users:\n        exclude: [password_hash]\n        hash: [email]\n        allow_pii: [name]\n      \
+             public.orders:\n        mode: incremental\n        cursor: updated_at\n        select: [id, total, updated_at]\n",
+        )
+        .unwrap();
+        let pipeline = &config.pipelines["app_to_local"];
+        assert_eq!(pipeline.pii, PiiPolicy::Strict);
+        assert_eq!(config.sources["app"].docs(), Some("docs/app.yaml"));
+
+        let users = &pipeline.streams["public.users"];
+        assert_eq!(users.mode, SyncMode::Auto, "an entry without `mode:` is auto");
+        let selection = users.selection().unwrap();
+        assert!(!selection.keeps("password_hash") && selection.hashes("email"));
+        assert_eq!(users.allow_pii, vec!["name"]);
+
+        let orders = &pipeline.streams["public.orders"];
+        assert!(matches!(&orders.mode, SyncMode::Incremental { cursor, .. } if cursor == "updated_at"));
+        assert!(!orders.selection().unwrap().keeps("card_number"));
+
+        // What is written back out parses to the same thing.
+        let text = crate::yaml::to_string(&config).unwrap();
+        assert_eq!(HaulConfig::parse(&text).unwrap().pipelines, config.pipelines);
+    }
+
+    #[test]
+    fn a_misspelled_stream_setting_is_refused_not_ignored() {
+        let typo = with_pipeline("    streams:\n      public.users:\n        exlude: [password_hash]\n").unwrap_err();
+        assert!(
+            typo.message
+                .contains("unknown stream setting `exlude`, did you mean `exclude`?"),
+            "{}",
+            typo.message
+        );
+        let orphan = with_pipeline("    streams:\n      public.users:\n        cursor: updated_at\n").unwrap_err();
+        assert!(orphan.message.contains("`cursor` needs a `mode`"), "{}", orphan.message);
+    }
+
+    #[test]
+    fn hashing_needs_a_salt_that_is_a_reference() {
+        let unsalted = with_pipeline("    streams:\n      public.users:\n        hash: [email]\n").unwrap_err();
+        assert!(unsalted.message.contains("stream public.users: `hash` needs a salt"));
+        assert!(unsalted.fix.unwrap().contains("hash_salt: ${secret:HAUL_HASH_SALT}"));
+
+        let written_out = with_pipeline("    hash_salt: hunter2\n").unwrap_err();
+        assert!(written_out.message.contains("`hash_salt` must be a reference"));
+        assert!(
+            !written_out.to_string().contains("hunter2"),
+            "the value is never repeated"
+        );
     }
 
     #[test]

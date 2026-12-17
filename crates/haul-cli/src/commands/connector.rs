@@ -330,6 +330,8 @@ pub(crate) async fn test(output: &Output, args: &TestArgs) -> Result<u8> {
         system_columns: Preset::Haul,
         schema_prefix: None,
         read: ReadOptions::default(),
+        hash_salt: None,
+        pii: Default::default(),
         streams: args
             .streams
             .iter()

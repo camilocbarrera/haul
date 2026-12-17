@@ -21,8 +21,13 @@ into a warehouse and builds SQL models on top.
 - **Schedules** written on the pipeline (`schedule: hourly`). Pipelines sharing
   a cadence run as one group, and `haul schedule list` tells a host what timers
   to register (`docs/schedules.md`).
+- **Column selection in haul.yaml**: a stream lists what lands (`select`,
+  `exclude`) and what lands as a salted hash (`hash`), so keeping a column out
+  needs no view at the source, and `pii: strict` stops personal data nobody
+  decided about at the plan (`docs/columns.md`).
 - **Metadata**: descriptions and semantics from Postgres comments, OpenAPI specs,
-  haul.yaml and models, as warehouse comments and `_haul` catalog tables.
+  docs files, haul.yaml and models, as warehouse comments and `_haul` catalog
+  tables.
 - **Context for agents**: `haul search`, `describe` and `check` answer
   what a table means, where it comes from and whether a query reads it well,
   from any repo with a read-only token, as commands or as MCP tools

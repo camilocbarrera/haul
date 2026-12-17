@@ -3,7 +3,7 @@
 //! Nothing in this crate knows about a specific database, API or customer. It
 //! defines the vocabulary the rest of the workspace speaks: canonical types,
 //! discovered schemas, naming policies, system column presets, sync and write
-//! modes, per-stream state, the pipeline config file, cron schedules, JSON inference, column
+//! modes, column selection (what lands, what lands hashed), per-stream state, the pipeline config file, cron schedules, JSON inference, column
 //! mapping, suggestions for mistyped names, warehouse context for agents (search, lineage, query review),
 //! structured errors, and the `Source` and `Destination` traits.
 
@@ -22,6 +22,7 @@ pub mod metadata;
 pub mod naming;
 pub mod run;
 pub mod schema;
+pub mod selection;
 pub mod source;
 pub mod state;
 pub mod suggest;
