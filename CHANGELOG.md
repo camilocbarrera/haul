@@ -7,6 +7,8 @@ never break.
 
 ## [Unreleased]
 
+## [0.0.8] - 2026-12-16
+
 ### Added
 
 - **`haul lineage`.** The sources, tables and models of a warehouse as one
@@ -19,6 +21,12 @@ never break.
   table's columns; `.mmd` and `.json` are the flowchart and the graph alone. A
   table name narrows it to that table, what feeds it and what reads it. It
   reads the warehouse read-only, like `status`. See `docs/lineage.md`.
+
+### Fixed
+
+- `serde_json` is 1.0.157, past three advisories on 1.0.154 (a nesting depth
+  that untrusted input could exceed among them), and `serde` is off a yanked
+  release.
 
 ## [0.0.7] - 2026-12-02
 
@@ -281,7 +289,8 @@ never break.
   tools over stdio (`haul mcp`).
 - Release tarballs for macOS arm64 and Linux x64, each with its DuckDB library.
 
-[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.7...HEAD
+[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.8...HEAD
+[0.0.8]: https://github.com/camilocbarrera/haul/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/camilocbarrera/haul/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/camilocbarrera/haul/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/camilocbarrera/haul/compare/v0.0.4...v0.0.5
