@@ -7,6 +7,8 @@ never break.
 
 ## [Unreleased]
 
+## [0.0.9] - 2026-12-17
+
 ### Added
 
 - **Column selection in haul.yaml.** A stream says which columns land with
@@ -319,7 +321,8 @@ never break.
   tools over stdio (`haul mcp`).
 - Release tarballs for macOS arm64 and Linux x64, each with its DuckDB library.
 
-[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.8...HEAD
+[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.9...HEAD
+[0.0.9]: https://github.com/camilocbarrera/haul/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/camilocbarrera/haul/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/camilocbarrera/haul/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/camilocbarrera/haul/compare/v0.0.5...v0.0.6
