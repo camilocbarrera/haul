@@ -7,6 +7,30 @@ never break.
 
 ## [Unreleased]
 
+## [0.0.11] - 2026-12-28
+
+A warehouse 0.0.10 wrote is used as it is, and 0.0.10 can read it again afterwards.
+
+### Before you upgrade
+
+What a project that worked on 0.0.10 may notice:
+
+- **The first sync of an incremental Postgres stream marks every row deleted at the
+  source since its first load.** Until now they stayed, and counted, unless the
+  stream had `full_refresh_every`. `haul plan` shows it under `deletes`;
+  `detect_deletes: never` keeps the old behavior.
+- **A first load from Postgres over rows that are already there marks the ones the
+  source no longer has as deleted**, after `haul state reset` too. They stayed
+  before, and counted. `detect_deletes: never` on the stream keeps the old behavior.
+- **A changed `schema_prefix` or `naming` starts over in the new tables.** The saved
+  cursor was used next to them, so they got only the rows that changed since, and
+  nothing said so. If you changed either on a running pipeline, the next sync lands
+  the missing rows of incremental Postgres streams. For an API, run
+  `haul state reset <pipeline> --confirm` once and sync.
+- **Incremental Postgres streams ask the source for its primary keys**, on every run
+  up to 100,000 rows and once a day above. It reads one index or the table once.
+  `detect_deletes: 24h` on a stream asks less often.
+
 ### Added
 
 - **`haul diff`.** What a change to a model does to its data before it ships:
@@ -32,18 +56,6 @@ never break.
 
 ### Changed
 
-- **The first sync of an incremental Postgres stream marks every row deleted at the
-  source since its first load.** Until now they stayed, and counted, unless the
-  stream had `full_refresh_every`. `haul plan` shows it under `deletes`;
-  `detect_deletes: never` keeps the old behavior.
-- **A first load from Postgres over rows that are already there marks the ones the
-  source no longer has as deleted**, after `haul state reset` too. They stayed
-  before, and counted. `detect_deletes: never` on the stream keeps the old behavior.
-- **A changed `schema_prefix` or `naming` starts over in the new tables.** The saved
-  cursor was used next to them, so they got only the rows that changed since, and
-  nothing said so. If you changed either on a running pipeline, the next sync lands
-  the missing rows of incremental Postgres streams. For an API, run
-  `haul state reset <pipeline> --confirm` once and sync.
 - A `full_refresh_every` that is due within a twentieth of its length runs now. A
   daily run that started a few seconds early waited another day.
 - A column that a Postgres table no longer has keeps its value when haul rewrites
@@ -454,7 +466,8 @@ What a project that worked on 0.0.9 may notice:
   tools over stdio (`haul mcp`).
 - Release tarballs for macOS arm64 and Linux x64, each with its DuckDB library.
 
-[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.10...HEAD
+[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.11...HEAD
+[0.0.11]: https://github.com/camilocbarrera/haul/compare/v0.0.10...v0.0.11
 [0.0.10]: https://github.com/camilocbarrera/haul/compare/v0.0.9...v0.0.10
 [0.0.9]: https://github.com/camilocbarrera/haul/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/camilocbarrera/haul/compare/v0.0.7...v0.0.8
