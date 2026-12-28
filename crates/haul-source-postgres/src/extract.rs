@@ -14,7 +14,7 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, 
 use futures::{TryStreamExt, pin_mut};
 use haul_core::error::{HaulError, Result};
 use haul_core::schema::{Column, TableKind, TableSchema};
-use haul_core::source::{BatchStream, ReadRequest, SourceBatch};
+use haul_core::source::{BatchStream, ReadRequest, SourceBatch, guarded};
 use haul_core::state::CursorValue;
 use haul_core::sync::ResolvedSyncMode;
 use tokio::sync::mpsc;
@@ -92,17 +92,24 @@ pub(crate) async fn read(source: PostgresSource, request: ReadRequest) -> Result
         }]
     };
 
+    let permits = source.permits(request.options.connections());
     let (tx, rx) = mpsc::channel::<Result<SourceBatch>>(jobs.len().max(1) * 2);
     for job in jobs {
         let tx = tx.clone();
         let source = source.clone();
         let schema = schema.clone();
         let table_name = table_name.clone();
+        let permits = permits.clone();
         tokio::spawn(async move {
-            let outcome = async {
+            let outcome = guarded(async {
+                let _permit = tokio::select! {
+                    permit = permits.acquire() => permit.map_err(|_| HaulError::internal("connection limit closed"))?,
+                    // The stream failed on another connection while this one waited.
+                    () = tx.closed() => return Ok(()),
+                };
                 let client = source.client().await?;
                 stream_rows(&client, &job, &table_name, schema, batch_rows, &tx).await
-            }
+            })
             .await;
             if let Err(e) = outcome {
                 let _ = tx.send(Err(e)).await;
@@ -241,6 +248,15 @@ pub(crate) fn qualified(namespace: &str, name: &str) -> String {
 /// server error as "db error" alone, which hides the one line that tells a
 /// refused column from a wrong type.
 fn query_error(table: &str, error: tokio_postgres::Error) -> HaulError {
+    if crate::connect::is_transient(&error) {
+        let reason = error
+            .as_db_error()
+            .map_or_else(|| error.to_string(), |db| db.message().to_string());
+        return HaulError::connection(format!("lost the connection while reading {table}: {reason}"))
+            .with_fix("Nothing from this stream landed. Run the sync again; if it keeps happening, read with fewer connections: `read: { partitions: 1, streams: 1 }`.")
+            .with_transient(true)
+            .with_source(error);
+    }
     let (reason, refused) = match error.as_db_error() {
         Some(db) => (
             db.message().to_string(),

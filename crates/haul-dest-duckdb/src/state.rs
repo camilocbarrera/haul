@@ -4,14 +4,14 @@
 //! The laptop and the cloud read the same rows.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use duckdb::{Connection, params};
 use haul_core::destination::StateUpdate;
 use haul_core::error::{HaulError, Result};
 use haul_core::state::{PipelineState, StateBackend, StreamState};
 
-use crate::{Layout, quote};
+use crate::{Layout, WriteLock, quote};
 
 /// Schema that holds haul's own tables in the warehouse.
 pub const STATE_SCHEMA: &str = "_haul";
@@ -22,11 +22,12 @@ pub(crate) struct DuckDbState {
     /// Qualified name of the state table.
     table: String,
     location: String,
+    writing: Arc<WriteLock>,
 }
 
 impl DuckDbState {
     /// Creates the state table in `warehouse` when it does not exist.
-    pub(crate) fn create(conn: Connection, warehouse: &str, location: String) -> Result<Self> {
+    pub(crate) fn create(conn: Connection, warehouse: &str, location: String, writing: Arc<WriteLock>) -> Result<Self> {
         let table = Layout::name(warehouse, STATE_SCHEMA, STATE_TABLE);
         let schema = format!("{}.{}", quote(warehouse), quote(STATE_SCHEMA));
         conn.execute_batch(&format!(
@@ -44,6 +45,7 @@ impl DuckDbState {
             conn: Mutex::new(conn),
             table,
             location,
+            writing,
         })
     }
 
@@ -78,6 +80,7 @@ pub(crate) fn upsert(conn: &Connection, table: &str, update: &StateUpdate<'_>) -
 
 impl StateBackend for DuckDbState {
     fn save_stream(&self, pipeline: &str, stream: &str, state: &StreamState) -> Result<()> {
+        let _writing = self.writing.hold();
         let conn = self.lock()?;
         upsert(
             &conn,

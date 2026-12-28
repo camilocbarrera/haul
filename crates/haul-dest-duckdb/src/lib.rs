@@ -85,6 +85,21 @@ pub struct DuckDbDestination {
     state: state::DuckDbState,
     history: history::DuckDbHistory,
     catalog: Arc<catalog::WarehouseCatalog>,
+    writing: Arc<WriteLock>,
+}
+
+/// Held while one stream changes the warehouse. Streams read and stage side by
+/// side; what they do to the warehouse, its catalog and its state happens one
+/// stream at a time, so two can never trip over the same rows.
+#[derive(Default)]
+pub(crate) struct WriteLock(Mutex<()>);
+
+impl WriteLock {
+    /// Waits for the stream that is writing. A stream that panicked while it
+    /// held the lock had its transaction rolled back, so the next may go on.
+    pub(crate) fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl DuckDbDestination {
@@ -161,7 +176,13 @@ impl DuckDbDestination {
             "motherduck" => drop_leftover_stages(&conn, &layout.warehouse, &location, Some(chrono::Utc::now()))?,
             _ => {}
         }
-        let state = state::DuckDbState::create(conn.try_clone().map_err(fail)?, &layout.warehouse, location.clone())?;
+        let writing = Arc::new(WriteLock::default());
+        let state = state::DuckDbState::create(
+            conn.try_clone().map_err(fail)?,
+            &layout.warehouse,
+            location.clone(),
+            writing.clone(),
+        )?;
         let history = history::DuckDbHistory::new(conn.try_clone().map_err(fail)?, &layout.warehouse);
         let catalog = Arc::new(catalog::WarehouseCatalog::create(&conn, &layout.warehouse)?);
         Ok(Self {
@@ -173,6 +194,7 @@ impl DuckDbDestination {
             state,
             history,
             catalog,
+            writing,
         })
     }
 
@@ -568,6 +590,7 @@ impl Destination for DuckDbDestination {
             self.layout.clone(),
             self.state.table().to_string(),
             self.catalog.clone(),
+            self.writing.clone(),
             target,
             self.json_supported,
         )?;

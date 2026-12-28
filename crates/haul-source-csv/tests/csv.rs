@@ -160,6 +160,7 @@ async fn long_files_arrive_in_batches_and_a_limit_stops_the_read() {
     batched.options = ReadOptions {
         partitions: 1,
         batch_rows: 10,
+        ..Default::default()
     };
     let batches = rows(&source, batched).await;
     assert_eq!(
@@ -174,6 +175,7 @@ async fn long_files_arrive_in_batches_and_a_limit_stops_the_read() {
     preview.options = ReadOptions {
         partitions: 1,
         batch_rows: 10,
+        ..Default::default()
     };
     preview.row_limit = Some(12);
     let previewed: usize = rows(&source, preview).await.iter().map(|b| b.num_rows()).sum();

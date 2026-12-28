@@ -22,7 +22,7 @@ use indexmap::IndexMap;
 
 use crate::catalog::{ColumnEntry, TableEntry, WarehouseCatalog};
 use crate::types::{cast_expression, duckdb_type, staging_type};
-use crate::{Layout, STAGING_SCHEMA, literal, quote, state};
+use crate::{Layout, STAGING_SCHEMA, WriteLock, literal, quote, state};
 
 /// Column added to uploaded stages so "newest staged row" survives the copy.
 const STAGE_ORDER: &str = "__haul_stage_row";
@@ -32,6 +32,7 @@ pub(crate) struct DuckDbStreamWriter {
     layout: Layout,
     state_table: String,
     catalog: Arc<WarehouseCatalog>,
+    writing: Arc<WriteLock>,
     pipeline: String,
     source: String,
     source_description: Option<String>,
@@ -44,9 +45,11 @@ impl DuckDbStreamWriter {
         layout: Layout,
         state_table: String,
         catalog: Arc<WarehouseCatalog>,
+        writing: Arc<WriteLock>,
         target: &StreamTarget<'_>,
         json_supported: bool,
     ) -> Result<Self> {
+        let held = writing.hold();
         let mut stages = Vec::with_capacity(target.tables.len());
         for table in target.tables {
             stages.push(TableStage::begin(
@@ -58,11 +61,13 @@ impl DuckDbStreamWriter {
                 json_supported,
             )?);
         }
+        drop(held);
         Ok(Self {
             conn,
             layout,
             state_table,
             catalog,
+            writing,
             pipeline: target.pipeline.to_string(),
             source: target.source.to_string(),
             source_description: target.source_description.map(str::to_string),
@@ -84,10 +89,14 @@ impl StreamWriter for DuckDbStreamWriter {
             .tables
             .get_mut(table)
             .ok_or_else(|| HaulError::internal(format!("table index {table} out of range for {count} tables")))?;
+        // Staging is this stream's own; a new or wider column is not.
+        let _writing = stage.would_evolve(batch).then(|| self.writing.hold());
         stage.write(&self.conn, &self.layout, batch)
     }
 
     fn commit(self: Box<Self>, state: Option<StateUpdate<'_>>) -> Result<Vec<WriteSummary>> {
+        let writing = self.writing.clone();
+        let _writing = writing.hold();
         // A transaction writes to one database, so a remote warehouse gets the
         // staged rows first and the merge then happens entirely inside it.
         if self.layout.is_split() {
@@ -152,6 +161,7 @@ impl StreamWriter for DuckDbStreamWriter {
 
 impl Drop for DuckDbStreamWriter {
     fn drop(&mut self) {
+        let _writing = self.writing.hold();
         for table in &self.tables {
             table.drop_stage(&self.conn, &self.layout);
         }
@@ -392,6 +402,16 @@ impl TableStage {
         appender.flush().map_err(|e| self.load_error("flush failed", e))?;
         self.rows_staged += batch.num_rows() as u64;
         Ok(())
+    }
+
+    /// Whether a batch brings a column the target does not have, or one it
+    /// holds in a narrower type.
+    fn would_evolve(&self, batch: &RecordBatch) -> bool {
+        batch.schema().fields().iter().any(|field| {
+            self.columns
+                .get(field.name())
+                .is_none_or(|current| current.widen(&types::canonical_of(field)) != *current)
+        })
     }
 
     /// Whether applying would change nothing: no rows staged, and the mode

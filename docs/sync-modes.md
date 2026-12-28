@@ -68,6 +68,45 @@ Previews (`--limit`, `--dry-run`) never save state and never soft-delete.
 A stream's cursor is committed in the same transaction as its tables, in the
 warehouse's `_haul.state` table, so it never moves past rows that did not land.
 
+## Streams side by side
+
+```yaml
+pipelines:
+  platform_to_warehouse:
+    source: platform
+    destination: warehouse
+    read:
+      streams: 4        # streams read at the same time
+      partitions: 4     # connections one large table is split over, in Postgres
+      batch_rows: 10000
+```
+
+These are the defaults. `streams: 1` reads one stream after another.
+
+- **The source is asked for no more than before.** A Postgres pipeline holds at
+  most the larger of `streams` and `partitions` connections, counted over every
+  stream it reads. An API's `rate_limit` is one budget for all its streams.
+- **The warehouse has one writer.** Streams read and stage side by side; each
+  commit waits for the one before it. So the gain is largest where time goes
+  to waiting for the source: many tables, or an API.
+- The report lists streams in plan order, whichever finished first.
+
+## When the source drops
+
+A stream whose Postgres connection drops, or whose server is restarting, failing
+over or out of connections, is read again from the start after 1, 5 and 20
+seconds. A try lands nothing until it has read everything, so no row lands
+twice, `append` included. The report says how often in `retries`. The same
+applies to the first connection of a `haul sync`.
+
+What would fail the same way again is not tried again: a wrong password, a
+missing permission, a statement timeout. Previews (`--limit`, `--dry-run`) and
+every other command answer at once. API requests have retries of their own,
+one request at a time (`docs/manifest.md`).
+
+A database that stops answering without closing the connection is noticed in
+about a minute. `connect_timeout` and `keepalives_idle` in the url change that.
+
 ## Child tables
 
 A REST stream can fill several tables in one read (`flatten`). Child tables

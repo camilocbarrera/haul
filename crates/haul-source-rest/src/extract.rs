@@ -11,7 +11,7 @@ use haul_core::config::resolve_placeholders;
 use haul_core::error::{HaulError, Result};
 use haul_core::json::JsonTableBuilder;
 use haul_core::schema::Column;
-use haul_core::source::{BatchStream, SourceBatch};
+use haul_core::source::{BatchStream, SourceBatch, guarded};
 use haul_core::state::CursorValue;
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
@@ -74,7 +74,7 @@ pub(crate) struct ExtractPlan {
 pub(crate) fn spawn(runtime: Arc<Runtime>, plan: ExtractPlan) -> BatchStream {
     let (tx, rx) = mpsc::channel::<Result<SourceBatch>>(4);
     tokio::spawn(async move {
-        if let Err(e) = run(&runtime, &plan, &tx).await
+        if let Err(e) = guarded(run(&runtime, &plan, &tx)).await
             && !is_closed(&e)
         {
             let _ = tx.send(Err(e)).await;
