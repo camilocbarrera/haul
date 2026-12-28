@@ -89,6 +89,10 @@ pub struct HaulError {
     /// Commands worth running next, in order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub next_actions: Vec<String>,
+    /// True when trying again may work: a dropped connection, a server that is
+    /// restarting. Never serialized; the engine acts on it.
+    #[serde(skip)]
+    pub transient: bool,
     /// The underlying error, for logs and `Error::source`. Never serialized.
     #[serde(skip)]
     pub source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
@@ -102,6 +106,7 @@ impl HaulError {
             message: message.into(),
             fix: None,
             next_actions: Vec::new(),
+            transient: false,
             source: None,
         }
     }
@@ -165,6 +170,12 @@ impl HaulError {
     /// Appends a command worth running next.
     pub fn with_next_action(mut self, action: impl Into<String>) -> Self {
         self.next_actions.push(action.into());
+        self
+    }
+
+    /// Says whether trying again may work.
+    pub fn with_transient(mut self, transient: bool) -> Self {
+        self.transient = transient;
         self
     }
 

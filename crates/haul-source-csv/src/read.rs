@@ -1,5 +1,6 @@
 //! Streaming one file as Arrow batches, under the sync mode the plan resolved.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use arrow::array::{
@@ -9,7 +10,7 @@ use arrow::record_batch::RecordBatch;
 use chrono::{Duration, NaiveDate};
 use haul_core::error::{HaulError, Result};
 use haul_core::schema::TableSchema;
-use haul_core::source::{BatchStream, ReadRequest, SourceBatch};
+use haul_core::source::{BatchStream, ReadRequest, SourceBatch, panicked};
 use haul_core::state::CursorValue;
 use haul_core::sync::ResolvedSyncMode;
 use haul_core::types::{CanonicalType, UTC};
@@ -27,7 +28,9 @@ pub(crate) fn stream(file: CsvFile, request: ReadRequest) -> Result<BatchStream>
     let (tx, rx) = mpsc::channel::<Result<SourceBatch>>(2);
     let worker = tx.clone();
     tokio::task::spawn_blocking(move || {
-        if let Err(error) = scan(&file, &request, &worker) {
+        let scanned = std::panic::catch_unwind(AssertUnwindSafe(|| scan(&file, &request, &worker)))
+            .unwrap_or_else(|panic| Err(panicked(panic.as_ref())));
+        if let Err(error) = scanned {
             let _ = worker.blocking_send(Err(error));
         }
     });

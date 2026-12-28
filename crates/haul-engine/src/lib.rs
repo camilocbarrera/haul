@@ -7,6 +7,7 @@ pub mod models;
 pub mod plan;
 pub mod properties;
 pub mod registry;
+pub mod retry;
 pub mod run;
 
 pub use plan::{Plan, StreamPlan, TablePlan, mapper_for, plan};

@@ -9,6 +9,15 @@ never break.
 
 ### Added
 
+- **Streams sync side by side**, four at a time, without more connections to the
+  source than before. `read: { streams: 1 }` goes back to one after another. See
+  `docs/sync-modes.md`.
+- **A dropped Postgres connection no longer fails the sync.** The stream is read
+  again from the start, up to three times, and nothing lands twice. The report
+  counts them in `retries`.
+- A Postgres server that stops answering is noticed in about a minute. It could
+  hold a sync, and the warehouse file, for hours.
+- "Cannot connect to postgres" says why.
 - **`haul test`.** Data tests from three places: what haul knows about a synced
   table (its key, documented values and references), `data_tests:` in `.yml`
   files beside the models, and SQL under `tests/`, `{% test %}` blocks included.
@@ -30,6 +39,8 @@ never break.
 
 ### Fixed
 
+- A reader that crashed looked like the end of the rows, so a run could commit
+  part of a table and mark the rest deleted. It fails the stream now.
 - `haul sync <pipeline>` printed `ok` twice in its JSON, and the one parsers
   keep left out the models: a sync that landed while a model after it failed
   read as `ok: true`. There is one `ok` now, and it covers both. The exit code

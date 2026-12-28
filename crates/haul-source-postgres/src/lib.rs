@@ -13,11 +13,14 @@ mod extract;
 pub mod partition;
 pub mod types;
 
+use std::sync::{Arc, OnceLock};
+
 use async_trait::async_trait;
 use haul_core::config::TlsVerification;
 use haul_core::error::{HaulError, Result};
 use haul_core::schema::Catalog;
 use haul_core::source::{BatchStream, CheckReport, ReadRequest, Source};
+use tokio::sync::Semaphore;
 
 /// A configured Postgres connection. Cheap to clone; every read opens its own
 /// connections.
@@ -26,6 +29,10 @@ pub struct PostgresSource {
     config: tokio_postgres::Config,
     tls: rustls::ClientConfig,
     redacted_url: String,
+    /// One permit per connection reads may hold open at once, shared by every
+    /// stream, so reading streams side by side asks no more of the database.
+    /// Sized by the first read.
+    connections: Arc<OnceLock<Arc<Semaphore>>>,
 }
 
 impl PostgresSource {
@@ -45,7 +52,8 @@ impl PostgresSource {
         })?;
         Ok(Self {
             redacted_url: connect::describe(&config),
-            config,
+            config: connect::with_deadlines(config),
+            connections: Arc::default(),
             tls: match verification {
                 TlsVerification::Verified => haul_core::tls::client_config()?,
                 TlsVerification::Unverified => haul_core::tls::client_config_unverified()?,
@@ -60,6 +68,12 @@ impl PostgresSource {
 
     pub(crate) async fn client(&self) -> Result<tokio_postgres::Client> {
         connect::connect(&self.config, self.tls.clone()).await
+    }
+
+    pub(crate) fn permits(&self, connections: usize) -> Arc<Semaphore> {
+        self.connections
+            .get_or_init(|| Arc::new(Semaphore::new(connections)))
+            .clone()
     }
 }
 

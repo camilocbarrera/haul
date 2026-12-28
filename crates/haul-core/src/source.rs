@@ -1,15 +1,17 @@
 //! The contract every source implements: check, discover, read.
 
+use std::any::Any;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 
 use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use futures::Stream;
+use futures::{FutureExt, Stream};
 use serde::{Deserialize, Serialize};
 
 use crate::config::ReadOptions;
-use crate::error::Result;
+use crate::error::{HaulError, Result};
 use crate::schema::{Catalog, TableSchema};
 use crate::state::StreamState;
 use crate::sync::ResolvedSyncMode;
@@ -26,6 +28,27 @@ pub struct SourceBatch {
 
 /// The batches of one read, in arrival order. An error item fails the stream.
 pub type BatchStream = Pin<Box<dyn Stream<Item = Result<SourceBatch>> + Send>>;
+
+/// Runs a reader task to its end, with a panic in it as an error. A reader that
+/// died without a word would only close its channel, which looks like the end of
+/// the rows: the run would commit half a table and take the rest for deleted.
+pub async fn guarded(work: impl Future<Output = Result<()>>) -> Result<()> {
+    AssertUnwindSafe(work)
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|panic| Err(panicked(panic.as_ref())))
+}
+
+/// The error for a reader that panicked, for readers that are not futures.
+pub fn panicked(panic: &(dyn Any + Send)) -> HaulError {
+    let text = panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message");
+    HaulError::internal(format!("the reader crashed: {text}"))
+        .with_fix("This is a bug in haul; nothing from this stream landed. Run it again with RUST_BACKTRACE=1 and report the output.")
+}
 
 /// Everything a source needs to read one stream once.
 #[derive(Debug, Clone)]
@@ -79,4 +102,16 @@ pub trait Source: Send + Sync {
     /// sync mode. Every batch names the root or one of `request.children`, and
     /// a cursor read with no saved cursor reads the whole table.
     async fn read(&self, request: ReadRequest) -> Result<BatchStream>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_reader_that_panics_is_an_error_and_not_the_end_of_the_rows() {
+        let error = guarded(async { panic!("index {} out of range", 7) }).await.unwrap_err();
+        assert!(error.message.contains("index 7 out of range"), "{error:?}");
+        assert!(guarded(async { Ok(()) }).await.is_ok());
+    }
 }

@@ -329,7 +329,11 @@ pub(crate) async fn test(output: &Output, args: &TestArgs) -> Result<u8> {
         naming: None,
         system_columns: Preset::Haul,
         schema_prefix: None,
-        read: ReadOptions::default(),
+        // One stream after another, so a recording always has the same order.
+        read: ReadOptions {
+            streams: 1,
+            ..Default::default()
+        },
         hash_salt: None,
         pii: Default::default(),
         streams: args
@@ -373,8 +377,7 @@ pub(crate) async fn test(output: &Output, args: &TestArgs) -> Result<u8> {
         &store,
         &RunOptions {
             limit,
-            dry_run: false,
-            only: vec![],
+            ..Default::default()
         },
     )
     .await?;

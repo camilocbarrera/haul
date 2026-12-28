@@ -7,7 +7,7 @@ use haul_core::destination::Destination;
 use haul_core::error::{HaulError, Result, exit};
 use haul_core::source::Source;
 use haul_core::sync::ResolvedSyncMode;
-use haul_engine::{RunOptions, build_destination, build_source};
+use haul_engine::{RunOptions, build_destination, build_source, retry};
 use serde::Serialize;
 
 use super::{config_dir, file_error, state_store};
@@ -529,7 +529,12 @@ pub(crate) async fn run(
     only: Vec<String>,
 ) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
-    let options = RunOptions { limit, dry_run, only };
+    let options = RunOptions {
+        limit,
+        dry_run,
+        only,
+        ..Default::default()
+    };
     let (report, destination) = sync(&config, config_path, pipeline_name, &options).await?;
 
     // Models reading this pipeline's tables rebuild once its data landed.
@@ -554,7 +559,19 @@ async fn sync(
 ) -> Result<(haul_engine::RunReport, Box<dyn Destination>)> {
     let pipeline = config.pipeline(pipeline_name)?;
     let destination = build_destination(config, &pipeline.destination)?;
-    let (plan, source) = match load_plan(config, config_path, pipeline_name, destination.as_ref()).await {
+    let waits: &[_] = if options.is_preview() {
+        &[]
+    } else {
+        &options.retry_waits
+    };
+    let mut retries = 0;
+    let loaded = loop {
+        match load_plan(config, config_path, pipeline_name, destination.as_ref()).await {
+            Err(error) if retry::again(pipeline_name, &error, retries, waits).await => retries += 1,
+            done => break done,
+        }
+    };
+    let (plan, source) = match loaded {
         Ok(loaded) => loaded,
         Err(error) => {
             if !options.is_preview() {
@@ -595,7 +612,7 @@ pub(crate) async fn run_group(
     let options = RunOptions {
         limit,
         dry_run,
-        only: Vec::new(),
+        ..Default::default()
     };
 
     // One pipeline failing does not hold up the others: a source that is down

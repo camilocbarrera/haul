@@ -5,6 +5,9 @@
 //! files right after.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
@@ -14,15 +17,16 @@ use haul_core::destination::{Destination, DestinationTable, StateUpdate, StreamT
 use haul_core::error::{HaulError, Result};
 use haul_core::mapping::ColumnMapper;
 use haul_core::source::{ReadRequest, Source};
-use haul_core::state::{CursorValue, StateBackend, StateStore, StreamState};
+use haul_core::state::{CursorValue, PipelineState, StateBackend, StateStore, StreamState};
 use haul_core::sync::{RunDecision, WriteMode, decide_run};
 use serde::Serialize;
 
 use crate::plan::{Plan, StreamPlan, TablePlan, mapper_for};
+use crate::retry;
 
 /// How far one run goes: a row limit or dry run for previews, and which
 /// streams it covers.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RunOptions {
     /// Stop each stream after roughly this many rows. A limited run is a
     /// preview: state is not advanced and nothing is soft-deleted, because a
@@ -32,6 +36,20 @@ pub struct RunOptions {
     pub dry_run: bool,
     /// Only these streams, by qualified source name.
     pub only: Vec<String>,
+    /// How long to wait before each new try of a stream whose source dropped.
+    /// Previews never try again: someone is waiting for the answer.
+    pub retry_waits: Vec<Duration>,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        Self {
+            limit: None,
+            dry_run: false,
+            only: vec![],
+            retry_waits: retry::WAITS.to_vec(),
+        }
+    }
 }
 
 impl RunOptions {
@@ -94,11 +112,19 @@ pub struct StreamResult {
     pub cursor_to: Option<CursorValue>,
     /// One entry per table written, the root first. Empty when nothing was committed.
     pub tables: Vec<TableResult>,
-    /// Wall time for the stream, in ms.
+    /// Wall time for the stream, in ms, retries included.
     pub duration_ms: u128,
+    /// Times the stream was read again from the start because the source
+    /// dropped. Nothing from the tries before it landed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub retries: usize,
     /// Why the stream failed, with a fix. None unless `status` is `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<HaulError>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// What one run of a pipeline did, stream by stream; the document `haul sync`
@@ -138,8 +164,10 @@ pub fn state_backend<'a>(destination: &'a dyn Destination, files: &'a StateStore
     destination.state().unwrap_or(files)
 }
 
-/// Runs every stream in the plan, sequentially, committing state with each
-/// one. `files` holds state only for destinations that cannot keep it.
+/// Runs every stream in the plan, `read.streams` at a time, committing state
+/// with each one. A stream whose source drops is read again from the start: no
+/// try lands anything until it has read everything, so this is safe for every
+/// write mode. `files` holds state only for destinations that cannot keep it.
 pub async fn run(
     plan: &Plan,
     pipeline: &PipelineConfig,
@@ -150,26 +178,131 @@ pub async fn run(
 ) -> Result<RunReport> {
     let started_at = Utc::now();
     let run_id = haul_core::run::new_run_id(started_at);
-    let mut state = state_backend(destination, files).load(&plan.pipeline)?;
-    let mut results = Vec::with_capacity(plan.streams.len());
-    let mut ok = true;
+    let state = state_backend(destination, files).load(&plan.pipeline)?;
     let salt = if options.dry_run {
         String::new()
     } else {
         hash_salt(plan, pipeline, options)?
     };
+    let streams: Vec<&StreamPlan> = plan
+        .streams
+        .iter()
+        .filter(|s| options.only.is_empty() || options.only.contains(&s.stream))
+        .collect();
+    let at_once = pipeline.read.streams.clamp(1, streams.len().max(1));
+    let run = Run {
+        plan,
+        pipeline,
+        source,
+        destination,
+        files,
+        options,
+        run_id: &run_id,
+        salt: salt.as_bytes(),
+        started_at,
+        streams,
+        next: AtomicUsize::new(0),
+        state: Mutex::new(state),
+    };
+    let mut results = if at_once == 1 {
+        run.take_streams().await?
+    } else {
+        run.side_by_side(at_once)?
+    };
+    results.sort_by_key(|(position, _)| *position);
+    let streams: Vec<StreamResult> = results.into_iter().map(|(_, result)| result).collect();
 
-    for stream_plan in &plan.streams {
-        if !options.only.is_empty() && !options.only.contains(&stream_plan.stream) {
-            continue;
+    let report = RunReport {
+        pipeline: plan.pipeline.clone(),
+        run_id,
+        started_at,
+        finished_at: Utc::now(),
+        ok: streams.iter().all(|s| s.error.is_none()),
+        dry_run: options.dry_run,
+        state_saved: !options.is_preview(),
+        streams,
+    };
+    // A preview is not a run anyone should find in a trend.
+    if !options.is_preview() {
+        crate::history::record(destination, &crate::history::of_sync(&report));
+    }
+    Ok(report)
+}
+
+/// One run of a pipeline, shared by whatever runs its streams.
+struct Run<'a> {
+    plan: &'a Plan,
+    pipeline: &'a PipelineConfig,
+    source: &'a dyn Source,
+    destination: &'a dyn Destination,
+    files: &'a StateStore,
+    options: &'a RunOptions,
+    run_id: &'a str,
+    /// What `hash:` columns are hashed with. Empty when no stream hashes.
+    salt: &'a [u8],
+    started_at: DateTime<Utc>,
+    /// What this run covers, in plan order.
+    streams: Vec<&'a StreamPlan>,
+    /// The next stream nobody has taken yet.
+    next: AtomicUsize,
+    /// State as loaded, plus what this run saved.
+    state: Mutex<PipelineState>,
+}
+
+/// A stream's place in the plan, and how it went.
+type Placed = (usize, StreamResult);
+
+impl Run<'_> {
+    /// Runs streams on threads of their own. A stream is half waiting for the
+    /// source and half blocking work (mapping, staging, merging), so tasks
+    /// sharing one thread would still take turns.
+    fn side_by_side(&self, threads: usize) -> Result<Vec<Placed>> {
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::block_in_place(|| {
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = (0..threads)
+                    .map(|_| scope.spawn(|| runtime.block_on(self.take_streams())))
+                    .collect();
+                let mut results = Vec::with_capacity(self.streams.len());
+                for worker in workers {
+                    match worker.join() {
+                        Ok(done) => results.extend(done?),
+                        Err(panic) => std::panic::resume_unwind(panic),
+                    }
+                }
+                Ok(results)
+            })
+        })
+    }
+
+    /// Takes one stream after another until none is left.
+    async fn take_streams(&self) -> Result<Vec<Placed>> {
+        let mut results = Vec::new();
+        loop {
+            let position = self.next.fetch_add(1, Ordering::Relaxed);
+            let Some(stream) = self.streams.get(position) else {
+                return Ok(results);
+            };
+            results.push((position, self.stream(stream).await?));
         }
-        let previous = state.stream(&stream_plan.stream);
-        let decision = decide_run(&stream_plan.resolution, &previous, started_at, options.is_preview());
-        let mut result = StreamResult {
-            stream: stream_plan.stream.clone(),
-            destination: stream_plan.destination.clone(),
+    }
+
+    /// Runs one stream, again when its source drops. A stream that fails is a
+    /// result; only state that cannot be saved to files is an error.
+    async fn stream(&self, stream: &StreamPlan) -> Result<StreamResult> {
+        let previous = self.state().stream(&stream.stream);
+        let decision = decide_run(
+            &stream.resolution,
+            &previous,
+            self.started_at,
+            self.options.is_preview(),
+        );
+        let (started_at, timer) = (Utc::now(), std::time::Instant::now());
+        let fresh = || StreamResult {
+            stream: stream.stream.clone(),
+            destination: stream.destination.clone(),
             status: "ok".into(),
-            started_at: Utc::now(),
+            started_at,
             mode: decision.reason.to_string(),
             write: decision.write,
             rows_read: 0,
@@ -184,74 +317,87 @@ pub async fn run(
             cursor_to: None,
             tables: vec![],
             duration_ms: 0,
+            retries: 0,
             error: None,
         };
-        let timer = std::time::Instant::now();
-
-        if options.dry_run {
-            result.status = "planned".into();
+        if self.options.dry_run {
+            return Ok(StreamResult {
+                status: "planned".into(),
+                ..fresh()
+            });
+        }
+        let attempt = StreamRun {
+            run: self,
+            stream,
+            decision: &decision,
+        };
+        let waits: &[Duration] = if self.options.is_preview() {
+            &[]
         } else {
-            let ctx = StreamRun {
-                plan,
-                stream: stream_plan,
-                pipeline,
-                source,
-                destination,
-                run_id: &run_id,
-                salt: salt.as_bytes(),
-                synced_at: started_at,
-                decision: &decision,
-                options,
-            };
-            match ctx.execute(&previous, &mut result).await {
-                Ok(new_state) => {
-                    if !options.is_preview() {
-                        state.set_stream(&stream_plan.stream, new_state);
-                        if destination.state().is_none() {
-                            files.save(&plan.pipeline, &state)?;
-                        }
-                    }
-                }
-                Err(error) => {
-                    ok = false;
-                    tracing::error!(stream = %stream_plan.stream, error = %error, "stream failed");
-                    // A failure that is not recorded is a failure nobody can
-                    // read back: `haul status` reports it from here. Previews
-                    // leave state alone, and a state write that fails must not
-                    // replace the error that caused it.
-                    if !options.is_preview()
-                        && let Err(e) = state_backend(destination, files).save_stream(
-                            &plan.pipeline,
-                            &stream_plan.stream,
-                            &previous.failed(started_at, &error),
-                        )
-                    {
-                        tracing::warn!(stream = %stream_plan.stream, error = %e, "cannot record the failure");
-                    }
-                    result.status = "failed".into();
-                    result.error = Some(error);
-                }
+            &self.options.retry_waits
+        };
+        let mut retries = 0;
+        let (mut result, outcome) = loop {
+            let mut result = fresh();
+            let outcome = attempt.execute(&previous, &mut result).await;
+            if let Err(error) = &outcome
+                && retry::again(&stream.stream, error, retries, waits).await
+            {
+                retries += 1;
+                continue;
+            }
+            break (result, outcome);
+        };
+        match outcome {
+            Ok(saved) => self.save(stream, saved)?,
+            Err(error) => {
+                self.record_failure(stream, &previous, &error);
+                result.status = "failed".into();
+                result.error = Some(error);
             }
         }
+        result.retries = retries;
         result.duration_ms = timer.elapsed().as_millis();
-        results.push(result);
+        Ok(result)
     }
 
-    let report = RunReport {
-        pipeline: plan.pipeline.clone(),
-        run_id,
-        started_at,
-        finished_at: Utc::now(),
-        ok,
-        dry_run: options.dry_run,
-        state_saved: !options.is_preview(),
-        streams: results,
-    };
-    // A preview is not a run anyone should find in a trend.
-    if !options.is_preview() {
-        crate::history::record(destination, &crate::history::of_sync(&report));
+    fn state(&self) -> std::sync::MutexGuard<'_, PipelineState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    Ok(report)
+
+    /// Keeps a stream's new state, in files when the destination has not
+    /// committed it with the data.
+    fn save(&self, stream: &StreamPlan, saved: StreamState) -> Result<()> {
+        if self.options.is_preview() {
+            return Ok(());
+        }
+        let mut state = self.state();
+        state.set_stream(&stream.stream, saved);
+        if self.destination.state().is_none() {
+            self.files.save(&self.plan.pipeline, &state)?;
+        }
+        Ok(())
+    }
+
+    /// A failure that is not recorded is a failure nobody can read back: `haul
+    /// status` reports it from here. Previews leave state alone, and a state
+    /// write that fails must not replace the error that caused it.
+    fn record_failure(&self, stream: &StreamPlan, previous: &StreamState, error: &HaulError) {
+        tracing::error!(stream = %stream.stream, error = %error, "stream failed");
+        if self.options.is_preview() {
+            return;
+        }
+        let failed = previous.failed(self.started_at, error);
+        // Held while files are written, so two streams cannot save over each
+        // other.
+        let mut state = self.state();
+        state.set_stream(&stream.stream, failed.clone());
+        if let Err(e) =
+            state_backend(self.destination, self.files).save_stream(&self.plan.pipeline, &stream.stream, &failed)
+        {
+            tracing::warn!(stream = %stream.stream, error = %e, "cannot record the failure");
+        }
+    }
 }
 
 /// The pipeline's `hash_salt`, resolved, when a stream this run covers hashes
@@ -289,18 +435,11 @@ struct TableSink {
     mapper: ColumnMapper,
 }
 
+/// One try at a stream.
 struct StreamRun<'a> {
-    plan: &'a Plan,
+    run: &'a Run<'a>,
     stream: &'a StreamPlan,
-    pipeline: &'a PipelineConfig,
-    source: &'a dyn Source,
-    destination: &'a dyn Destination,
-    run_id: &'a str,
-    /// What `hash:` columns are hashed with. Empty when no stream hashes.
-    salt: &'a [u8],
-    synced_at: DateTime<Utc>,
     decision: &'a RunDecision,
-    options: &'a RunOptions,
 }
 
 impl StreamRun<'_> {
@@ -309,20 +448,20 @@ impl StreamRun<'_> {
         for table_plan in std::iter::once(&self.stream.root).chain(self.stream.children.iter()) {
             sinks.push(TableSink {
                 plan: table_plan.clone(),
-                mapper: mapper_for(&table_plan.table, &table_plan.destination_table, self.plan.naming)?,
+                mapper: mapper_for(&table_plan.table, &table_plan.destination_table, self.run.plan.naming)?,
             });
         }
         let tables: Vec<DestinationTable> = sinks.iter().map(|s| s.plan.destination_table.clone()).collect();
         let target = StreamTarget {
-            pipeline: &self.plan.pipeline,
-            source: &self.plan.source,
-            source_description: self.plan.source_description.as_deref(),
+            pipeline: &self.run.plan.pipeline,
+            source: &self.run.plan.source,
+            source_description: self.run.plan.source_description.as_deref(),
             stream: &self.stream.stream,
-            run_id: self.run_id,
+            run_id: self.run.run_id,
             mode: self.decision.write,
             tables: &tables,
         };
-        let mut writer = tokio::task::block_in_place(|| self.destination.begin(&target))?;
+        let mut writer = tokio::task::block_in_place(|| self.run.destination.begin(&target))?;
         let index: HashMap<String, usize> = sinks
             .iter()
             .enumerate()
@@ -342,11 +481,11 @@ impl StreamRun<'_> {
             children: self.stream.children.iter().map(|c| c.table.clone()).collect(),
             mode: self.stream.resolution.sync.clone(),
             state: read_state,
-            options: self.pipeline.read.clone(),
-            row_limit: self.options.limit,
-            now: self.synced_at,
+            options: self.run.pipeline.read.clone(),
+            row_limit: self.run.options.limit,
+            now: self.run.started_at,
         };
-        let mut batches = self.source.read(request).await?;
+        let mut batches = self.run.source.read(request).await?;
 
         let cursor_column = self.stream.resolution.sync.cursor_column().map(str::to_string);
         let mut cursor_seen: Option<CursorValue> = None;
@@ -377,10 +516,10 @@ impl StreamRun<'_> {
             }
             // Selection runs on source names, after the cursor was read from
             // the batch as the source sent it.
-            let selected = sink.plan.selection.project(&item.batch, self.salt)?;
+            let selected = sink.plan.selection.project(&item.batch, self.run.salt)?;
             let mapped = sink.mapper.map_batch(&selected)?;
             let dest: &DestinationTable = &sink.plan.destination_table;
-            let stamped = stamp_system_columns(&mapped, &dest.system, self.synced_at, false, dest.has_surrogate)?;
+            let stamped = stamp_system_columns(&mapped, &dest.system, self.run.started_at, false, dest.has_surrogate)?;
             result.batches += 1;
             tokio::task::block_in_place(|| writer.write(sink_index, &stamped))?;
         }
@@ -391,23 +530,23 @@ impl StreamRun<'_> {
         };
         let new_state = StreamState {
             cursor: cursor_to.clone(),
-            last_run_at: Some(self.synced_at),
+            last_run_at: Some(self.run.started_at),
             last_full_refresh_at: if self.decision.full_read {
-                Some(self.synced_at)
+                Some(self.run.started_at)
             } else {
                 previous.last_full_refresh_at
             },
             rows_moved_total: previous.rows_moved_total + result.rows_read,
             runs: previous.runs + 1,
-            last_attempt_at: Some(self.synced_at),
+            last_attempt_at: Some(self.run.started_at),
             last_error: None,
         };
 
         // Previews never move the cursor. Destinations that keep state commit
         // it with the data; for the rest the caller saves it to files.
-        let keeps_state = self.destination.state().is_some();
-        let update = (keeps_state && !self.options.is_preview()).then_some(StateUpdate {
-            pipeline: &self.plan.pipeline,
+        let keeps_state = self.run.destination.state().is_some();
+        let update = (keeps_state && !self.run.options.is_preview()).then_some(StateUpdate {
+            pipeline: &self.run.plan.pipeline,
             stream: &self.stream.stream,
             state: &new_state,
         });

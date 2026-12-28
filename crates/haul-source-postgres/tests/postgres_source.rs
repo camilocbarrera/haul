@@ -102,6 +102,7 @@ async fn full_refresh_reads_every_row_across_partitions() {
             options: ReadOptions {
                 partitions: 4,
                 batch_rows: 20_000,
+                ..Default::default()
             },
             row_limit: None,
             children: vec![],
@@ -180,6 +181,7 @@ async fn row_limit_caps_the_read() {
             options: ReadOptions {
                 partitions: 4,
                 batch_rows: 1_000,
+                ..Default::default()
             },
             row_limit: Some(2_000),
             children: vec![],
@@ -212,6 +214,7 @@ async fn a_column_the_stream_excludes_is_never_asked_for() {
             options: ReadOptions {
                 partitions: 2,
                 batch_rows: 500,
+                ..Default::default()
             },
             row_limit: Some(500),
             children: vec![],
@@ -256,6 +259,7 @@ async fn a_role_granted_only_some_columns_reads_a_stream_that_selects_them() {
         options: ReadOptions {
             partitions: 1,
             batch_rows: 100,
+            ..Default::default()
         },
         row_limit: Some(100),
         children: vec![],
@@ -318,6 +322,7 @@ async fn read_max_created_at(source: &PostgresSource, table: &haul_core::schema:
             options: ReadOptions {
                 partitions: 1,
                 batch_rows: 50_000,
+                ..Default::default()
             },
             row_limit: None,
             children: vec![],
@@ -339,4 +344,100 @@ async fn read_max_created_at(source: &PostgresSource, table: &haul_core::schema:
         Some(CursorValue::Timestamp(t)) => t,
         other => panic!("unexpected max {other:?}"),
     }
+}
+
+/// A source whose connections carry `name`, and a client to watch them with.
+/// Other tests share the database, so everything here goes by that name.
+async fn named(name: &str) -> Option<(PostgresSource, tokio_postgres::Client)> {
+    let url = std::env::var("HAUL_TEST_PG_URL").ok()?;
+    let joiner = if url.contains('?') { '&' } else { '?' };
+    let source = PostgresSource::new(&format!("{url}{joiner}application_name={name}")).expect("valid url");
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    Some((source, client))
+}
+
+async fn whole_table(source: &PostgresSource, table: &str, options: ReadOptions) -> ReadRequest {
+    let catalog = source.discover().await.unwrap();
+    ReadRequest {
+        table: catalog.find("public", table).unwrap().clone(),
+        children: vec![],
+        mode: ResolvedSyncMode::FullRefresh,
+        state: StreamState::default(),
+        options,
+        row_limit: None,
+        now: chrono::Utc::now(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_the_server_ends_mid_read_is_worth_another_try() {
+    let name = format!("haul_ended_{}", std::process::id());
+    let Some((source, admin)) = named(&name).await else {
+        return;
+    };
+    let options = ReadOptions {
+        partitions: 1,
+        batch_rows: 100,
+        ..Default::default()
+    };
+    let request = whole_table(&source, "requests", options).await;
+    let mut batches = source.read(request).await.unwrap();
+    batches.next().await.unwrap().unwrap();
+    let ended = admin
+        .query(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1",
+            &[&name],
+        )
+        .await
+        .unwrap();
+    assert!(!ended.is_empty(), "the read was still open");
+    let mut failure = None;
+    while let Some(item) = batches.next().await {
+        if let Err(error) = item {
+            failure = Some(error);
+        }
+    }
+    let failure = failure.expect("a read cut short is an error, not the end of the rows");
+    assert!(failure.transient, "{failure:?}");
+    assert!(
+        failure.message.contains("lost the connection while reading"),
+        "{failure:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_side_by_side_share_the_connections() {
+    let name = format!("haul_shared_{}", std::process::id());
+    let Some((source, admin)) = named(&name).await else {
+        return;
+    };
+    let options = ReadOptions {
+        partitions: 2,
+        streams: 2,
+        batch_rows: 100,
+    };
+    let request = whole_table(&source, "requests", options).await;
+    let mut first = source.read(request.clone()).await.unwrap();
+    first.next().await.unwrap().unwrap();
+    let mut second = source.read(request).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let open: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND state = 'active'",
+            &[&name],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(open, 2, "two partitions each, and still two connections");
+
+    let mut rows = [100, 0];
+    while let Some(item) = first.next().await {
+        rows[0] += item.unwrap().batch.num_rows();
+    }
+    while let Some(item) = second.next().await {
+        rows[1] += item.unwrap().batch.num_rows();
+    }
+    assert_eq!(rows[0], rows[1], "the second read got its turn and every row");
 }

@@ -338,6 +338,9 @@ pub struct ReadOptions {
     /// Rows per Arrow batch.
     #[serde(default = "ReadOptions::default_batch_rows")]
     pub batch_rows: usize,
+    /// Streams read at the same time. 1 reads them one after another.
+    #[serde(default = "ReadOptions::default_streams")]
+    pub streams: usize,
 }
 
 impl ReadOptions {
@@ -347,6 +350,15 @@ impl ReadOptions {
     const fn default_batch_rows() -> usize {
         10_000
     }
+    const fn default_streams() -> usize {
+        4
+    }
+
+    /// Connections one pipeline may hold open to its source at once, however
+    /// many streams it reads side by side.
+    pub fn connections(&self) -> usize {
+        self.partitions.max(self.streams).max(1)
+    }
 }
 
 impl Default for ReadOptions {
@@ -354,6 +366,7 @@ impl Default for ReadOptions {
         Self {
             partitions: Self::default_partitions(),
             batch_rows: Self::default_batch_rows(),
+            streams: Self::default_streams(),
         }
     }
 }
@@ -631,9 +644,10 @@ impl HaulConfig {
             };
             self.source(&pipeline.source).map_err(in_pipeline)?;
             self.destination(&pipeline.destination).map_err(in_pipeline)?;
-            if pipeline.read.partitions == 0 || pipeline.read.batch_rows == 0 {
+            let read = &pipeline.read;
+            if read.partitions == 0 || read.batch_rows == 0 || read.streams == 0 {
                 return Err(HaulError::config(format!(
-                    "pipeline {name}: read.partitions and read.batch_rows must be at least 1"
+                    "pipeline {name}: read.partitions, read.batch_rows and read.streams must be at least 1"
                 )));
             }
             for (pattern, stream) in &pipeline.streams {

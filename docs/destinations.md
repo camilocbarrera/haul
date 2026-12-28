@@ -29,6 +29,9 @@ destinations:
    `_haul.state`. If anything fails, nothing is applied and the cursor does
    not move.
 
+Steps 1, 3 and 4 happen one stream at a time, however many are read side by
+side (`docs/sync-modes.md`).
+
 Tables with no staged rows are skipped, except under `replace`, where an empty
 full read still soft-deletes what the source no longer has.
 
