@@ -265,7 +265,7 @@ fn spawn(work: impl Future<Output = Result<()>> + Send + 'static, tx: mpsc::Send
 
 /// Opens a transaction in which every query sees the table as it was at the
 /// first one.
-const ONE_MOMENT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+pub(crate) const ONE_MOMENT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 
 /// One read of a table, shared by the connections it is split over.
 ///
@@ -415,7 +415,7 @@ impl Reading {
 
 /// Ends a transaction that only read, so a pooler can use its connection
 /// again. Everything was read by now, so a failure changes nothing.
-async fn commit(client: &Client) {
+pub(crate) async fn commit(client: &Client) {
     let _ = client.batch_execute("COMMIT").await;
 }
 

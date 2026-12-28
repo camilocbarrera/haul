@@ -49,6 +49,9 @@ never break.
   slightly different moment, so a row updated in between could be missed, or read
   twice. They now share one snapshot. An incremental stream could miss a row for
   good on its first load.
+- **A Postgres table dropped while haul looked at the database stopped the command**
+  with a panic, whether or not a stream read it. One that was made again at that
+  moment could seem to have no primary key.
 
 ## [0.0.10] - 2026-12-28
 
