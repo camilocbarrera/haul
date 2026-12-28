@@ -40,12 +40,13 @@ fn run_set(
     set: &ModelSet,
     destination: &dyn Destination,
     select: &[String],
+    full_refresh: bool,
     watch: &mut Watch,
 ) -> Result<ModelsReport> {
     let target = destination
         .model_target()
         .ok_or_else(|| HaulError::unsupported(format!("destination {} cannot run SQL models", destination.kind())))?;
-    let report = tokio::task::block_in_place(|| models::run(set, target, select))?;
+    let report = tokio::task::block_in_place(|| models::run(set, target, select, full_refresh))?;
     keep(&report, destination, watch);
     Ok(report)
 }
@@ -104,7 +105,7 @@ pub(crate) fn after_syncs(
         },
     };
     watch.look(&settings.destination, destination);
-    let built = stale.and_then(|(affected, set)| run_set(&set, destination, &affected, watch));
+    let built = stale.and_then(|(affected, set)| run_set(&set, destination, &affected, false, watch));
     Some(built.unwrap_or_else(|error| {
         let report = ModelsReport::failed(&settings.schema, error);
         keep(&report, destination, watch);
@@ -160,10 +161,15 @@ pub(crate) fn list(output: &Output, config_path: &Path, selection: &Selection) -
     Ok(exit::OK)
 }
 
-pub(crate) async fn build(output: &Output, config_path: &Path, selection: &Selection) -> Result<u8> {
+pub(crate) async fn build(
+    output: &Output,
+    config_path: &Path,
+    selection: &Selection,
+    full_refresh: bool,
+) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
     let mut watch = Watch::new(&config, false);
-    let built = build_selected(&config, selection, &mut watch);
+    let built = build_selected(&config, selection, full_refresh, &mut watch);
     if let Ok(report) = &built {
         output.emit(report, || render(report));
     }
@@ -171,7 +177,12 @@ pub(crate) async fn build(output: &Output, config_path: &Path, selection: &Selec
     built.map(|report| exit::status(report.ok))
 }
 
-fn build_selected(config: &HaulConfig, selection: &Selection, watch: &mut Watch) -> Result<ModelsReport> {
+fn build_selected(
+    config: &HaulConfig,
+    selection: &Selection,
+    full_refresh: bool,
+    watch: &mut Watch,
+) -> Result<ModelsReport> {
     let settings = settings(config)?;
     let set = model_set(config, settings)
         .inspect_err(|error| watch.stopped(config, &settings.destination, "model", error))?;
@@ -180,7 +191,7 @@ fn build_selected(config: &HaulConfig, selection: &Selection, watch: &mut Watch)
     let destination = build_destination(config, &settings.destination)
         .inspect_err(|error| watch.saw(vec![history::stopped("model", error)]))?;
     watch.look(&settings.destination, destination.as_ref());
-    run_set(&set, destination.as_ref(), &chosen, watch)
+    run_set(&set, destination.as_ref(), &chosen, full_refresh, watch)
 }
 
 /// Prints the SQL the selected models run, references resolved. Reads the
@@ -199,6 +210,11 @@ pub(crate) fn compile(output: &Output, config_path: &Path, selection: &Selection
                 text.push_str(&format!("-- {}.{} ({how})\n", set.schema, model.name));
                 text.push_str(model.sql.trim_end());
                 text.push_str("\n\n");
+                if let Some(adding) = &model.incremental_sql {
+                    text.push_str(&format!("-- {}.{}, once its table is there\n", set.schema, model.name));
+                    text.push_str(adding.trim_end());
+                    text.push_str("\n\n");
+                }
             }
             text.trim_end().to_string()
         },
@@ -207,19 +223,32 @@ pub(crate) fn compile(output: &Output, config_path: &Path, selection: &Selection
 }
 
 pub(crate) fn render(report: &ModelsReport) -> String {
+    let number = |n: Option<u64>| n.map_or_else(|| "-".to_string(), |n| n.to_string());
+    // What a build brought is only worth a column when one added to a table.
+    let added = report.models.iter().any(|m| m.rows_loaded.is_some());
     let rows: Vec<Vec<String>> = report
         .models
         .iter()
         .map(|m| {
-            vec![
+            let mut row = vec![
                 format!("{}.{}", report.schema, m.name),
                 m.status.to_string(),
-                m.rows.map(|r| r.to_string()).unwrap_or_else(|| "-".into()),
-                format!("{} ms", m.duration_ms),
-            ]
+                number(m.rows),
+            ];
+            row.extend(added.then(|| number(m.rows_loaded)));
+            row.push(format!("{} ms", m.duration_ms));
+            row
         })
         .collect();
-    let mut text = table(&["model", "status", "rows", "took"], &rows);
+    let mut headers = vec!["model", "status", "rows"];
+    headers.extend(added.then_some("loaded"));
+    headers.push("took");
+    let mut text = table(&headers, &rows);
+    for model in &report.models {
+        for warning in &model.warnings {
+            text.push_str(&format!("\n{}: warning: {warning}", model.name));
+        }
+    }
     let errors = report.error.iter().map(|e| ("models", e)).chain(
         report
             .models

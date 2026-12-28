@@ -1408,3 +1408,106 @@ fn a_stream_the_pipeline_does_not_have_is_an_error() {
     let doc = sync("trainers", 0);
     assert_eq!(doc["streams"].as_array().unwrap().len(), 1, "{doc:#}");
 }
+
+/// The first column of a query on the project's warehouse, as text.
+fn warehouse_rows(dir: &Path, sql: &str) -> Vec<String> {
+    let conn = duckdb::Connection::open(dir.join("haul.duckdb")).unwrap();
+    let mut stmt = conn.prepare(sql).unwrap();
+    let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+    rows.map(|r| r.unwrap()).collect()
+}
+
+#[test]
+fn an_incremental_model_follows_the_table_it_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    std::fs::remove_file(dir.path().join("models/badges_by_region.sql")).unwrap();
+    std::fs::write(
+        dir.path().join("models/roster.sql"),
+        "{{ config(materialized='incremental', unique_key='_haul_id') }}\n\
+         select _haul_id, trainer, badges, _haul_deleted as gone, _haul_synced as seen_at\n\
+         from {{ source('files', 'trainers') }}\n\
+         {% if is_incremental() %}\nwhere _haul_synced > (select coalesce(max(seen_at), '1970-01-01') from {{ this }})\n{% endif %}\n",
+    )
+    .unwrap();
+    let first = json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+    let built = &first["models"]["models"][0];
+    assert_eq!(
+        (&built["materialized"], &built["rows"]),
+        (&"incremental".into(), &2.into()),
+        "{first:#}"
+    );
+    assert!(
+        built.get("rows_loaded").is_none(),
+        "the first build fills the table: {built:#}"
+    );
+
+    // Nothing new: nothing is brought, and nothing changes.
+    let idle = json(haul(dir.path()).arg("build"), 0);
+    assert_eq!(idle["models"][0]["rows_loaded"], 0, "{idle:#}");
+
+    // Ben is gone and Cleo is new. Both reach the model through the sync.
+    std::fs::write(
+        dir.path().join("data/trainers.csv"),
+        "trainer,region,badges,joined_on\nana,kanto,8,2026-01-14\ncleo,hoenn,2,2026-03-01\n",
+    )
+    .unwrap();
+    let second = json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+    let built = &second["models"]["models"][0];
+    assert_eq!(
+        (&built["status"], &built["rows"]),
+        (&"ok".into(), &3.into()),
+        "{second:#}"
+    );
+    let roster = warehouse_rows(
+        dir.path(),
+        "select trainer || ' ' || gone from analytics.roster order by all",
+    );
+    assert_eq!(roster, ["ana false", "ben true", "cleo false"]);
+
+    let history = json(haul(dir.path()).args(["history", "--kind", "model"]), 0);
+    let modes: Vec<&str> = history["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["mode"].as_str().unwrap())
+        .collect();
+    assert_eq!(modes, ["incremental", "incremental", "full refresh"]);
+
+    let compiled = json(haul(dir.path()).args(["models", "compile"]), 0);
+    let model = &compiled["models"][0];
+    assert!(!model["sql"].as_str().unwrap().contains("where"), "{model:#}");
+    assert!(
+        model["incremental_sql"]
+            .as_str()
+            .unwrap()
+            .contains(r#"from "analytics"."roster""#)
+    );
+
+    let rebuilt = json(haul(dir.path()).args(["build", "--full-refresh"]), 0);
+    assert!(rebuilt["models"][0].get("rows_loaded").is_none(), "{rebuilt:#}");
+
+    // Its key is known, so it is tested without writing a test.
+    for args in [vec!["test"], vec!["test", "-s", "roster"]] {
+        let tested = json(haul(dir.path()).args(args), 0);
+        let names = tested["tests"].to_string();
+        assert!(names.contains("unique_analytics_roster__haul_id"), "{tested:#}");
+    }
+}
+
+#[test]
+fn an_incremental_model_that_starts_empty_fills_later() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    let model = dir.path().join("models/badges_by_region.sql");
+    let query = "{{ config(materialized='incremental', unique_key='_haul_id') }}\n\
+                 select _haul_id, trainer, _haul_synced from {{ source('files', 'trainers') }} where WHICH\n\
+                 {% if is_incremental() %}\n\
+                 and _haul_synced > (select coalesce(max(_haul_synced), '1970-01-01') from {{ this }})\n{% endif %}";
+    std::fs::write(&model, query.replace("WHICH", "false")).unwrap();
+    let empty = json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+    assert_eq!(empty["models"]["models"][0]["rows"], 0, "{empty:#}");
+    std::fs::write(&model, query.replace("WHICH", "true")).unwrap();
+    let filled = json(haul(dir.path()).arg("build"), 0);
+    assert_eq!(filled["models"][0]["rows_loaded"], 2, "{filled:#}");
+}

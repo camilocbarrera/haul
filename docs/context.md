@@ -102,9 +102,9 @@ group by day order by day;
 | `pipeline`, `stream` | what ran; both null for a model or a test, `stream` null when the pipeline did not start |
 | `schema_name`, `table_name` | the table or model, as in `_haul.tables`; both null when a pipeline did not start, or when no model or no test could run |
 | `status` | `ok`, `failed`, `skipped`, or `warned` for a test that only warns |
-| `mode` | how it ran: `incremental`, `full refresh`, `table`, `view`, or which kind of test |
+| `mode` | how it ran: `incremental`, `full refresh` (a sync, or an incremental model), `table`, `view`, or which kind of test |
 | `started_at`, `duration_ms` | when it started and how long it took |
-| `rows_read`, `rows_written`, `rows_soft_deleted` | row counts; for a model, `rows_written` is the rows its table holds |
+| `rows_read`, `rows_written`, `rows_soft_deleted` | row counts; for a model, `rows_written` is the rows its table holds and `rows_read` the ones an incremental build brought |
 | `test`, `failures` | for a data test, its name and how many rows or groups break it |
 | `error_code`, `error` | why it failed |
 

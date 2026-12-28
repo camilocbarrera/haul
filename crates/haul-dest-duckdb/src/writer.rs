@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
+use chrono::{DateTime, SecondsFormat, Utc};
 use duckdb::Connection;
 use haul_core::batch::align_to;
 use haul_core::destination::{DestinationTable, StateUpdate, StreamTarget, StreamWriter, WriteSummary};
@@ -58,6 +59,7 @@ impl DuckDbStreamWriter {
                 table,
                 target.mode,
                 target.run_id,
+                target.synced_at,
                 json_supported,
             )?);
         }
@@ -173,6 +175,8 @@ struct TableStage {
     table: DestinationTable,
     mode: WriteMode,
     stage: String,
+    /// The synced time of the rows this run writes.
+    synced_at: DateTime<Utc>,
     json_supported: bool,
     /// Columns of the target and the stage, in stage order.
     columns: IndexMap<String, CanonicalType>,
@@ -193,12 +197,14 @@ impl TableStage {
         table: &DestinationTable,
         mode: WriteMode,
         run_id: &str,
+        synced_at: DateTime<Utc>,
         json_supported: bool,
     ) -> Result<Self> {
         let mut stage = Self {
             table: table.clone(),
             mode,
             stage: format!("{}__{}__{}", table.namespace, table.name, run_id),
+            synced_at,
             json_supported,
             columns: IndexMap::new(),
             comments: HashMap::new(),
@@ -578,10 +584,15 @@ impl TableStage {
             )?;
             if self.mode == WriteMode::Replace {
                 let deleted = quote(&self.table.system.deleted);
+                // Marking a row is writing it. A model that asks for the rows
+                // written since it last looked must see this one.
+                let synced = quote(&self.table.system.synced);
+                let now = literal(&self.synced_at.to_rfc3339_opts(SecondsFormat::Micros, false));
                 rows_soft_deleted = self.exec(
                     conn,
                     &format!(
-                        "UPDATE {target} t SET {deleted} = true WHERE {deleted} IS DISTINCT FROM true \
+                        "UPDATE {target} t SET {deleted} = true, {synced} = CAST({now} AS TIMESTAMP WITH TIME ZONE) \
+                         WHERE {deleted} IS DISTINCT FROM true \
                          AND NOT EXISTS (SELECT 1 FROM {stage} s WHERE {key_match})"
                     ),
                 )?;

@@ -74,7 +74,7 @@ haul sync --all [--limit N] [--dry-run]
 haul schedule list
 haul state get <pipeline>
 haul state reset <pipeline> [--stream s] --confirm
-haul build [--select s ...] [--exclude s ...]
+haul build [--select s ...] [--exclude s ...] [--full-refresh]
 haul test [--select s ...] [--exclude s ...]
 haul alerts test
 haul models list [--select s ...] [--exclude s ...]
@@ -145,6 +145,11 @@ what it reads, `name+` for what reads it, `source:<name>[.<table>]` for the
 models built from a source. A selector that matches no model exits 3 with the
 names it could have meant. `models compile` prints the SQL with every `ref()`
 and `source()` resolved and opens no warehouse. See `docs/models.md`.
+
+An incremental model reports `rows_loaded`, the rows its build brought; it is
+absent when the build filled the table from nothing, as the first one and
+`--full-refresh` do. `models compile` prints both queries, as `sql` and
+`incremental_sql`.
 
 `test` runs data tests and exits 1 when one fails or cannot run; a test that
 only warns keeps 0. `--select` and `--exclude` take a test's name, a model with

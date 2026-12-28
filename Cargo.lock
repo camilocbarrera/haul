@@ -1199,6 +1199,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "clap_mangen",
+ "duckdb",
  "haul-core",
  "haul-dest-duckdb",
  "haul-engine",

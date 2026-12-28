@@ -4,12 +4,14 @@
 pub mod alerts;
 pub mod data_tests;
 pub mod history;
+mod model_settings;
 pub mod models;
 pub mod plan;
 pub mod properties;
 pub mod registry;
 pub mod retry;
 pub mod run;
+mod template;
 
 pub use plan::{Plan, StreamPlan, TablePlan, mapper_for, plan};
 pub use registry::{

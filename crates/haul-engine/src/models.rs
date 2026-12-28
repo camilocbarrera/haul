@@ -1,12 +1,16 @@
 //! SQL models: `.sql` files in a directory, each one a SELECT materialized in
-//! the warehouse under the file's name. Models have two template calls, and
-//! only two:
+//! the warehouse under the file's name. What a model may say in templates is
+//! small and fixed:
 //!
 //! - `{{ source('clerk', 'organizations') }}` reads a synced table. It resolves
 //!   through the pipeline that lands the source in the models' destination,
 //!   with the planner's naming rules, and ties the model to that pipeline so a
 //!   sync rebuilds it.
 //! - `{{ ref('org_identity') }}` reads another model and sets the run order.
+//! - `{{ config(materialized='incremental', unique_key='id') }}` says how it is
+//!   built.
+//! - `{% if is_incremental() %} ... {% endif %}` holds SQL for a build that adds
+//!   to a table that is there, where `{{ this }}` is that table.
 //!
 //! A comment header configures and documents a model. Descriptions become
 //! comments on the warehouse table and its columns:
@@ -26,16 +30,20 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use haul_core::config::{HaulConfig, PipelineConfig};
-use haul_core::destination::{ModelSpec, ModelTarget};
+use haul_core::destination::{Incremental, ModelLoad, ModelSpec, ModelTarget};
 use haul_core::error::{HaulError, Result};
 use haul_core::naming::destination_table_name;
 use haul_core::suggest;
 use indexmap::IndexMap;
 use serde::Serialize;
+use serde_json::{Map, Value};
 
+use crate::model_settings::Settings;
 use crate::properties::{self, TableProperties};
+use crate::template::{self, Piece};
 
-/// How a model lands in the warehouse, from its `-- materialized:` line.
+/// How a model lands in the warehouse, from its `config()` call, its `.yml`
+/// file or its `-- materialized:` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Materialization {
@@ -43,6 +51,8 @@ pub enum Materialization {
     Table,
     /// A view, so the SQL runs each time it is queried.
     View,
+    /// A table each build adds to instead of replacing.
+    Incremental,
 }
 
 /// A `{{ source('name', 'table') }}` call as written: a source from haul.yaml
@@ -68,6 +78,8 @@ enum Part {
     Sql(String),
     Ref(String),
     Source(SourceRef),
+    /// The model's own table.
+    This,
 }
 
 /// One parsed `.sql` file: its header, the models and tables it reads, and
@@ -81,9 +93,15 @@ pub struct Model {
     /// What the model holds, from `-- description:`; lands as the table comment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Table or view, from `-- materialized:`; a table when the header says
-    /// nothing.
+    /// What it is built as; a table when nothing says.
     pub materialized: Materialization,
+    /// How a build adds to its table, for an incremental model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incremental: Option<Incremental>,
+    /// Whether a build starts over whatever `--full-refresh` says, from
+    /// `full_refresh=`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_refresh: Option<bool>,
     /// Descriptions of output columns, from `-- column <name>: <text>` lines.
     #[serde(skip_serializing_if = "IndexMap::is_empty")]
     pub columns: IndexMap<String, String>,
@@ -92,7 +110,35 @@ pub struct Model {
     /// Synced tables this one reads through `source()`.
     pub sources: Vec<SourceRef>,
     #[serde(skip)]
-    parts: Vec<Part>,
+    settings: Settings,
+    /// Its SQL, each piece with the kind of build it is for: `Some(true)` for one
+    /// that adds to the table, `Some(false)` for one that fills it, none for both.
+    #[serde(skip)]
+    parts: Vec<(Option<bool>, Part)>,
+}
+
+impl Model {
+    /// Its SQL with every template call replaced by a quoted table name.
+    fn render(&self, adding: bool, schema: &str, source: impl Fn(&SourceRef) -> Result<String>) -> Result<String> {
+        self.parts
+            .iter()
+            .filter(|(only, _)| only.is_none_or(|only| only == adding))
+            .map(|(_, part)| match part {
+                Part::Sql(sql) => Ok(sql.clone()),
+                Part::Ref(name) => Ok(format!("{}.{}", quote(schema), quote(name))),
+                Part::Source(reference) => source(reference),
+                Part::This => Ok(format!("{}.{}", quote(schema), quote(&self.name))),
+            })
+            .collect()
+    }
+
+    /// Settles what the settings read so far mean.
+    fn settle(&mut self) -> Result<()> {
+        self.materialized = self.settings.materialized.unwrap_or(Materialization::Table);
+        self.incremental = self.settings.incremental()?;
+        self.full_refresh = self.settings.full_refresh;
+        Ok(())
+    }
 }
 
 /// A `source()` reference resolved to the table its pipeline lands.
@@ -269,17 +315,20 @@ impl ModelSet {
     }
 
     /// The model's SQL with every template call replaced by a quoted table
-    /// name.
+    /// name, for a build that fills its table.
     pub fn compile(&self, model: &Model) -> Result<String> {
-        model
-            .parts
-            .iter()
-            .map(|part| match part {
-                Part::Sql(sql) => Ok(sql.clone()),
-                Part::Ref(name) => Ok(format!("{}.{}", quote(&self.schema), quote(name))),
-                Part::Source(reference) => Ok(self.source_table(reference)?.quoted()),
-            })
-            .collect()
+        self.render(model, false)
+    }
+
+    /// The SQL of a build that adds to the table, for an incremental model.
+    pub fn compile_adding(&self, model: &Model) -> Result<Option<String>> {
+        model.incremental.as_ref().map(|_| self.render(model, true)).transpose()
+    }
+
+    fn render(&self, model: &Model, adding: bool) -> Result<String> {
+        model.render(adding, &self.schema, |reference| {
+            Ok(self.source_table(reference)?.quoted())
+        })
     }
 
     /// The tables and models a model reads, as `schema.name`: its `ref()`s,
@@ -588,10 +637,76 @@ pub fn parse(name: &str, path: &Path, text: &str) -> Result<Model> {
         ))
         .with_fix("Rename the file, for example `org_overview.sql`."));
     }
+    let within = |e: HaulError| at(e.message.clone()).with_fix(e.fix.clone().unwrap_or_default());
+    let unsupported = |written: String| {
+        at(format!("unsupported template {written}")).with_fix(
+            "A model has {{ source('clerk', 'organizations') }}, {{ ref('model_name') }}, {{ config(...) }}, {% if is_incremental() %} ... {% endif %} and, inside that, {{ this }}. Macros, variables and other tags need dbt.",
+        )
+    };
+
+    let mut parts: Vec<(Option<bool>, Part)> = Vec::new();
+    let mut depends_on = Vec::new();
+    let mut sources = Vec::new();
+    let mut settings = Settings::default();
+    // The file without its templates: its header, and whether it has any SQL.
+    let mut plain = String::new();
+    let mut only: Option<bool> = None;
+    let mut otherwise = false;
+    for piece in template::pieces(text).map_err(within)? {
+        match piece {
+            Piece::Text(sql) => {
+                plain.push_str(sql);
+                parts.push((only, Part::Sql(sql.to_string())));
+            }
+            Piece::Tag(tag) => {
+                let written: String = tag.split_whitespace().collect();
+                only = match (written.as_str(), only) {
+                    ("ifis_incremental()", None) => Some(true),
+                    ("ifnotis_incremental()", None) => Some(false),
+                    ("else", Some(adding)) if !otherwise => {
+                        otherwise = true;
+                        Some(!adding)
+                    }
+                    ("endif", Some(_)) => {
+                        otherwise = false;
+                        None
+                    }
+                    _ => return Err(unsupported(format!("{{% {tag} %}}"))),
+                };
+            }
+            Piece::Call(written) => {
+                if let Some(read) = template::config(written) {
+                    for (key, value) in read.map_err(within)? {
+                        settings.set(&key, &value).map_err(within)?;
+                    }
+                    continue;
+                }
+                let part = match written {
+                    "this" if only == Some(true) => Part::This,
+                    "this" => {
+                        return Err(at("{{ this }} is outside {% if is_incremental() %}".into()).with_fix(
+                            "The first build has no table to read yet. Put what reads it between {% if is_incremental() %} and {% endif %}.",
+                        ));
+                    }
+                    _ => call(written).ok_or_else(|| unsupported(format!("{{{{ {written} }}}}")))?,
+                };
+                match &part {
+                    Part::Ref(name) if !depends_on.contains(name) => depends_on.push(name.clone()),
+                    Part::Source(reference) if !sources.contains(reference) => sources.push(reference.clone()),
+                    _ => {}
+                }
+                plain.push_str(written);
+                parts.push((only, part));
+            }
+        }
+    }
+    if only.is_some() {
+        return Err(at("{% if is_incremental() %} is not closed".into()).with_fix("Close it with {% endif %}."));
+    }
+
     let mut description = None;
-    let mut materialized = Materialization::Table;
     let mut columns = IndexMap::new();
-    for line in text.lines() {
+    for line in plain.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -615,57 +730,49 @@ pub fn parse(name: &str, path: &Path, text: &str) -> Result<Model> {
         match key {
             "description" => description = Some(value.trim().to_string()),
             "materialized" => {
-                materialized = match value.trim() {
+                let written = match value.trim() {
                     "table" => Materialization::Table,
                     "view" => Materialization::View,
+                    "incremental" => {
+                        return Err(at("an incremental model says so in a config() call".into()).with_fix(
+                            "Write {{ config(materialized='incremental', unique_key='id') }} at the top of the file, where its other settings go too.",
+                        ));
+                    }
                     other => {
                         return Err(at(format!("unknown materialization {other:?}"))
                             .with_fix("Use `-- materialized: table` or `-- materialized: view`."));
                     }
+                };
+                if *settings.materialized.get_or_insert(written) != written {
+                    return Err(
+                        at("its header and its config() call name different materializations".into())
+                            .with_fix("Remove the `-- materialized:` line."),
+                    );
                 }
             }
             _ => {}
         }
     }
 
-    let mut parts = Vec::new();
-    let mut depends_on = Vec::new();
-    let mut sources = Vec::new();
-    let mut rest = text;
-    while let Some(open) = rest.find("{{") {
-        parts.push(Part::Sql(rest[..open].to_string()));
-        let close = rest[open..].find("}}").ok_or_else(|| {
-            at("unclosed {{".into()).with_fix("Close the template with }}, for example {{ ref('org_identity') }}.")
-        })?;
-        let inner = &rest[open + 2..open + close];
-        let part = call(inner).ok_or_else(|| {
-            at(format!("unsupported template {{{{{inner}}}}}")).with_fix(
-                "Read synced tables with {{ source('clerk', 'organizations') }} and other models with {{ ref('model_name') }}; nothing else is supported.",
-            )
-        })?;
-        match &part {
-            Part::Ref(name) if !depends_on.contains(name) => depends_on.push(name.clone()),
-            Part::Source(reference) if !sources.contains(reference) => sources.push(reference.clone()),
-            _ => {}
-        }
-        parts.push(part);
-        rest = &rest[open + close + 2..];
-    }
-    parts.push(Part::Sql(rest.to_string()));
-    if text.lines().all(|l| l.trim().is_empty() || l.trim().starts_with("--")) {
+    if plain.lines().all(|l| l.trim().is_empty() || l.trim().starts_with("--")) {
         return Err(at("the model has no SQL".into()).with_fix("Write one SELECT statement."));
     }
 
-    Ok(Model {
+    let mut model = Model {
         name: name.to_string(),
         path: path.to_path_buf(),
         description,
-        materialized,
+        materialized: Materialization::Table,
+        incremental: None,
+        full_refresh: None,
         columns,
         depends_on,
         sources,
+        settings,
         parts,
-    })
+    };
+    model.settle().map_err(within)?;
+    Ok(model)
 }
 
 /// SQL written like a model, such as a query to check, with its template calls
@@ -673,17 +780,7 @@ pub fn parse(name: &str, path: &Path, text: &str) -> Result<Model> {
 /// models directory; the warehouse reports what does not exist.
 pub fn compile_text(path: &Path, text: &str, schema: &str, sources: &Sources<'_>) -> Result<String> {
     let model = parse("query", path, text)?;
-    model
-        .parts
-        .iter()
-        .map(|part| {
-            Ok(match part {
-                Part::Sql(sql) => sql.clone(),
-                Part::Ref(name) => format!("{}.{}", quote(schema), quote(name)),
-                Part::Source(reference) => sources.resolve(reference)?.quoted(),
-            })
-        })
-        .collect()
+    model.render(false, schema, |reference| Ok(sources.resolve(reference)?.quoted()))
 }
 
 /// Loads every `.sql` file in `dir` and its subfolders, documents the models
@@ -712,14 +809,28 @@ pub fn load(dir: &Path, schema: &str, sources: &Sources<'_>) -> Result<ModelSet>
         }
         models.push(parse(&name, path, &std::fs::read_to_string(path)?)?);
     }
-    for (_, properties) in properties::load(dir)? {
-        for documented in properties.models {
+    for (path, properties) in properties::load(dir)? {
+        for mut documented in properties.models {
             if let Some(model) = models.iter_mut().find(|m| m.name == documented.name) {
+                configure(model, std::mem::take(&mut documented.config)).map_err(|e| {
+                    HaulError::validation(format!("{}: model {}: {}", path.display(), model.name, e.message))
+                        .with_fix(e.fix.unwrap_or_default())
+                })?;
                 document(model, documented);
             }
         }
     }
     ModelSet::new(schema, dir, models, sources)
+}
+
+/// Fills in the settings a model's own file does not make.
+fn configure(model: &mut Model, written: Map<String, Value>) -> Result<()> {
+    let mut settings = Settings::default();
+    for (key, value) in &written {
+        settings.set(key, value)?;
+    }
+    model.settings = std::mem::take(&mut model.settings).over(settings);
+    model.settle()
 }
 
 /// Fills in the descriptions a model's own header does not give.
@@ -797,6 +908,10 @@ pub struct ModelResult {
     /// Rows in the built table. None for a view, or when the model did not build.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<u64>,
+    /// Rows this build brought, when an incremental model added to its table.
+    /// None when it filled the table from nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows_loaded: Option<u64>,
     /// Build time in ms; 0 when the model never ran.
     pub duration_ms: u128,
     /// Problems that did not stop the build, such as a documented column the
@@ -844,8 +959,12 @@ pub struct CompiledModel {
     pub name: String,
     /// Whether it lands as a table or a view.
     pub materialized: Materialization,
-    /// The SQL, with every `ref()` and `source()` replaced by a table name.
+    /// The SQL, with every `ref()` and `source()` replaced by a table name. For
+    /// an incremental model, the SQL that fills its table.
     pub sql: String,
+    /// The SQL of a build that adds to the table, for an incremental model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incremental_sql: Option<String>,
     /// Tables and models it reads, as `schema.name`.
     pub reads: Vec<String>,
 }
@@ -860,6 +979,7 @@ pub fn compile_set(set: &ModelSet, select: &[String]) -> Result<Vec<CompiledMode
                 name: model.name.clone(),
                 materialized: model.materialized,
                 sql: set.compile(model)?,
+                incremental_sql: set.compile_adding(model)?,
                 reads: set.reads(model)?,
             })
         })
@@ -868,8 +988,9 @@ pub fn compile_set(set: &ModelSet, select: &[String]) -> Result<Vec<CompiledMode
 
 /// Runs models in order. `select` limits the run to named models; a model
 /// whose dependency failed in this run is skipped, and a model whose source
-/// table has not landed fails without running.
-pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Result<ModelsReport> {
+/// table has not landed fails without running. `full_refresh` fills incremental
+/// models from nothing, except those that say otherwise themselves.
+pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String], full_refresh: bool) -> Result<ModelsReport> {
     for name in select {
         if !set.models.iter().any(|m| &m.name == name) {
             let known: Vec<&str> = set.models.iter().map(|m| m.name.as_str()).collect();
@@ -895,6 +1016,7 @@ pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Resul
             status: "ok",
             started_at: Utc::now(),
             rows: None,
+            rows_loaded: None,
             duration_ms: 0,
             warnings: vec![],
             error: None,
@@ -909,11 +1031,21 @@ pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Resul
             let started = Instant::now();
             let outcome = set.compile(model).and_then(|sql| {
                 let reads = set.reads(model)?;
+                let adding = set.compile_adding(model)?;
+                let load = match (&model.incremental, &adding) {
+                    (Some(how), Some(sql)) => ModelLoad::Incremental {
+                        sql,
+                        how,
+                        refresh: model.full_refresh.unwrap_or(full_refresh),
+                    },
+                    _ if model.materialized == Materialization::View => ModelLoad::View,
+                    _ => ModelLoad::Table,
+                };
                 target.materialize(&ModelSpec {
                     schema: &set.schema,
                     name: &model.name,
                     sql: &sql,
-                    view: model.materialized == Materialization::View,
+                    load,
                     description: model.description.as_deref(),
                     columns: &model.columns,
                     reads: &reads,
@@ -923,6 +1055,7 @@ pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Resul
             match outcome {
                 Ok(built) => {
                     result.rows = built.rows;
+                    result.rows_loaded = built.rows_loaded;
                     result.warnings = built.warnings;
                 }
                 Err(error) => {
@@ -1143,7 +1276,10 @@ pipelines:
         for sql in [
             "select {{ source('a') }}",
             "select {{ source('a', 'b', 'c') }}",
-            "select {{ config(materialized='table') }}",
+            "select {{ var('x') }}",
+            "{% set x = 1 %} select 1",
+            "{% if is_incremental() %}{% if is_incremental() %} 1 {% endif %}{% endif %} select 1",
+            "{% if target.name == 'dev' %} select 1 {% endif %}",
             "select {{ ref('a',) }}",
             "select {{ ref(a) }}",
         ] {
@@ -1156,6 +1292,103 @@ pipelines:
         let config = config();
         let err = set(&config, vec![model("a", "select * from {{ source('nope', 'x') }}")]).unwrap_err();
         assert!(err.message.starts_with("a.sql: "), "{}", err.message);
+    }
+
+    #[test]
+    fn an_incremental_model_has_a_query_for_each_kind_of_build() {
+        let config = config();
+        let m = model(
+            "events",
+            "{{ config(materialized='incremental', unique_key='id') }}\n-- description: Every event.\n{# {{ var('gone') }} #}\n\
+             select * from {{ source('platform', 'public.events') }}\n\
+             {%- if is_incremental() %}\nwhere at > (select max(at) from {{ this }})\n\
+             {%- else %}\nwhere at > '2020-01-01' and kind in (select kind from {{ ref('kinds') }})\n{%- endif %}\norder by at",
+        );
+        assert_eq!(m.materialized, Materialization::Incremental);
+        assert_eq!(m.incremental.as_ref().unwrap().unique_key, ["id"]);
+        assert_eq!(
+            m.description.as_deref(),
+            Some("Every event."),
+            "a header can follow the call"
+        );
+        assert_eq!(m.depends_on, ["kinds"], "either branch counts");
+        let set = set(&config, vec![m, model("kinds", "select 1 as kind")]).unwrap();
+        let events = set.models.iter().find(|m| m.name == "events").unwrap();
+        let sql = |text: String| {
+            text.lines()
+                .filter(|l| !l.is_empty() && !l.starts_with("--"))
+                .collect::<Vec<_>>()
+                .join("|")
+        };
+        assert_eq!(
+            sql(set.compile(events).unwrap()),
+            r#"select * from "platform_public"."events"|where at > '2020-01-01' and kind in (select kind from "analytics"."kinds")|order by at"#
+        );
+        assert_eq!(
+            sql(set.compile_adding(events).unwrap().unwrap()),
+            r#"select * from "platform_public"."events"|where at > (select max(at) from "analytics"."events")|order by at"#
+        );
+        let kinds = set.models.iter().find(|m| m.name == "kinds").unwrap();
+        assert_eq!(set.compile_adding(kinds).unwrap(), None);
+
+        // `not` swaps the branches, and a table takes the one for a first build.
+        let table = model(
+            "t",
+            "select 1 {% if not is_incremental() %} as a {% else %} as b {% endif %}",
+        );
+        assert_eq!(
+            table.render(false, "s", |_| Ok(String::new())).unwrap().trim(),
+            "select 1  as a"
+        );
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_built_as_written_says_why() {
+        for (sql, says) in [
+            ("select * from {{ this }}", "is outside"),
+            ("{% if is_incremental() %} select 1", "is not closed"),
+            ("select {{ ref('a') }", "unclosed {{"),
+            ("{{ config(materialized='ephemeral') }} select 1", "cannot be"),
+            ("-- materialized: incremental\nselect 1", "config() call"),
+            (
+                "-- materialized: view\n{{ config(materialized='table') }} select 1",
+                "different",
+            ),
+            ("{{ config(materialized='table') }}\n-- description: x\n", "no SQL"),
+        ] {
+            let error = parse("x", Path::new("x.sql"), sql).unwrap_err();
+            assert!(
+                error.message.starts_with("x.sql: ") && error.message.contains(says),
+                "{error:?}"
+            );
+            assert!(error.fix.is_some_and(|fix| !fix.is_empty()), "{sql}");
+        }
+        let agreed = model("x", "-- materialized: view\n{{ config(materialized='view') }} select 1");
+        assert_eq!(agreed.materialized, Materialization::View);
+    }
+
+    #[test]
+    fn a_yml_file_sets_what_the_model_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        write("a.sql", "{{ config(unique_key='id') }} select 1 as id");
+        write("b.sql", "select 1 as id");
+        write(
+            "m.yml",
+            "models:\n  - name: a\n    config: { materialized: incremental, unique_key: other, tags: [x] }\n  \
+             - name: b\n    config: { materialized: view }\n",
+        );
+        let config = config();
+        let load = || load(dir.path(), "analytics", &Sources::new(&config, "local"));
+        let set = load().unwrap();
+        assert_eq!(set.models[0].incremental.as_ref().unwrap().unique_key, ["id"]);
+        assert_eq!(set.models[1].materialized, Materialization::View);
+        write("m.yml", "models: [{ name: b, config: { schema: marts } }]\n");
+        let error = load().unwrap_err();
+        assert!(
+            error.message.contains("m.yml: model b: a model cannot set `schema`"),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -1322,7 +1555,7 @@ pipelines:
             } else {
                 Ok(haul_core::destination::Materialized {
                     rows: Some(1),
-                    warnings: vec![],
+                    ..Default::default()
                 })
             }
         }
@@ -1345,12 +1578,12 @@ pipelines:
         )
         .unwrap();
         let target = Recorder::new("a", &[]);
-        let report = run(&set, &target, &[]).unwrap();
+        let report = run(&set, &target, &[], false).unwrap();
         assert!(!report.ok);
         let statuses: Vec<(&str, &str)> = report.models.iter().map(|m| (m.name.as_str(), m.status)).collect();
         assert_eq!(statuses, vec![("a", "failed"), ("b", "skipped"), ("c", "ok")]);
         assert_eq!(*target.calls.lock().unwrap(), vec!["a", "c"]);
-        assert!(run(&set, &target, &["zzz".into()]).is_err());
+        assert!(run(&set, &target, &["zzz".into()], false).is_err());
     }
 
     #[test]
@@ -1366,7 +1599,7 @@ pipelines:
         )
         .unwrap();
         let target = Recorder::new("", &[("identity", "organizations"), ("identity", "users")]);
-        let report = run(&set, &target, &[]).unwrap();
+        let report = run(&set, &target, &[], false).unwrap();
         let by_name = |n: &str| report.models.iter().find(|m| m.name == n).unwrap();
 
         let orgs = by_name("orgs");

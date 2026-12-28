@@ -124,11 +124,14 @@ enum Command {
     },
     /// Materialize SQL models in the warehouse.
     #[command(
-        after_long_help = "Examples:\n  haul build                     # every model\n  haul build -s org_overview     # one model\n  haul build -s +org_overview    # it and everything it reads\n  haul build -s org_identity+    # it and everything that reads it\n  haul build -s source:clerk+    # every model built from a source\n  haul build --exclude org_usage_daily"
+        after_long_help = "Examples:\n  haul build                     # every model\n  haul build -s org_overview     # one model\n  haul build -s +org_overview    # it and everything it reads\n  haul build -s org_identity+    # it and everything that reads it\n  haul build -s source:clerk+    # every model built from a source\n  haul build --exclude org_usage_daily\n  haul build --full-refresh -s org_usage_daily   # an incremental model, from nothing\n\nModels are .sql files with dbt's source(), ref(), config() and\nis_incremental(). See docs/models.md."
     )]
     Build {
         #[command(flatten)]
         selection: Selection,
+        /// Fill incremental models from nothing instead of adding to them.
+        #[arg(long, short = 'f')]
+        full_refresh: bool,
     },
     /// Run data tests: the project's own, and the ones haul derives from the
     /// keys, values and references it knows. Exits 1 when any fails.
@@ -571,7 +574,10 @@ async fn dispatch(cli: Cli, output: Output) -> haul_core::Result<u8> {
                 confirm,
             } => commands::pipeline::state_reset(&output, &cli.config, &pipeline, stream.as_deref(), confirm),
         },
-        Command::Build { selection } => commands::models::build(&output, &cli.config, &selection).await,
+        Command::Build {
+            selection,
+            full_refresh,
+        } => commands::models::build(&output, &cli.config, &selection, full_refresh).await,
         Command::Test { selection } => commands::tests::test(&output, &cli.config, &selection).await,
         Command::Alerts { command } => match command {
             AlertsCommand::Test => commands::alerts::test(&output, &cli.config).await,

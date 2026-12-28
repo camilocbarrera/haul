@@ -20,8 +20,8 @@ use chrono::Utc;
 use haul_core::batch::stamp_system_columns;
 use haul_core::context::{self, Binding, TableKind};
 use haul_core::destination::{
-    ContextSource, Destination, DestinationTable, ModelSpec, ModelTarget, StateUpdate, StreamTarget, StreamWriter,
-    WriteSummary,
+    ContextSource, Destination, DestinationTable, ModelLoad, ModelSpec, ModelTarget, StateUpdate, StreamTarget,
+    StreamWriter, WriteSummary,
 };
 use haul_core::metadata::{ColumnMeta, Format};
 use haul_core::schema::Column;
@@ -163,6 +163,7 @@ fn open_stream(
         source_description: Some("The app database."),
         stream: "public.events",
         run_id,
+        synced_at: Utc::now(),
         mode,
         tables,
     })
@@ -225,9 +226,27 @@ fn replace_soft_deletes_rows_missing_from_the_run(staging: Staging) {
     {
         let dest = f.open();
         f.write(&dest, WriteMode::Replace, &[1, 2, 3]);
+        drop(dest);
+        let conn = duckdb::Connection::open(&f.path).unwrap();
+        conn.execute_batch(
+            "create table first_run as select max(_haul_synced) as _haul_synced from platform_public.events",
+        )
+        .unwrap();
+        drop(conn);
+        let dest = f.open();
         let s2 = f.write(&dest, WriteMode::Replace, &[2, 3, 4]);
         assert_eq!(s2.rows_soft_deleted, 1);
     }
+    // A deleted row was written by the run that saw it gone, so whoever asks
+    // for rows written since the run before gets it too.
+    assert_eq!(
+        f.query(
+            "select count(*) from platform_public.events d, platform_public.events u \
+             where d.id = 1 and u.id = 4 and abs(epoch_ms(u._haul_synced) - epoch_ms(d._haul_synced)) < 50 \
+             and d._haul_synced > (select _haul_synced from first_run)"
+        ),
+        1
+    );
     assert_eq!(f.query("select count(*) from platform_public.events"), 4);
     assert_eq!(
         f.query("select count(*) from platform_public.events where _haul_deleted"),
@@ -531,7 +550,7 @@ fn models_read_the_warehouse_and_keep_their_docs(staging: Staging) {
         schema: "analytics",
         name: "event_count",
         sql,
-        view: false,
+        load: ModelLoad::Table,
         description: docs.then_some("How many events the app's database sent."),
         columns: if docs { &documented } else { &undocumented },
         reads: &[],
@@ -668,7 +687,7 @@ fn context_reads_documentation_lineage_and_freshness(staging: Staging) {
                 schema: "analytics",
                 name: "event_count",
                 sql: "select count(*) as n from platform_public.events where _haul_deleted is not true",
-                view: false,
+                load: ModelLoad::Table,
                 description: Some("How many events landed."),
                 columns: &none,
                 reads: &reads_events,
@@ -680,7 +699,7 @@ fn context_reads_documentation_lineage_and_freshness(staging: Staging) {
                 schema: "analytics",
                 name: "event_total",
                 sql: "select n from analytics.event_count",
-                view: true,
+                load: ModelLoad::View,
                 description: None,
                 columns: &none,
                 reads: &reads_count,
@@ -786,7 +805,7 @@ fn context_needs_a_catalog_and_old_catalogs_gain_lineage() {
                 schema: "analytics",
                 name: "thing_count",
                 sql: "select count(*) as n from main.things",
-                view: false,
+                load: ModelLoad::Table,
                 description: None,
                 columns: &IndexMap::new(),
                 reads: &reads,
@@ -860,7 +879,7 @@ fn a_failed_run_records_why_without_moving_freshness() {
                 schema: "analytics",
                 name: "constant",
                 sql: "select 1 as n",
-                view: false,
+                load: ModelLoad::Table,
                 description: None,
                 columns: &IndexMap::new(),
                 reads: &[],

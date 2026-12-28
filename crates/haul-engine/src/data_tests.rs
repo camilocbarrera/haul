@@ -23,6 +23,7 @@ use serde_json::{Map, Value};
 
 use crate::models::{self, ModelSet, SourceRef, Sources, quote};
 use crate::properties::{self, TableProperties};
+use crate::template::{self, literal, split};
 
 /// The tests that need no definition, as dbt ships them.
 const BUILT_IN: [&str; 4] = ["unique", "not_null", "accepted_values", "relationships"];
@@ -524,8 +525,9 @@ pub fn with_derived(mut defined: Vec<DataTest>, context: &WarehouseContext) -> V
     let derived: Vec<DataTest> = context
         .tables
         .iter()
-        .filter(|t| t.kind == TableKind::Synced)
-        .flat_map(|table| of_synced(context, table))
+        // A model has a key when it is built incrementally with one.
+        .filter(|t| t.kind == TableKind::Synced || !t.primary_key.is_empty())
+        .flat_map(|table| of_known(context, table))
         .filter(|derived| !defined.iter().any(|written| same(written, derived)))
         .collect();
     defined.retain(|t| t.enabled);
@@ -533,7 +535,7 @@ pub fn with_derived(mut defined: Vec<DataTest>, context: &WarehouseContext) -> V
     defined
 }
 
-fn of_synced(context: &WarehouseContext, table: &TableContext) -> Vec<DataTest> {
+fn of_known(context: &WarehouseContext, table: &TableContext) -> Vec<DataTest> {
     let live = live_rows(table);
     let test = |kind: &str, column: String, severity: Severity, query: String| DataTest {
         name: format!("{kind}_{}_{}_{}", table.schema, table.name, column.replace(", ", "_")),
@@ -543,7 +545,11 @@ fn of_synced(context: &WarehouseContext, table: &TableContext) -> Vec<DataTest> 
         path: None,
         severity,
         enabled: true,
-        models: vec![],
+        models: if table.kind == TableKind::Model {
+            vec![table.name.clone()]
+        } else {
+            vec![]
+        },
         sources: table
             .source
             .iter()
@@ -719,20 +725,10 @@ impl Settings {
                 break;
             };
             kept.push_str(before);
-            let arguments = call
-                .trim()
-                .strip_prefix("config")
-                .map(str::trim)
-                .and_then(|c| c.strip_prefix('('))
-                .and_then(|c| c.strip_suffix(')'));
-            match arguments {
-                Some(arguments) => {
-                    for argument in split(arguments) {
-                        let (key, value) = argument.split_once('=').ok_or_else(|| {
-                            HaulError::validation(format!("config({argument}) has no name"))
-                                .with_fix("Write config(severity='warn').")
-                        })?;
-                        settings.set(key.trim(), &literal(value))?;
+            match template::config(call) {
+                Some(read) => {
+                    for (key, value) in read? {
+                        settings.set(&key, &value)?;
                     }
                 }
                 None => kept.push_str(&format!("{{{{{call}}}}}")),
@@ -917,49 +913,6 @@ impl Custom {
         }
         sql.push_str(rest);
         Ok(sql)
-    }
-}
-
-/// Splits on commas that are not inside quotes or brackets.
-fn split(arguments: &str) -> Vec<String> {
-    let mut parts = vec![String::new()];
-    let (mut quoted, mut depth) = (None, 0_i32);
-    for c in arguments.chars() {
-        match (quoted, c) {
-            (Some(open), _) if c == open => quoted = None,
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quoted = Some(c),
-            (None, '(' | '[' | '{') => depth += 1,
-            (None, ')' | ']' | '}') => depth -= 1,
-            (None, ',') if depth == 0 => {
-                parts.push(String::new());
-                continue;
-            }
-            _ => {}
-        }
-        if let Some(part) = parts.last_mut() {
-            part.push(c);
-        }
-    }
-    parts
-        .into_iter()
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
-        .collect()
-}
-
-/// A template literal: quoted text, true, false, or anything else as text.
-fn literal(written: &str) -> Value {
-    let written = written.trim();
-    for quote in ['\'', '"'] {
-        if let Some(inner) = written.strip_prefix(quote).and_then(|w| w.strip_suffix(quote)) {
-            return Value::String(inner.to_string());
-        }
-    }
-    match written {
-        "true" | "True" => Value::Bool(true),
-        "false" | "False" => Value::Bool(false),
-        other => Value::String(other.to_string()),
     }
 }
 

@@ -36,7 +36,8 @@ group by o.id
 comments on the warehouse table and its columns, and rows in `_haul.columns`;
 see `docs/metadata.md`.
 
-Two template calls, and only these two:
+What a file can say in templates is small and fixed. These two are in most of
+them:
 
 - **`{{ source('name', 'table') }}`** reads a synced table. `name` is a source
   in haul.yaml; `table` is the table as `haul plan` lists it, `schema.table`
@@ -46,13 +47,81 @@ Two template calls, and only these two:
   and follows along if `schema_prefix` or `naming` changes.
 - **`{{ ref('name') }}`** reads another model and decides the run order.
 
+`{{ config(...) }}` says how a model is built, and an incremental one adds
+`{% if is_incremental() %}` and `{{ this }}`: see the next section. `{# ... #}`
+is a comment. Anything else, such as `{{ var(...) }}` or a macro, is an error.
+
 Checked before any SQL runs: unknown sources (with a "did you mean"), sources
 no pipeline lands in the models' destination, two pipelines landing the same
 source there, missing models and cycles. Checked before each model runs: every
 table it reads exists in the warehouse; if not, the model fails with the likely
 typo or the `haul sync` that lands it, and its dependents are skipped.
 
-Other notes:
+## Incremental models
+
+A table is rebuilt whole every time. When that takes too long, have each build
+add to it instead. The syntax is dbt's, and so are the results: the same file
+gives the same table in both.
+
+```sql
+{{ config(materialized='incremental', unique_key='id') }}
+
+select id, customer_id, total, _haul_deleted as deleted, _haul_synced as synced_at
+from {{ source('app', 'public.orders') }}
+{% if is_incremental() %}
+where _haul_synced > (select coalesce(max(synced_at), '1970-01-01') from {{ this }})
+{% endif %}
+```
+
+The first build runs without the part between `{% if is_incremental() %}` and
+`{% endif %}` and fills the table. Later ones run with it, `{{ this }}` being the
+table as it stands, and add what the query returns: a row whose `unique_key` is
+there already replaces the old one. `{% else %}` and
+`{% if not is_incremental() %}` work too.
+
+**Use `_haul_synced` to find what is new.** haul writes it on every row a sync
+touches, soft deletes included, so the model gets late rows, corrections and
+deletions, which a date from the source would miss. Four things to know:
+
+- Keep the `coalesce`. In an empty table `max` is null, nothing is later than
+  null, and the model would stay empty.
+- Keep `_haul_deleted` in the table and filter on it where you read. Filtering
+  it out in the model would leave a deleted row in place for good.
+- A table with no primary key at its source, such as a CSV file, has `_haul_id`
+  for a `unique_key`.
+- A model that joins two tables sees a row again when the table in its `where`
+  changes, not when the other one does.
+
+| Setting | Takes |
+|---|---|
+| `materialized` | `table` (default), `view` or `incremental` |
+| `unique_key` | a column, or a list of them: `['org_id', 'day']`. Without one, every row is added |
+| `incremental_strategy` | `delete+insert` (default) puts the new row in place of the old; `merge` updates it; `append` adds it beside |
+| `on_schema_change` | when the query returns other columns: `ignore` (default) leaves new ones out, `append_new_columns` adds them, `sync_all_columns` also drops and retypes, `fail` stops |
+| `merge_update_columns`, `merge_exclude_columns` | under `merge`, the only columns an update writes, or the ones it leaves alone |
+| `full_refresh` | `false` keeps a table that cannot be rebuilt from a `--full-refresh` |
+
+They go in the file, or under `config:` in the `.yml` file beside it, as in dbt;
+the file wins. haul does not read `dbt_project.yml`, so a setting made there has
+to move to one of the two. A setting haul does not have is an error, except those
+that change nothing about the rows, such as `tags` and `meta`.
+
+```sh
+haul build --full-refresh -s orders     # start over: the query or the past changed
+```
+
+**A changed query only applies to rows added from then on.** Rebuild the model
+with `--full-refresh` after changing it, and when the table it reads was emptied
+and synced again.
+
+haul warns, where dbt does not, when a build brings two rows with the same key
+(both land), a row with no key (it is added again every time), or a column that
+`ignore` left out. `haul test` checks that the key is unique and never empty,
+with nothing to write.
+
+A build is one transaction: one that fails leaves the table as it was.
+
+## Notes
 
 - Plain `schema.table` still works, but those models are not rebuilt after
   syncs and nothing checks the names.
@@ -65,12 +134,15 @@ Other notes:
   with the data tests: see `docs/tests.md`.
 - Macros, packages and general Jinja are out of scope on purpose. Projects that
   need them should use dbt on top of what haul lands.
+- `-- materialized: view` in the header does what `config(materialized='view')`
+  does. Use `config()` in a file dbt should read too.
 
 ## Running
 
 ```
 haul build                            # every model
 haul build -s org_overview            # only this one
+haul build --full-refresh             # incremental models from nothing too
 haul models list                      # run order, what each model reads
 haul models compile -s org_overview   # the SQL it would run, nothing built
 ```
