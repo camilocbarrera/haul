@@ -9,12 +9,13 @@ use serde::Serialize;
 use crate::error::{HaulError, Result};
 use crate::state::short_message;
 
-/// One table synced, one model built, or one pipeline that could not start.
+/// One table synced, one model built, one data test run, or one pipeline that
+/// could not start.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RunRecord {
     /// The run it belongs to; everything one run did shares it.
     pub run_id: String,
-    /// `sync` or `model`. Text rather than an enum, so an older haul can read
+    /// `sync`, `model` or `test`. Text rather than an enum, so an older haul can read
     /// back what a newer one recorded.
     pub kind: String,
     /// Pipeline name in haul.yaml. None for a model.
@@ -30,7 +31,10 @@ pub struct RunRecord {
     /// Warehouse name of the table or model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<String>,
-    /// `ok`, `failed` or `skipped`.
+    /// The data test, for one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test: Option<String>,
+    /// `ok`, `failed`, `skipped`, or `warned` for a test that only warns.
     pub status: String,
     /// How it ran: `incremental` or `full refresh` for a stream, `table` or
     /// `view` for a model.
@@ -51,6 +55,9 @@ pub struct RunRecord {
     /// Rows marked deleted because the source no longer has them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows_soft_deleted: Option<u64>,
+    /// What a data test found: the rows, or groups of rows, that break it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failures: Option<u64>,
     /// The error's code, as the CLI prints it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
@@ -70,6 +77,7 @@ impl RunRecord {
             stream: None,
             schema: None,
             table: None,
+            test: None,
             status: status.to_string(),
             mode: None,
             started_at,
@@ -77,6 +85,7 @@ impl RunRecord {
             rows_read: None,
             rows_written: None,
             rows_soft_deleted: None,
+            failures: None,
             error_code: None,
             error: None,
         }
@@ -99,6 +108,9 @@ pub struct RunFilter {
     pub pipeline: Option<String>,
     /// Only what did not end `ok`.
     pub failed: bool,
+    /// Only `sync`, `model` or `test`. Without one, tests that passed are left
+    /// out: a run of the tests would push the syncs off the page.
+    pub kind: Option<String>,
     /// At most this many, newest first.
     pub limit: usize,
 }

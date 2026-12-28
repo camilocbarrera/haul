@@ -659,6 +659,7 @@ impl ModelTarget for DuckDbDestination {
             source_table: None,
             description: model.description.map(str::to_string),
             primary_key: vec![],
+            append_only: false,
             reads: model.reads.to_vec(),
             columns: output
                 .iter()
@@ -718,6 +719,16 @@ impl ModelTarget for DuckDbDestination {
             Some(count)
         };
         Ok(Materialized { rows, warnings })
+    }
+
+    fn count_rows(&self, query: &str) -> Result<u64> {
+        // The query sits on its own lines, so one ending in a comment still
+        // closes.
+        self.warehouse_connection()?
+            .query_row(&format!("SELECT count(*) FROM (\n{query}\n) AS found"), [], |r| {
+                r.get(0)
+            })
+            .map_err(|e| HaulError::validation(format!("the query failed: {e}")).with_source(e))
     }
 
     fn tables(&self) -> Result<Vec<(String, String)>> {

@@ -8,7 +8,7 @@ Fast, agent-operated data movement. A single Rust binary that discovers a source
 - **Primitives over one-offs.** New behavior lands as a reusable type in `haul-core` or as a trait implementation in a source or destination crate. Tests live next to the primitive.
 - **System columns are a preset, not a constant.** `SystemColumns::preset(Preset::Haul)` gives `_haul_synced`, `_haul_deleted`, `_haul_id`, `_haul_index`. `Preset::Fivetran` swaps the prefix so models from a Fivetran migration run unchanged. Never write a prefixed column name inline.
 - **Connectors haul ships are compiled in.** `haul_source_rest::builtin` embeds the manifests in `connectors/`, so a project writes `connector: clerk` and needs no file; `haul connector eject` writes one out for a project that must change it. A new built-in is one entry in that list, and the test compiles every one.
-- **Models stay small: `source()` and `ref()`, nothing more.** No macros, no Jinja, no test framework. When a project needs those it needs dbt, and haul should hand off to dbt rather than grow into it.
+- **haul reads dbt's file formats and a small, fixed set of its template calls. It does not try to be dbt.** Models have `source()` and `ref()`; data tests have dbt's `data_tests:` YAML, SELECT queries under `tests/` and `{% test %}` blocks with `config()`. The formats are dbt's so a project can move either way, and a test's result must match dbt's on the same file. No macros, no packages, no general Jinja: a project that needs those runs dbt on top of what haul lands. Anything in a dbt file that would change a result and haul does not support is an error, never ignored.
 - **Context is read back, never guessed.** `haul status`, `haul history`, `haul search`, `haul describe` and `haul check` read the `_haul` catalog through `WarehouseReader`, which writes nothing; ranking, staleness and query review are pure functions in `haul_core::context`. New checks are rules there with a stable `rule` name, and `haul mcp` serves search, describe and check as MCP tools over stdio, under the same names, with no second implementation.
 - **What lands is decided in haul.yaml, once, for every source.** `ColumnSelection` (`select`, `exclude`, `hash`) is applied at plan time, so a database is never asked for a column that does not land, and again on every batch in the engine, so a source that reads whole records cannot land one either. A source never implements selection itself. A stream setting haul does not know is an error, never ignored: a misspelled `exclude` would land the column.
 - **Metadata travels with the data.** Descriptions and semantics (`ColumnMeta`: pii, unit, format, values, references) come from the source, connector docs and haul.yaml, and land as warehouse comments and `_haul` catalog rows. Semantics are a closed set; add a variant rather than free text.
@@ -36,7 +36,7 @@ crates/
                          completions and man pages, signal handling; tests/cli.rs runs the binary against the contract
 web/lineage/             the page `haul lineage --out lineage.html` writes: React, built into crates/haul-cli/assets/lineage.html, which is committed
 connectors/              REST manifests (clerk.yaml, autumn.yaml, pokeapi.yaml), their docs (clerk.docs.yaml, from OpenAPI) and tests/cassettes, tests/snapshots
-docs/                    manifest reference, files, sync modes, columns (selection, hashing, personal data), destinations, metadata, context, lineage, mcp, schedules, install, system columns and naming, CLI contract, manifest requirements
+docs/                    manifest reference, files, sync modes, data tests, columns (selection, hashing, personal data), destinations, metadata, context, lineage, mcp, schedules, install, system columns and naming, CLI contract, manifest requirements
 examples/                a project that runs with no credentials: PokéAPI and CSV files, with models over both
 .github/assets/          the banner, social preview and screenshots; src/banner.html draws the first two and src/render.sh writes them
 scripts/                 check.sh (the gate, run locally before every push), fetch-libduckdb.sh (checksum-pinned), install.sh (from a release), seed-test-db.sql
@@ -56,6 +56,7 @@ haul discover platform --json    # against a configured source
 haul plan platform_to_local
 haul sync platform_to_local --json
 haul build                  # rebuild SQL models in the warehouse
+haul test                   # data tests: the project's own and the ones haul derives
 haul connector validate connectors/clerk.yaml
 haul connector test connectors/clerk.yaml --http replay   # offline, no secrets
 cd examples && haul sync files_to_local && haul build     # the example, no credentials

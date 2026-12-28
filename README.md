@@ -54,6 +54,11 @@ minutes, models rebuilt as part of the run.
 - **SQL files** with `source()` and `ref()`, rebuilt after the syncs they read
   and selected the way dbt selects them ([docs](docs/models.md)).
 
+**Tests data**
+- **Keys, documented values and references** are checked with nothing to write,
+  and your own tests use dbt's format, so the same files run in both
+  ([docs](docs/tests.md)).
+
 **Keeps personal data out**
 - **Column selection** in haul.yaml: what lands, what lands hashed, and
   `pii: strict` to stop anything nobody decided on ([docs](docs/columns.md)).
@@ -92,6 +97,7 @@ cp .env.example .env            # fill in the credentials, never commit them
 haul doctor                     # every source and destination
 haul sync app_to_local          # move data
 haul build                      # materialize the SQL models
+haul test                       # check what landed
 ```
 
 `haul connector list` shows the connectors that need no file. Once pipelines

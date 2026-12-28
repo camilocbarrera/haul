@@ -130,6 +130,15 @@ enum Command {
         #[command(flatten)]
         selection: Selection,
     },
+    /// Run data tests: the project's own, and the ones haul derives from the
+    /// keys, values and references it knows. Exits 1 when any fails.
+    #[command(
+        after_long_help = "Examples:\n  haul test                                 # everything\n  haul test -s org_overview                 # the tests on one model\n  haul test -s source:clerk                 # the tests on what a source lands\n  haul test -s unique_org_overview_org_id   # one test\n  haul history --failed                     # what failed before\n\nTests are written as in dbt: `data_tests:` in a .yml file beside the models,\nand .sql files under tests/. See docs/tests.md."
+    )]
+    Test {
+        #[command(flatten)]
+        selection: Selection,
+    },
     /// What each pipeline last synced, which models a sync left stale, and
     /// which streams failed.
     #[command(
@@ -140,17 +149,20 @@ enum Command {
         target: ContextTarget,
     },
     /// What past runs did, newest first: rows, time and errors for each table
-    /// synced and model built.
+    /// synced and model built, and the data tests that did not pass.
     #[command(
-        after_long_help = "Examples:\n  haul history\n  haul history --failed                      # what went wrong, and when\n  haul history --pipeline app_to_local --limit 100\n\nThe same rows are a plain table, _haul.runs, for any SQL tool."
+        after_long_help = "Examples:\n  haul history\n  haul history --failed                      # what went wrong, and when\n  haul history --pipeline app_to_local --limit 100\n  haul history --kind test                   # data tests, passed ones too\n\nThe same rows are a plain table, _haul.runs, for any SQL tool."
     )]
     History {
         /// Only this pipeline's runs.
         #[arg(long)]
         pipeline: Option<String>,
-        /// Only what failed or was skipped.
+        /// Only what failed, was skipped, or warned.
         #[arg(long)]
         failed: bool,
+        /// Only syncs, models or data tests.
+        #[arg(long)]
+        kind: Option<RunKind>,
         /// How many rows to return.
         #[arg(long, default_value_t = 20)]
         limit: usize,
@@ -397,6 +409,25 @@ pub(crate) enum HttpModeArg {
     Replay,
 }
 
+/// What a row of `haul history` is about.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum RunKind {
+    Sync,
+    Model,
+    Test,
+}
+
+impl RunKind {
+    /// The `kind` its rows have in `_haul.runs`.
+    fn name(self) -> &'static str {
+        match self {
+            RunKind::Sync => "sync",
+            RunKind::Model => "model",
+            RunKind::Test => "test",
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -530,16 +561,19 @@ async fn dispatch(cli: Cli, output: Output) -> haul_core::Result<u8> {
             } => commands::pipeline::state_reset(&output, &cli.config, &pipeline, stream.as_deref(), confirm),
         },
         Command::Build { selection } => commands::models::build(&output, &cli.config, &selection),
+        Command::Test { selection } => commands::tests::test(&output, &cli.config, &selection),
         Command::Status { target } => commands::context::status(&output, &cli.config, &target),
         Command::History {
             pipeline,
             failed,
+            kind,
             limit,
             target,
         } => {
             let filter = haul_core::history::RunFilter {
                 pipeline,
                 failed,
+                kind: kind.map(|k| k.name().to_string()),
                 limit,
             };
             commands::context::history(&output, &cli.config, &target, &filter)

@@ -7,6 +7,7 @@ pub(crate) mod mcp;
 pub(crate) mod models;
 pub(crate) mod pipeline;
 pub(crate) mod schedule;
+pub(crate) mod tests;
 
 use std::path::Path;
 

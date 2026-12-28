@@ -686,6 +686,240 @@ fn a_pipeline_that_cannot_start_is_recorded_until_it_runs() {
     );
 }
 
+/// A project with every kind of test in it, some of which fail.
+fn project_with_tests(dir: &Path) {
+    project_with_files(dir);
+    let config = std::fs::read_to_string(dir.join("haul.yaml")).unwrap().replace(
+        "    destination: local\nmodels:",
+        "    destination: local\n    streams:\n      trainers:\n        primary_key: [trainer]\n        \
+         columns:\n          region:\n            values: [kanto]\nmodels:",
+    );
+    std::fs::write(dir.join("haul.yaml"), config).unwrap();
+    std::fs::create_dir_all(dir.join("models/marts")).unwrap();
+    std::fs::write(
+        dir.join("models/marts/top_regions.sql"),
+        "select region from {{ ref('badges_by_region') }}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("models/schema.yml"),
+        r#"version: 2
+models:
+  - name: badges_by_region
+    description: Badges per region.
+    config:
+      tags: [daily]
+    columns:
+      - name: region
+        description: Where the trainer is from.
+        data_tests:
+          - unique
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [kanto]
+      - name: badges
+        tests:
+          - at_least:
+              min: 6
+              config:
+                severity: warn
+          - not_nul
+  - name: top_regions
+    columns:
+      - name: region
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('badges_by_region')
+                field: region
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("tests/generic")).unwrap();
+    std::fs::write(
+        dir.join("tests/generic/at_least.sql"),
+        "{% test at_least(model, column_name, min=0) %}\n\
+         select * from {{ model }} where {{ column_name }} < {{ min }}\n{% endtest %}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("tests/nobody_joined_late.sql"),
+        "{{ config(severity='warn') }}\n\
+         select * from {{ source('files', 'trainers') }} where joined_on > date '2026-02-01' -- the cutoff\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn tests_come_from_metadata_yaml_and_sql() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_tests(dir.path());
+    json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+
+    let doc = json(haul(dir.path()).arg("test"), 1);
+    let result = |name: &str| {
+        doc["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("no test {name}: {doc:#}"))
+    };
+    let status = |name: &str| {
+        (
+            result(name)["status"].as_str().unwrap(),
+            result(name)["failures"].as_u64(),
+        )
+    };
+    // Written in YAML.
+    assert_eq!(status("unique_badges_by_region_region"), ("pass", Some(0)));
+    assert_eq!(status("not_null_badges_by_region_region"), ("pass", Some(0)));
+    assert_eq!(status("accepted_values_badges_by_region_region"), ("fail", Some(1)));
+    assert_eq!(status("relationships_top_regions_region"), ("pass", Some(0)));
+    // Defined in the project, and written as a query.
+    assert_eq!(status("at_least_badges_by_region_badges"), ("warn", Some(1)));
+    assert_eq!(status("nobody_joined_late"), ("warn", Some(1)));
+    // Derived from what haul.yaml says about the synced table.
+    assert_eq!(status("unique_files_trainers_trainer"), ("pass", Some(0)));
+    assert_eq!(status("not_null_files_trainers_trainer"), ("pass", Some(0)));
+    assert_eq!(status("accepted_values_files_trainers_region"), ("warn", Some(1)));
+    // A test that does not exist is reported, and hides none of the others.
+    let typo = result("not_nul_badges_by_region_badges");
+    assert_eq!(typo["status"], "error", "{doc:#}");
+    assert_eq!(typo["error"]["fix"], "Did you mean not_null?", "{doc:#}");
+    let counts = ["passed", "warned", "failed", "errored"].map(|c| doc[c].as_u64().unwrap());
+    assert_eq!(counts, [5, 3, 1, 1], "{doc:#}");
+
+    // The query is there to look at the rows; the rows themselves are not.
+    let failed = result("accepted_values_badges_by_region_region");
+    assert!(failed["sql"].as_str().unwrap().contains("NOT IN ('kanto')"), "{failed}");
+    assert!(!doc.to_string().contains("johto"), "a report carries no data: {doc:#}");
+
+    let history = json(haul(dir.path()).args(["history", "--failed"]), 0);
+    let kept: Vec<&str> = history["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["kind"] == "test")
+        .map(|r| r["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept.len(), 5, "what warned, failed and could not run: {history:#}");
+    let syncs = json(haul(dir.path()).args(["history", "--kind", "sync"]), 0);
+    assert_eq!(syncs["runs"].as_array().unwrap().len(), 1, "{syncs:#}");
+    let described = json(haul(dir.path()).args(["describe", "badges_by_region"]), 0);
+    assert_eq!(described["table"]["description"], "Badges per region.", "{described:#}");
+}
+
+#[test]
+fn one_file_that_cannot_be_read_hides_no_other_test() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_tests(dir.path());
+    json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+    let tests = dir.path().join("tests");
+    std::fs::write(tests.join("helper.sql"), "{% macro one() %} 1 {% endmacro %}\n").unwrap();
+    std::fs::write(
+        tests.join("capped.sql"),
+        "{{ config(error_if='>10') }} select * from {{ ref('badges_by_region') }}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tests.join("commented.sql"),
+        "{# {% if %} in a comment is no template code #}\nselect * from {{ ref('badges_by_region') }} where badges < 0;\n",
+    )
+    .unwrap();
+    let doc = json(haul(dir.path()).arg("test"), 1);
+    let status = |name: &str| {
+        doc["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .map(|t| t["status"].as_str().unwrap().to_string())
+    };
+    assert_eq!(status("helper").as_deref(), Some("error"), "{doc:#}");
+    assert_eq!(status("capped").as_deref(), Some("error"), "{doc:#}");
+    assert_eq!(status("commented").as_deref(), Some("pass"), "{doc:#}");
+    assert_eq!(doc["passed"], 6, "{doc:#}");
+}
+
+#[test]
+fn a_written_test_replaces_the_derived_one_and_can_switch_it_off() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_tests(dir.path());
+    json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+    std::fs::write(
+        dir.path().join("models/sources.yml"),
+        "sources:\n  - name: files\n    tables:\n      - name: trainers\n        columns:\n          \
+         - name: trainer\n            data_tests:\n              - unique: { name: one_row_each }\n          \
+         - name: region\n            data_tests:\n              \
+         - accepted_values: { arguments: { values: [kanto] }, config: { enabled: false } }\n",
+    )
+    .unwrap();
+    let doc = json(haul(dir.path()).args(["test", "-s", "source:files"]), 0);
+    let mut names: Vec<&str> = doc["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["nobody_joined_late", "not_null_files_trainers_trainer", "one_row_each"]
+    );
+}
+
+#[test]
+fn an_append_stream_may_repeat_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    let config = std::fs::read_to_string(dir.path().join("haul.yaml")).unwrap().replace(
+        "    destination: local\nmodels:",
+        "    destination: local\n    streams:\n      trainers:\n        primary_key: [trainer]\n        \
+         write: append\nmodels:",
+    );
+    std::fs::write(dir.path().join("haul.yaml"), config).unwrap();
+    for _ in 0..2 {
+        json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+    }
+    let described = json(haul(dir.path()).args(["describe", "files.trainers"]), 0);
+    assert_eq!(described["table"]["append_only"], true, "{described:#}");
+    let doc = json(haul(dir.path()).arg("test"), 0);
+    assert_eq!(doc["passed"], 1, "present, and not unique by design: {doc:#}");
+}
+
+#[test]
+fn tests_are_selected_by_model_source_and_name() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_tests(dir.path());
+    json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+    let names = |args: &[&str], code: i32| -> Vec<String> {
+        let doc = json(haul(dir.path()).arg("test").args(args), code);
+        let mut names: Vec<String> = doc["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&["-s", "top_regions"], 0), ["relationships_top_regions_region"]);
+    assert_eq!(
+        names(&["-s", "source:files", "--exclude", "nobody_joined_late"], 0),
+        [
+            "accepted_values_files_trainers_region",
+            "not_null_files_trainers_trainer",
+            "unique_files_trainers_trainer"
+        ]
+    );
+    assert_eq!(names(&["-s", "nobody_joined_late"], 0), ["nobody_joined_late"]);
+    assert_eq!(names(&["-s", "badges_by_region+"], 1).len(), 6);
+    json(haul(dir.path()).args(["test", "-s", "top_region"]), 3);
+    json(haul(dir.path()).args(["test", "-s", "source:clerk"]), 3);
+}
+
 #[test]
 fn a_sync_whose_model_failed_is_not_ok() {
     let dir = tempfile::tempdir().unwrap();

@@ -98,6 +98,9 @@ pub struct TableContext {
     /// Primary key columns, when it has a key.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub primary_key: Vec<String>,
+    /// Rows are only ever added, so the same key can appear more than once.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub append_only: bool,
     /// When the pipeline that writes it last committed (UTC), for synced tables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_synced_at: Option<String>,
@@ -888,6 +891,7 @@ mod tests {
             source_description: None,
             source_table: None,
             primary_key: vec![],
+            append_only: false,
             last_synced_at: None,
             built_at: None,
             stale: None,

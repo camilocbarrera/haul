@@ -8,6 +8,7 @@ use haul_core::error::HaulError;
 use haul_core::history::RunRecord;
 use haul_core::run::new_run_id;
 
+use crate::data_tests::TestsReport;
 use crate::models::{Materialization, ModelsReport};
 use crate::run::{RunReport, StreamResult};
 
@@ -79,6 +80,36 @@ pub fn of_models(report: &ModelsReport) -> Vec<RunRecord> {
                 ..RunRecord::new(&run_id, "model", model.status, model.started_at)
             }
             .with_error(model.error.as_ref())
+        })
+        .collect()
+}
+
+/// One record per data test, under a run id of their own.
+pub fn of_tests(report: &TestsReport) -> Vec<RunRecord> {
+    let Some(first) = report.tests.first() else {
+        return vec![];
+    };
+    let run_id = new_run_id(first.started_at);
+    report
+        .tests
+        .iter()
+        .map(|test| {
+            let status = match test.status {
+                "pass" => "ok",
+                "warn" => "warned",
+                _ => "failed",
+            };
+            let (schema, table) = test.table.as_deref().and_then(|t| t.split_once('.')).unzip();
+            RunRecord {
+                schema: schema.map(str::to_string),
+                table: table.map(str::to_string),
+                test: Some(test.name.clone()),
+                mode: Some(test.kind.clone()),
+                duration_ms: u64::try_from(test.duration_ms).ok(),
+                failures: test.failures,
+                ..RunRecord::new(&run_id, "test", status, test.started_at)
+            }
+            .with_error(test.error.as_ref())
         })
         .collect()
 }

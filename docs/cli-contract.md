@@ -75,10 +75,11 @@ haul schedule list
 haul state get <pipeline>
 haul state reset <pipeline> [--stream s] --confirm
 haul build [--select s ...] [--exclude s ...]
+haul test [--select s ...] [--exclude s ...]
 haul models list [--select s ...] [--exclude s ...]
 haul models compile [--select s ...] [--exclude s ...]
 haul status [--destination d | --warehouse md:<db>|file]
-haul history [--pipeline p] [--failed] [--limit N] [--destination d | --warehouse md:<db>|file]
+haul history [--pipeline p] [--failed] [--kind sync|model|test] [--limit N] [--destination d | --warehouse md:<db>|file]
 haul search <words ...> [--limit N] [--destination d | --warehouse md:<db>|file]
 haul describe <table> [--destination d | --warehouse md:<db>|file]
 haul lineage [<table>] [--out <file.html|.md|.mmd|.json>] [--destination d | --warehouse md:<db>|file]
@@ -135,6 +136,12 @@ what it reads, `name+` for what reads it, `source:<name>[.<table>]` for the
 models built from a source. A selector that matches no model exits 3 with the
 names it could have meant. `models compile` prints the SQL with every `ref()`
 and `source()` resolved and opens no warehouse. See `docs/models.md`.
+
+`test` runs data tests and exits 1 when one fails or cannot run; a test that
+only warns keeps 0. `--select` and `--exclude` take a test's name, a model with
+its `+` neighbours, or `source:<name>[.<table>]` for the tests on what a source
+lands. The report carries counts and the query that finds the bad rows, never
+the rows. See `docs/tests.md`.
 
 `status`, `history`, `search`, `describe` and `check` open the warehouse read-only and
 write nothing, so a read-only token works; `--warehouse` needs no haul.yaml.

@@ -139,8 +139,8 @@ the same transaction as the data.
 | Table | One row per | Holds |
 |---|---|---|
 | `_haul.sources` | source | description |
-| `_haul.tables` | synced table or model | kind, pipeline, source, source table, description, primary key, and for models what they read (`reads`, a JSON array) and when they last ran (`built_at`) |
-| `_haul.runs` | table synced or model built, per run | status, rows, time and error (`docs/context.md`) |
+| `_haul.tables` | synced table or model | kind, pipeline, source, source table, description, primary key, and for models what they read (`reads`, a JSON array) and when they last ran (`built_at`); `append_only` when a key can repeat |
+| `_haul.runs` | table synced, model built or data test, per run | status, rows, time and error (`docs/context.md`) |
 | `_haul.columns` | column | position, destination and canonical type, source column and type, description, pii, unit, format, allowed values, `refers_to`, primary key and system flags |
 
 Rows are rewritten only when a table's metadata fingerprint changes, so a

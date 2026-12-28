@@ -49,6 +49,9 @@ pub struct ModelsConfig {
     /// Directory of `.sql` files, relative to haul.yaml.
     #[serde(default = "ModelsConfig::default_path")]
     pub path: String,
+    /// Directory of data tests written in SQL, relative to haul.yaml.
+    #[serde(default = "ModelsConfig::default_tests")]
+    pub tests: String,
     /// Schema the models land in.
     #[serde(default = "ModelsConfig::default_schema")]
     pub schema: String,
@@ -72,6 +75,9 @@ pub enum Rebuild {
 impl ModelsConfig {
     fn default_path() -> String {
         "models".into()
+    }
+    fn default_tests() -> String {
+        "tests".into()
     }
     fn default_schema() -> String {
         "analytics".into()

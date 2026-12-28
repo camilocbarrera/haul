@@ -9,6 +9,17 @@ never break.
 
 ### Added
 
+- **`haul test`.** Data tests from three places: what haul knows about a synced
+  table (its key, documented values and references), `data_tests:` in `.yml`
+  files beside the models, and SQL under `tests/`, `{% test %}` blocks included.
+  The formats are dbt's, so the same files run in both. Results are kept in
+  `_haul.runs`. See `docs/tests.md`.
+- `haul history --kind sync|model|test`. Tests that passed are listed only with
+  `--kind test`.
+- `haul describe` says when a table is `append_only`, so its key can repeat.
+- Models can sit in subfolders, and take descriptions from the same `.yml`
+  files. Files in subfolders were skipped without a word before, so a project
+  that has some will now build them.
 - **Run history.** Every sync and build appends what it did to `_haul.runs`, a
   plain table: status, rows, time and error for each table and model.
   `haul history` reads it back, `--failed` shows only what went wrong. See
