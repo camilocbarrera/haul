@@ -35,9 +35,52 @@ pub struct HaulConfig {
     /// The `models:` section, absent when the project has no SQL models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<ModelsConfig>,
+    /// The `alerts:` section: who is told when something breaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerts: Option<AlertsConfig>,
     /// Directory relative paths in the file resolve against.
     #[serde(skip)]
     pub base_dir: PathBuf,
+}
+
+/// Where haul says that a sync, a model or a data test broke, or works again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlertsConfig {
+    /// A webhook that takes a POST, as a `${secret:NAME}` reference: whoever
+    /// has the address can post to it.
+    pub url: String,
+    /// Which runs are worth a message.
+    #[serde(default)]
+    pub when: AlertWhen,
+}
+
+/// Which runs send an alert.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertWhen {
+    /// One that breaks something, or fixes what was broken.
+    #[default]
+    Change,
+    /// Every one with a failure in it, and one that fixes something.
+    Every,
+}
+
+/// Keys haul.yaml takes at the top.
+const SECTIONS: [&str; 6] = ["version", "sources", "destinations", "pipelines", "models", "alerts"];
+
+/// Refuses a section one typo away from a real one. An `alert:` that is read
+/// past would look like alerts that are on.
+fn check_sections(raw: &str) -> Result<()> {
+    let document: serde_json::Value = crate::yaml::from_str(raw)?;
+    let keys = document.as_object().into_iter().flat_map(|map| map.keys());
+    for key in keys.filter(|k| !SECTIONS.contains(&k.as_str()) && !k.starts_with("x-")) {
+        if let Some(near) = crate::suggest::closest(key, SECTIONS) {
+            return Err(HaulError::config(format!("haul.yaml has no section `{key}`"))
+                .with_fix(format!("Did you mean `{near}`? A key of your own can start with `x-`.")));
+        }
+    }
+    Ok(())
 }
 
 /// SQL models: `.sql` files materialized in the warehouse after syncs.
@@ -527,6 +570,7 @@ impl HaulConfig {
     /// Parses and validates YAML. Placeholders stay unresolved.
     pub fn parse(raw: &str) -> Result<Self> {
         let config: HaulConfig = crate::yaml::from_str(raw)?;
+        check_sections(raw)?;
         config.validate()?;
         Ok(config)
     }
@@ -636,6 +680,16 @@ impl HaulConfig {
         if self.version != 1 {
             return Err(
                 HaulError::config(format!("unsupported config version {}", self.version)).with_fix("Set `version: 1`."),
+            );
+        }
+        if let Some(alerts) = &self.alerts
+            && placeholder_names(&alerts.url).is_empty()
+        {
+            // Never the value: it is a credential.
+            return Err(
+                HaulError::config("`alerts.url` must be a reference, not the address itself").with_fix(
+                    "Write `url: ${secret:HAUL_ALERTS_URL}` and set the variable in the environment or `.env`.",
+                ),
             );
         }
         for (name, pipeline) in &self.pipelines {

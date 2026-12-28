@@ -9,6 +9,7 @@ use haul_core::error::{HaulError, Result, exit};
 use haul_engine::models::{self, ModelSet, ModelsReport, SourceRef, Sources};
 use haul_engine::{build_destination, history};
 
+use super::alerts::Watch;
 use crate::Selection;
 use crate::output::{Output, table};
 
@@ -35,38 +36,37 @@ fn model_set(config: &HaulConfig, settings: &ModelsConfig) -> Result<ModelSet> {
     )
 }
 
-fn run_set(set: &ModelSet, destination: &dyn Destination, select: &[String]) -> Result<ModelsReport> {
+fn run_set(
+    set: &ModelSet,
+    destination: &dyn Destination,
+    select: &[String],
+    watch: &mut Watch,
+) -> Result<ModelsReport> {
     let target = destination
         .model_target()
         .ok_or_else(|| HaulError::unsupported(format!("destination {} cannot run SQL models", destination.kind())))?;
     let report = tokio::task::block_in_place(|| models::run(set, target, select))?;
-    history::record(destination, &history::of_models(&report));
+    keep(&report, destination, watch);
     Ok(report)
 }
 
-/// Rebuilds the models a successful sync of `pipeline` made stale. `None` when
-/// models rebuild manually, run elsewhere, or none read this pipeline. Problems
-/// come back inside the report so the sync's own report still prints.
-pub(crate) fn after_sync(config: &HaulConfig, destination: &dyn Destination, pipeline: &str) -> Option<ModelsReport> {
-    let settings = config.models.as_ref()?;
-    let lands_here = config.pipelines.get(pipeline)?.destination == settings.destination;
-    if settings.rebuild == Rebuild::Manual || !lands_here {
-        return None;
-    }
-    let outcome = model_set(config, settings).and_then(|set| {
-        let affected = set.affected_by(pipeline);
-        if affected.is_empty() {
-            return Ok(None);
-        }
-        run_set(&set, destination, &affected).map(Some)
-    });
-    outcome.unwrap_or_else(|e| Some(ModelsReport::failed(&settings.schema, e)))
+fn keep(report: &ModelsReport, destination: &dyn Destination, watch: &mut Watch) {
+    let records = history::of_models(report);
+    history::record(destination, &records);
+    watch.saw(records);
 }
 
-/// Rebuilds what a batch of successful syncs made stale, in one pass, so a
-/// model fed by two of them is built once. `None` when models rebuild
-/// manually, run in another destination, or none read these pipelines.
-pub(crate) fn after_syncs(config: &HaulConfig, pipelines: &[String]) -> Option<ModelsReport> {
+/// Rebuilds what successful syncs of `pipelines` made stale, in one pass, so a
+/// model fed by two of them is built once. `None` when models rebuild manually,
+/// run in another destination, or none read these pipelines. Problems come back
+/// inside the report so the syncs' own report still prints. `open` is the
+/// models' destination when the caller has it open already.
+pub(crate) fn after_syncs(
+    config: &HaulConfig,
+    pipelines: &[String],
+    open: Option<&dyn Destination>,
+    watch: &mut Watch,
+) -> Option<ModelsReport> {
     let settings = config.models.as_ref()?;
     if settings.rebuild == Rebuild::Manual {
         return None;
@@ -84,15 +84,32 @@ pub(crate) fn after_syncs(config: &HaulConfig, pipelines: &[String]) -> Option<M
     if landing.is_empty() {
         return None;
     }
-    let outcome = model_set(config, settings).and_then(|set| {
-        let affected = set.affected_by_any(&landing);
-        if affected.is_empty() {
-            return Ok(None);
-        }
-        let destination = build_destination(config, &settings.destination)?;
-        run_set(&set, destination.as_ref(), &affected).map(Some)
-    });
-    outcome.unwrap_or_else(|e| Some(ModelsReport::failed(&settings.schema, e)))
+    let stale = model_set(config, settings).map(|set| (set.affected_by_any(&landing), set));
+    if matches!(&stale, Ok((affected, _)) if affected.is_empty()) {
+        return None;
+    }
+    let opened;
+    let destination = match open {
+        Some(destination) => destination,
+        None => match build_destination(config, &settings.destination) {
+            Ok(destination) => {
+                opened = destination;
+                opened.as_ref()
+            }
+            Err(error) => {
+                let report = ModelsReport::failed(&settings.schema, error);
+                watch.saw(history::of_models(&report));
+                return Some(report);
+            }
+        },
+    };
+    watch.look(&settings.destination, destination);
+    let built = stale.and_then(|(affected, set)| run_set(&set, destination, &affected, watch));
+    Some(built.unwrap_or_else(|error| {
+        let report = ModelsReport::failed(&settings.schema, error);
+        keep(&report, destination, watch);
+        report
+    }))
 }
 
 pub(crate) fn list(output: &Output, config_path: &Path, selection: &Selection) -> Result<u8> {
@@ -143,15 +160,27 @@ pub(crate) fn list(output: &Output, config_path: &Path, selection: &Selection) -
     Ok(exit::OK)
 }
 
-pub(crate) fn build(output: &Output, config_path: &Path, selection: &Selection) -> Result<u8> {
+pub(crate) async fn build(output: &Output, config_path: &Path, selection: &Selection) -> Result<u8> {
     let config = HaulConfig::load(config_path)?;
-    let settings = settings(&config)?;
-    let set = model_set(&config, settings)?;
+    let mut watch = Watch::new(&config, false);
+    let built = build_selected(&config, selection, &mut watch);
+    if let Ok(report) = &built {
+        output.emit(report, || render(report));
+    }
+    watch.tell().await;
+    built.map(|report| exit::status(report.ok))
+}
+
+fn build_selected(config: &HaulConfig, selection: &Selection, watch: &mut Watch) -> Result<ModelsReport> {
+    let settings = settings(config)?;
+    let set = model_set(config, settings)
+        .inspect_err(|error| watch.stopped(config, &settings.destination, "model", error))?;
+    // A selector that matches nothing is for whoever typed it, and no news.
     let chosen = set.select(&selection.select, &selection.exclude)?;
-    let destination = build_destination(&config, &settings.destination)?;
-    let report = run_set(&set, destination.as_ref(), &chosen)?;
-    output.emit(&report, || render(&report));
-    Ok(exit::status(report.ok))
+    let destination = build_destination(config, &settings.destination)
+        .inspect_err(|error| watch.saw(vec![history::stopped("model", error)]))?;
+    watch.look(&settings.destination, destination.as_ref());
+    run_set(&set, destination.as_ref(), &chosen, watch)
 }
 
 /// Prints the SQL the selected models run, references resolved. Reads the

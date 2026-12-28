@@ -9,6 +9,10 @@ never break.
 
 ### Added
 
+- **Alerts.** `alerts: { url: ${secret:HAUL_ALERTS_URL} }` posts to Slack,
+  Discord or any webhook when a sync, a model or a data test breaks, and once
+  more when it works again. `haul alerts test` sends one now. See
+  `docs/alerts.md`.
 - **Streams sync side by side**, four at a time, without more connections to the
   source than before. `read: { streams: 1 }` goes back to one after another. See
   `docs/sync-modes.md`.
@@ -39,6 +43,14 @@ never break.
 
 ### Fixed
 
+- `haul sync <pipeline> --stream <name>` with a name the pipeline does not have
+  synced nothing and answered `ok: true`. It exits 3 and names the closest one.
+- A section of haul.yaml one typo away from a real one, such as `model:`, was
+  read past. It is an error that names the real one. A key of your own can start
+  with `x-`.
+- A sync that stopped after the plan, for want of its `hash_salt`, and a build
+  whose files could not be read are in the run history.
+- Ctrl-C after a command had answered could print a second JSON document.
 - A reader that crashed looked like the end of the rows, so a run could commit
   part of a table and mark the rest deleted. It fails the stream now.
 - `haul sync <pipeline>` printed `ok` twice in its JSON, and the one parsers

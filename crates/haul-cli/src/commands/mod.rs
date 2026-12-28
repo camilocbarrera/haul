@@ -1,5 +1,6 @@
 //! One module per command group. Every command returns the process exit code.
 
+pub(crate) mod alerts;
 pub(crate) mod connector;
 pub(crate) mod context;
 pub(crate) mod lineage;

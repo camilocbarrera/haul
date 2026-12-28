@@ -1105,3 +1105,306 @@ fn copy_dir(from: &Path, to: &Path) {
         }
     }
 }
+
+/// A webhook on this machine that keeps what it is sent.
+struct Webhook {
+    url: String,
+    bodies: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+}
+
+impl Webhook {
+    fn open() -> Self {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/services/SECRET", listener.local_addr().unwrap());
+        let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = bodies.clone();
+        std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                let mut connection = connection.unwrap();
+                let mut reader = BufReader::new(connection.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                kept.lock().unwrap().push(serde_json::from_slice(&body).unwrap());
+                connection
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                    .unwrap();
+            }
+        });
+        Self { url, bodies }
+    }
+
+    /// What arrived since the last look, as each message's text.
+    fn messages(&self) -> Vec<String> {
+        let bodies = std::mem::take(&mut *self.bodies.lock().unwrap());
+        bodies.iter().map(|b| b["text"].as_str().unwrap().to_string()).collect()
+    }
+}
+
+fn add_alerts(dir: &Path, more: &str) {
+    let path = dir.join("haul.yaml");
+    let config = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        path,
+        format!("{config}\nalerts:\n  url: ${{secret:HAUL_ALERTS_URL}}\n{more}"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_alert_says_what_broke_once_and_when_it_works_again() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    add_alerts(dir.path(), "");
+    let webhook = Webhook::open();
+    let run = |args: &[&str], code: i32| {
+        json(haul(dir.path()).args(args).env("HAUL_ALERTS_URL", &webhook.url), code);
+        webhook.messages()
+    };
+    assert_eq!(
+        run(&["sync", "files_to_local"], 0),
+        [""; 0],
+        "nothing broke, nothing to say"
+    );
+
+    let (data, away) = (dir.path().join("data"), dir.path().join("away"));
+    std::fs::rename(&data, &away).unwrap();
+    let first = run(&["sync", "files_to_local"], 3);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(
+        first[0].starts_with("haul: 1 broke") && first[0].contains("- files_to_local did not start: "),
+        "{first:?}"
+    );
+    assert_eq!(run(&["sync", "files_to_local"], 3), [""; 0], "people know already");
+    assert_eq!(run(&["sync", "--all"], 3), [""; 0]);
+    std::fs::rename(&away, &data).unwrap();
+    let fixed = run(&["sync", "--all"], 0);
+    assert!(
+        fixed.len() == 1 && fixed[0].contains("Fixed:\n- files_to_local starts again"),
+        "{fixed:?}"
+    );
+
+    // A model that breaks after a sync, then a file no model can be read past.
+    let model = dir.path().join("models/badges_by_region.sql");
+    let good = std::fs::read_to_string(&model).unwrap();
+    std::fs::write(&model, "select nothing_here from {{ source('files', 'trainers') }}").unwrap();
+    let broke = run(&["sync", "files_to_local"], 1);
+    assert!(
+        broke.len() == 1 && broke[0].contains("- model analytics.badges_by_region: "),
+        "{broke:?}"
+    );
+    std::fs::write(&model, "select 1 from {{ var('x') }}").unwrap();
+    let stopped = run(&["build"], 3);
+    assert!(
+        stopped.len() == 1 && stopped[0].contains("- the models could not be built: "),
+        "{stopped:?}"
+    );
+    assert_eq!(run(&["build"], 3), [""; 0]);
+    std::fs::write(&model, good).unwrap();
+    let fixed = run(&["build"], 0);
+    assert!(fixed.len() == 1 && fixed[0].starts_with("haul: 2 fixed"), "{fixed:?}");
+
+    std::fs::create_dir_all(dir.path().join("tests")).unwrap();
+    std::fs::write(
+        dir.path().join("tests/nobody.sql"),
+        "select * from {{ source('files', 'trainers') }}",
+    )
+    .unwrap();
+    let failed = run(&["test"], 1);
+    assert!(
+        failed.len() == 1 && failed[0].contains("- test nobody: found "),
+        "{failed:?}"
+    );
+    assert_eq!(run(&["test", "-s", "typo"], 3), [""; 0], "a typo is not news");
+    assert_eq!(
+        run(&["sync", "files_to_local", "--limit", "1"], 0),
+        [""; 0],
+        "nor is a preview"
+    );
+}
+
+#[test]
+fn every_failing_run_is_told_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    add_alerts(dir.path(), "  when: every\n");
+    std::fs::rename(dir.path().join("data"), dir.path().join("away")).unwrap();
+    let webhook = Webhook::open();
+    for expected in ["1 broke", "1 still failing"] {
+        json(
+            haul(dir.path())
+                .args(["sync", "files_to_local"])
+                .env("HAUL_ALERTS_URL", &webhook.url),
+            3,
+        );
+        let sent = webhook.messages();
+        assert!(sent.len() == 1 && sent[0].contains(expected), "{sent:?}");
+    }
+}
+
+#[test]
+fn alerts_that_cannot_be_sent_change_nothing_but_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    add_alerts(dir.path(), "");
+    std::fs::rename(dir.path().join("data"), dir.path().join("away")).unwrap();
+    haul(dir.path())
+        .args(["sync", "files_to_local"])
+        .env_remove("HAUL_ALERTS_URL")
+        .assert()
+        .code(3)
+        .stderr(contains("nobody was told about this run"))
+        .stderr(contains("HAUL_ALERTS_URL"));
+    let doc = json(haul(dir.path()).arg("doctor").env_remove("HAUL_ALERTS_URL"), 1);
+    let alerts = doc["checks"].as_array().unwrap().iter().find(|c| c["name"] == "alerts");
+    assert_eq!(alerts.unwrap()["ok"], false, "{doc:#}");
+}
+
+#[test]
+fn alerts_test_sends_one_message_and_never_shows_the_address() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    json(haul(dir.path()).args(["alerts", "test"]), 3);
+    add_alerts(dir.path(), "");
+    let webhook = Webhook::open();
+    let doc = json(
+        haul(dir.path())
+            .args(["alerts", "test"])
+            .env("HAUL_ALERTS_URL", &webhook.url),
+        0,
+    );
+    assert_eq!(doc["sent_to"], "127.0.0.1");
+    assert!(!doc.to_string().contains("SECRET"), "{doc}");
+    assert_eq!(webhook.messages().len(), 1);
+
+    let path = dir.path().join("haul.yaml");
+    let config = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        config.replace("${secret:HAUL_ALERTS_URL}", "https://hooks.slack.com/services/SECRET"),
+    )
+    .unwrap();
+    let doc = json(haul(dir.path()).args(["models", "list"]), 3);
+    assert!(
+        doc["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("must be a reference"),
+        "{doc}"
+    );
+    assert!(!doc.to_string().contains("SECRET"), "{doc}");
+    std::fs::write(&path, config.replace("\nalerts:", "\nalert:")).unwrap();
+    let doc = json(haul(dir.path()).args(["models", "list"]), 3);
+    assert!(
+        doc["error"]["fix"]
+            .as_str()
+            .unwrap()
+            .starts_with("Did you mean `alerts`?"),
+        "{doc}"
+    );
+}
+
+/// Without its salt a pipeline stops after the plan and before any stream.
+#[test]
+fn a_run_that_stops_before_its_streams_is_recorded_and_told() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    let path = dir.path().join("haul.yaml");
+    let config = std::fs::read_to_string(&path).unwrap();
+    let salted = config.replace(
+        "    destination: local\n",
+        "    destination: local\n    hash_salt: ${secret:HAUL_TEST_NO_SUCH_SALT}\n    streams:\n      trainers:\n        hash: [trainer]\n",
+    );
+    assert_ne!(salted, config);
+    std::fs::write(&path, salted).unwrap();
+    add_alerts(dir.path(), "");
+    let webhook = Webhook::open();
+    json(
+        haul(dir.path())
+            .args(["sync", "files_to_local"])
+            .env("HAUL_ALERTS_URL", &webhook.url),
+        2,
+    );
+    let sent = webhook.messages();
+    assert!(
+        sent.len() == 1
+            && sent[0].contains("- files_to_local did not start: ")
+            && sent[0].contains("HAUL_TEST_NO_SUCH_SALT"),
+        "{sent:?}"
+    );
+    let history = json(haul(dir.path()).args(["history", "--failed"]), 0);
+    assert_eq!(history["runs"].as_array().unwrap().len(), 1, "{history:#}");
+}
+
+/// The report is out before the alert is, so stopping haul in between must not
+/// add a second document.
+#[cfg(unix)]
+#[test]
+fn stopping_while_an_alert_is_sent_leaves_one_document() {
+    use std::io::Read;
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    add_alerts(dir.path(), "");
+    std::fs::write(
+        dir.path().join("models/badges_by_region.sql"),
+        "select nothing_here from {{ source('files', 'trainers') }}",
+    )
+    .unwrap();
+    // Takes the connection and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_haul"))
+        .current_dir(dir.path())
+        .args(["sync", "files_to_local", "--json"])
+        .env("HAUL_ALERTS_URL", format!("http://{}/", silent.local_addr().unwrap()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let _connection = silent.accept().unwrap();
+    let pid = child.id().to_string();
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-INT", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut out = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    child.wait().unwrap();
+    let doc: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(doc["ok"], false);
+    assert!(doc["models"].is_object(), "{doc:#}");
+}
+
+#[test]
+fn a_stream_the_pipeline_does_not_have_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    add_alerts(dir.path(), "");
+    let webhook = Webhook::open();
+    let sync = |stream: &str, code: i32| {
+        json(
+            haul(dir.path())
+                .args(["sync", "files_to_local", "--stream", stream])
+                .env("HAUL_ALERTS_URL", &webhook.url),
+            code,
+        )
+    };
+    let doc = sync("trainer", 3);
+    assert_eq!(doc["error"]["fix"], "Did you mean `trainers`?", "{doc:#}");
+    assert_eq!(webhook.messages(), [""; 0], "a typo is not news");
+    let doc = sync("trainers", 0);
+    assert_eq!(doc["streams"].as_array().unwrap().len(), 1, "{doc:#}");
+}

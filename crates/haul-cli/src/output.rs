@@ -5,9 +5,14 @@
 //! `println!` would turn a finished command into a crash.
 
 use std::io::{IsTerminal, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use haul_core::error::HaulError;
 use serde::Serialize;
+
+/// Whether the JSON document is out. A command can have work left after it,
+/// such as sending an alert, and stopping it there must not print a second one.
+static ANSWERED: AtomicBool = AtomicBool::new(false);
 
 /// Where a command's result and errors go.
 #[derive(Debug, Clone, Copy)]
@@ -36,16 +41,19 @@ impl Output {
         if self.json {
             let _ = serde_json::to_writer_pretty(&mut out, value);
             let _ = out.write_all(b"\n");
+            ANSWERED.store(true, Ordering::SeqCst);
         } else {
             let _ = writeln!(out, "{}", human());
         }
     }
 
-    /// Prints an error: the JSON envelope on stdout, or words on stderr.
+    /// Prints an error: the JSON envelope on stdout, or words on stderr, also
+    /// when the document is out already.
     pub(crate) fn error(&self, error: &HaulError) {
-        if self.json {
+        // Locked before the question, so a document being written counts.
+        let mut out = std::io::stdout().lock();
+        if self.json && !ANSWERED.load(Ordering::SeqCst) {
             let doc = serde_json::json!({ "ok": false, "error": error });
-            let mut out = std::io::stdout().lock();
             let _ = serde_json::to_writer_pretty(&mut out, &doc);
             let _ = out.write_all(b"\n");
         } else {

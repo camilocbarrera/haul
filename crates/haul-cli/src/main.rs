@@ -139,6 +139,11 @@ enum Command {
         #[command(flatten)]
         selection: Selection,
     },
+    /// Who is told when something breaks. Alerts are set up in haul.yaml.
+    Alerts {
+        #[command(subcommand)]
+        command: AlertsCommand,
+    },
     /// What each pipeline last synced, which models a sync left stale, and
     /// which streams failed.
     #[command(
@@ -409,6 +414,12 @@ pub(crate) enum HttpModeArg {
     Replay,
 }
 
+#[derive(Subcommand)]
+enum AlertsCommand {
+    /// Send one message to the webhook in haul.yaml, to see it arrive.
+    Test,
+}
+
 /// What a row of `haul history` is about.
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum RunKind {
@@ -560,8 +571,11 @@ async fn dispatch(cli: Cli, output: Output) -> haul_core::Result<u8> {
                 confirm,
             } => commands::pipeline::state_reset(&output, &cli.config, &pipeline, stream.as_deref(), confirm),
         },
-        Command::Build { selection } => commands::models::build(&output, &cli.config, &selection),
-        Command::Test { selection } => commands::tests::test(&output, &cli.config, &selection),
+        Command::Build { selection } => commands::models::build(&output, &cli.config, &selection).await,
+        Command::Test { selection } => commands::tests::test(&output, &cli.config, &selection).await,
+        Command::Alerts { command } => match command {
+            AlertsCommand::Test => commands::alerts::test(&output, &cli.config).await,
+        },
         Command::Status { target } => commands::context::status(&output, &cli.config, &target),
         Command::History {
             pipeline,

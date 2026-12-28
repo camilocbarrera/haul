@@ -7,6 +7,7 @@
 //! mapping, suggestions for mistyped names, warehouse context for agents (search, lineage, query review),
 //! structured errors, and the `Source` and `Destination` traits.
 
+pub mod alert;
 pub mod batch;
 pub mod config;
 pub mod context;
