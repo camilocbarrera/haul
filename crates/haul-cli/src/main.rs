@@ -142,6 +142,29 @@ enum Command {
         #[command(flatten)]
         selection: Selection,
     },
+    /// What a change does to the data before it ships: each model as its file
+    /// has it, compared with the table in the warehouse. Or two tables, such as
+    /// one another tool landed and the one haul did. Writes nothing.
+    #[command(
+        after_long_help = "Examples:\n  haul diff                                # every model against its table\n  haul diff -s org_overview                # one model\n  haul diff -s org_overview+               # and what it changes downstream\n  haul diff -s org_overview --key org_id   # match rows by a column\n  haul diff fivetran.orders app.orders     # two tables\n\nRows are matched by the model's unique_key, by a column with a `unique` data\ntest, or by a table's primary key. See docs/diff.md."
+    )]
+    Diff {
+        /// Compare two tables, `schema.table` or `database.schema.table`,
+        /// instead of models.
+        #[arg(num_args = 2, value_names = ["BEFORE", "AFTER"], conflicts_with_all = ["select", "exclude"])]
+        tables: Vec<String>,
+        #[command(flatten)]
+        selection: Selection,
+        /// Column that identifies a row. Repeatable, or separated by commas.
+        #[arg(long, value_delimiter = ',')]
+        key: Vec<String>,
+        /// Column to leave out of the comparison. Repeatable, or separated by
+        /// commas.
+        #[arg(long, value_delimiter = ',')]
+        ignore: Vec<String>,
+        #[command(flatten)]
+        target: ContextTarget,
+    },
     /// Who is told when something breaks. Alerts are set up in haul.yaml.
     Alerts {
         #[command(subcommand)]
@@ -579,6 +602,16 @@ async fn dispatch(cli: Cli, output: Output) -> haul_core::Result<u8> {
             full_refresh,
         } => commands::models::build(&output, &cli.config, &selection, full_refresh).await,
         Command::Test { selection } => commands::tests::test(&output, &cli.config, &selection).await,
+        Command::Diff {
+            tables,
+            selection,
+            key,
+            ignore,
+            target,
+        } => {
+            let options = haul_engine::diff::DiffOptions { key, ignore };
+            commands::diff::diff(&output, &cli.config, &target, &tables, &selection, &options)
+        }
         Command::Alerts { command } => match command {
             AlertsCommand::Test => commands::alerts::test(&output, &cli.config).await,
         },

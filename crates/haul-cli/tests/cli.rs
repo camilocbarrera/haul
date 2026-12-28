@@ -1511,3 +1511,72 @@ fn an_incremental_model_that_starts_empty_fills_later() {
     let filled = json(haul(dir.path()).arg("build"), 0);
     assert_eq!(filled["models"][0]["rows_loaded"], 2, "{filled:#}");
 }
+
+#[test]
+fn diff_says_what_a_change_does_before_it_ships() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    let models = dir.path().join("models");
+    let write = |name: &str, sql: &str| std::fs::write(models.join(name), sql).unwrap();
+    write(
+        "roster.sql",
+        "select trainer, badges from {{ source('files', 'trainers') }}",
+    );
+    write(
+        "total.sql",
+        "select 1 as one, sum(badges) as badges from {{ ref('roster') }}",
+    );
+    write(
+        "models.yml",
+        "models:\n  - name: roster\n    columns: [{ name: trainer, data_tests: [unique] }]\n",
+    );
+    json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+    let find = |report: &Value, name: &str| {
+        let all = report["diffs"].as_array().unwrap();
+        all.iter().find(|d| d["before"] == name).unwrap().clone()
+    };
+
+    let unchanged = json(haul(dir.path()).arg("diff"), 0);
+    assert_eq!(
+        (&unchanged["ok"], &unchanged["same"]),
+        (&true.into(), &true.into()),
+        "{unchanged:#}"
+    );
+
+    write(
+        "roster.sql",
+        "select trainer, badges + 1 as badges from {{ source('files', 'trainers') }}",
+    );
+    write("later.sql", "select 1 as one");
+    let changed = json(haul(dir.path()).arg("diff"), 0);
+    assert_eq!((&changed["ok"], &changed["same"]), (&true.into(), &false.into()));
+    let roster = find(&changed, "analytics.roster");
+    assert_eq!(roster["key"], serde_json::json!(["trainer"]), "from its unique test");
+    assert_eq!(
+        (&roster["changed"], &roster["added"]),
+        (&2.into(), &0.into()),
+        "{roster:#}"
+    );
+    assert_eq!(roster["columns"][0]["name"], "badges");
+    assert_eq!(
+        find(&changed, "analytics.total")["status"],
+        "differs",
+        "it reads the new roster"
+    );
+    assert_eq!(find(&changed, "analytics.later")["status"], "new");
+    let alone = json(haul(dir.path()).args(["diff", "-s", "total"]), 0);
+    assert_eq!(alone["same"], true, "it reads the roster that is there");
+    let again = json(haul(dir.path()).arg("diff"), 0);
+    assert_eq!(again["same"], false, "nothing was written");
+
+    let tables = json(haul(dir.path()).args(["diff", "files.trainers", "files.trainers"]), 0);
+    assert_eq!(tables["same"], true, "{tables:#}");
+    json(haul(dir.path()).args(["diff", "files.trainers"]), 3);
+    json(haul(dir.path()).args(["diff", "--key", "trainer"]), 3);
+
+    write("roster.sql", "select nope from {{ source('files', 'trainers') }}");
+    let broken = json(haul(dir.path()).arg("diff"), 1);
+    assert_eq!(broken["ok"], false);
+    assert_eq!(find(&broken, "analytics.roster")["status"], "error");
+    assert_eq!(find(&broken, "analytics.total")["status"], "skipped");
+}

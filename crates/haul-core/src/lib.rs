@@ -4,7 +4,7 @@
 //! defines the vocabulary the rest of the workspace speaks: canonical types,
 //! discovered schemas, naming policies, system column presets, sync and write
 //! modes, column selection (what lands, what lands hashed), per-stream state, run history, the pipeline config file, cron schedules, JSON inference, column
-//! mapping, suggestions for mistyped names, warehouse context for agents (search, lineage, query review),
+//! mapping, suggestions for mistyped names, warehouse context for agents (search, lineage, query review), the difference between two sets of rows,
 //! structured errors, and the `Source` and `Destination` traits.
 
 pub mod alert;
@@ -13,6 +13,7 @@ pub mod config;
 pub mod context;
 pub mod cron;
 pub mod destination;
+pub mod diff;
 pub mod duration;
 pub mod env;
 pub mod error;
