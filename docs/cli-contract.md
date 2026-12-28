@@ -76,6 +76,8 @@ haul state get <pipeline>
 haul state reset <pipeline> [--stream s] --confirm
 haul build [--select s ...] [--exclude s ...] [--full-refresh]
 haul test [--select s ...] [--exclude s ...]
+haul diff [--select s ...] [--exclude s ...] [--key c ...] [--ignore c ...]
+haul diff <before> <after> [--key c ...] [--ignore c ...]
 haul alerts test
 haul models list [--select s ...] [--exclude s ...]
 haul models compile [--select s ...] [--exclude s ...]
@@ -150,6 +152,12 @@ An incremental model reports `rows_loaded`, the rows its build brought; it is
 absent when the build filled the table from nothing, as the first one and
 `--full-refresh` do. `models compile` prints both queries, as `sql` and
 `incremental_sql`.
+
+`diff` compares what each model's file returns with the table in the warehouse,
+or two tables, and writes nothing. It reports `{ ok, same, diffs: [...] }`, each
+with `before`, `after`, `status`, `rows_before`, `rows_after`, `added`,
+`removed`, `changed`, `columns` and `sql`. A difference exits 0; `ok` is false,
+and the exit code 1, when something could not be compared. See `docs/diff.md`.
 
 `test` runs data tests and exits 1 when one fails or cannot run; a test that
 only warns keeps 0. `--select` and `--exclude` take a test's name, a model with

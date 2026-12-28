@@ -119,13 +119,20 @@ pub struct Model {
 
 impl Model {
     /// Its SQL with every template call replaced by a quoted table name.
-    fn render(&self, adding: bool, schema: &str, source: impl Fn(&SourceRef) -> Result<String>) -> Result<String> {
+    /// `over` names what a `ref()` reads when it is not the model's table.
+    fn render(
+        &self,
+        adding: bool,
+        schema: &str,
+        over: impl Fn(&str) -> Option<String>,
+        source: impl Fn(&SourceRef) -> Result<String>,
+    ) -> Result<String> {
         self.parts
             .iter()
             .filter(|(only, _)| only.is_none_or(|only| only == adding))
             .map(|(_, part)| match part {
                 Part::Sql(sql) => Ok(sql.clone()),
-                Part::Ref(name) => Ok(format!("{}.{}", quote(schema), quote(name))),
+                Part::Ref(name) => Ok(over(name).unwrap_or_else(|| format!("{}.{}", quote(schema), quote(name)))),
                 Part::Source(reference) => source(reference),
                 Part::This => Ok(format!("{}.{}", quote(schema), quote(&self.name))),
             })
@@ -317,16 +324,26 @@ impl ModelSet {
     /// The model's SQL with every template call replaced by a quoted table
     /// name, for a build that fills its table.
     pub fn compile(&self, model: &Model) -> Result<String> {
-        self.render(model, false)
+        self.render(model, false, |_| None)
+    }
+
+    /// The SQL that fills the model from nothing, reading other models from
+    /// where `over` says instead of from their tables.
+    pub fn compile_over(&self, model: &Model, over: impl Fn(&str) -> Option<String>) -> Result<String> {
+        self.render(model, false, over)
     }
 
     /// The SQL of a build that adds to the table, for an incremental model.
     pub fn compile_adding(&self, model: &Model) -> Result<Option<String>> {
-        model.incremental.as_ref().map(|_| self.render(model, true)).transpose()
+        model
+            .incremental
+            .as_ref()
+            .map(|_| self.render(model, true, |_| None))
+            .transpose()
     }
 
-    fn render(&self, model: &Model, adding: bool) -> Result<String> {
-        model.render(adding, &self.schema, |reference| {
+    fn render(&self, model: &Model, adding: bool, over: impl Fn(&str) -> Option<String>) -> Result<String> {
+        model.render(adding, &self.schema, over, |reference| {
             Ok(self.source_table(reference)?.quoted())
         })
     }
@@ -780,7 +797,12 @@ pub fn parse(name: &str, path: &Path, text: &str) -> Result<Model> {
 /// models directory; the warehouse reports what does not exist.
 pub fn compile_text(path: &Path, text: &str, schema: &str, sources: &Sources<'_>) -> Result<String> {
     let model = parse("query", path, text)?;
-    model.render(false, schema, |reference| Ok(sources.resolve(reference)?.quoted()))
+    model.render(
+        false,
+        schema,
+        |_| None,
+        |reference| Ok(sources.resolve(reference)?.quoted()),
+    )
 }
 
 /// Loads every `.sql` file in `dir` and its subfolders, documents the models
@@ -1337,7 +1359,10 @@ pipelines:
             "select 1 {% if not is_incremental() %} as a {% else %} as b {% endif %}",
         );
         assert_eq!(
-            table.render(false, "s", |_| Ok(String::new())).unwrap().trim(),
+            table
+                .render(false, "s", |_| None, |_| Ok(String::new()))
+                .unwrap()
+                .trim(),
             "select 1  as a"
         );
     }

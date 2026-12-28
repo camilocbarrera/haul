@@ -22,7 +22,7 @@ Fast, agent-operated data movement. A single Rust binary that discovers a source
 
 ```
 crates/
-  haul-core/             primitives: canonical types and widening, schema, metadata (descriptions, semantics), context (search, query review), lineage (the graph, its focus, Mermaid and Markdown), naming, column mapping, system columns,
+  haul-core/             primitives: canonical types and widening, schema, metadata (descriptions, semantics), context (search, query review), diff (what differs between two sets of rows), lineage (the graph, its focus, Mermaid and Markdown), naming, column mapping, system columns,
                          sync modes and run decisions, column selection and hashing, state, config, JSON inference, durations, TLS, source and destination traits
   haul-source-postgres/  Postgres source: catalog discovery, type mapping, block-range partitioned reads, cursor incremental (CDC later)
   haul-source-rest/      declarative REST connectors: manifest schema and compiler, paginators, templates, record shaping,
@@ -31,13 +31,13 @@ crates/
   haul-source-csv/       CSV files as a source: a path of files, column types inferred from the values, cursor filtering
   haul-dest-duckdb/      DuckDB and MotherDuck destination: staging (same file or local memory), schema evolution,
                          merge / replace / append per stream in one transaction, state in _haul.state;
-                         WarehouseReader, the read-only side status, search, describe and check use
+                         WarehouseReader, the read-only side status, search, describe, check and diff use
   haul-engine/           plan and run a pipeline: match streams and child tables, decide each run, move batches, advance state
   haul-cli/              the `haul` binary: pipeline, model, connector and context commands, the MCP server over stdio,
                          completions and man pages, signal handling; tests/cli.rs runs the binary against the contract
 web/lineage/             the page `haul lineage --out lineage.html` writes: React, built into crates/haul-cli/assets/lineage.html, which is committed
 connectors/              REST manifests (clerk.yaml, autumn.yaml, pokeapi.yaml), their docs (clerk.docs.yaml, from OpenAPI) and tests/cassettes, tests/snapshots
-docs/                    manifest reference, files, sync modes, data tests, alerts, columns (selection, hashing, personal data), destinations, metadata, context, lineage, mcp, schedules, install, system columns and naming, CLI contract, manifest requirements
+docs/                    manifest reference, files, sync modes, data tests, diff, alerts, columns (selection, hashing, personal data), destinations, metadata, context, lineage, mcp, schedules, install, system columns and naming, CLI contract, manifest requirements
 examples/                a project that runs with no credentials: PokéAPI and CSV files, with models over both
 .github/assets/          the banner, social preview and screenshots; src/banner.html draws the first two and src/render.sh writes them
 scripts/                 check.sh (the gate, run locally before every push), fetch-libduckdb.sh (checksum-pinned), install.sh (from a release), seed-test-db.sql

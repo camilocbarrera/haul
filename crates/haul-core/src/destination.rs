@@ -259,6 +259,11 @@ pub trait ContextSource: Send + Sync {
     /// What past runs did, newest first. Empty for a warehouse no run has been
     /// recorded in.
     fn runs(&self, filter: &RunFilter) -> Result<Vec<RunRecord>>;
+
+    /// The row comparer, for warehouses that have one.
+    fn comparer(&self) -> Option<&dyn crate::diff::RowComparer> {
+        None
+    }
 }
 
 /// Where a pipeline lands its tables. An implementation hands out one writer

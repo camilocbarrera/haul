@@ -49,7 +49,7 @@ fn run_selected(config: &HaulConfig, selection: &Selection, watch: &mut Watch) -
 }
 
 /// The project's models, and the tests it defines on them and on its sources.
-fn defined(config: &HaulConfig) -> Result<(Option<ModelSet>, Vec<DataTest>)> {
+pub(super) fn defined(config: &HaulConfig) -> Result<(Option<ModelSet>, Vec<DataTest>)> {
     let set = super::models::set(config).transpose()?;
     if let (Some(settings), Some(set)) = (&config.models, &set) {
         let tests = data_tests::load(

@@ -3,6 +3,7 @@
 
 pub mod alerts;
 pub mod data_tests;
+pub mod diff;
 pub mod history;
 mod model_settings;
 pub mod models;

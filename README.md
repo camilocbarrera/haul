@@ -53,6 +53,8 @@ minutes, models rebuilt as part of the run.
 **Builds models**
 - **SQL files** with `source()` and `ref()`, rebuilt after the syncs they read
   and selected the way dbt selects them ([docs](docs/models.md)).
+- **`haul diff`** says what a change does to the rows before it ships
+  ([docs](docs/diff.md)).
 - **Incremental models** in dbt's syntax, with the same results: a build adds
   what is new instead of starting over
   ([docs](docs/models.md#incremental-models)).

@@ -7,6 +7,14 @@ never break.
 
 ## [Unreleased]
 
+### Added
+
+- **`haul diff`.** What a change to a model does to its data before it ships:
+  rows added, removed and changed, and the columns they changed in, for the model
+  and everything downstream. `haul diff <before> <after>` compares two tables,
+  such as what another tool landed and what haul did. It writes nothing. See
+  `docs/diff.md`.
+
 ## [0.0.10] - 2026-12-28
 
 A warehouse 0.0.9 wrote is used as it is, and 0.0.9 can read it again afterwards.

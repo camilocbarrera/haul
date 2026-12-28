@@ -11,6 +11,7 @@
 //! cast between them is the only place types are translated.
 
 mod catalog;
+mod diff;
 mod history;
 mod incremental;
 mod reader;

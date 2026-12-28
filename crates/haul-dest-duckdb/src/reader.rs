@@ -14,13 +14,14 @@ use haul_core::context::{
     WarehouseContext,
 };
 use haul_core::destination::ContextSource;
+use haul_core::diff::{Comparison, RowComparer, RowDiff};
 use haul_core::error::{HaulError, Result};
 use haul_core::history::{RunFilter, RunRecord};
 use haul_core::state::StreamState;
 use serde_json::Value;
 
 use crate::history::{RUN_COLUMNS, RUNS_TABLE, run_record};
-use crate::{STAGING_SCHEMA, STATE_SCHEMA, literal, motherduck_connection, quote};
+use crate::{STAGING_SCHEMA, STATE_SCHEMA, diff, literal, motherduck_connection, quote};
 
 /// How haul writes a timestamp everywhere a person or an agent reads one.
 const TIMESTAMP: &str = "%Y-%m-%dT%H:%M:%SZ";
@@ -410,6 +411,106 @@ impl ContextSource for WarehouseReader {
         };
         Ok(SqlInspection { shape, binding })
     }
+
+    fn comparer(&self) -> Option<&dyn RowComparer> {
+        Some(self)
+    }
+}
+
+impl RowComparer for WarehouseReader {
+    fn exists(&self, schema: &str, name: &str) -> Result<bool> {
+        self.lock()?
+            .query_row(
+                "SELECT count(*) > 0 FROM information_schema.tables \
+                 WHERE table_catalog = ? AND table_schema = ? AND table_name = ?",
+                [&self.warehouse, schema, name],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.fail(e))
+    }
+
+    fn hold(&self, name: &str, sql: &str) -> Result<u64> {
+        let body = sql.trim().trim_end_matches(';').trim_end();
+        let conn = self.lock()?;
+        let fail = |e: duckdb::Error| HaulError::validation(e.to_string()).with_source(e);
+        // Temporary, so it lives in this session and never in the warehouse.
+        conn.execute_batch(&format!("CREATE OR REPLACE TEMP TABLE {} AS {body}", quote(name)))
+            .map_err(fail)?;
+        count(&conn, &format!("SELECT count(*) FROM {}", quote(name))).map_err(fail)
+    }
+
+    fn compare(&self, comparison: &Comparison<'_>) -> Result<RowDiff> {
+        let conn = self.lock()?;
+        let fail = |e: duckdb::Error| {
+            HaulError::validation(format!(
+                "cannot compare {} and {}: {e}",
+                comparison.before, comparison.after
+            ))
+            .with_source(e)
+        };
+        let columns = |relation: &str| -> Result<Vec<(String, String)>> {
+            let mut stmt = conn.prepare(&format!("DESCRIBE {relation}")).map_err(fail)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(fail)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(fail)
+        };
+        let mut queries = diff::queries(comparison, &columns(comparison.before)?, &columns(comparison.after)?)?;
+        let mut found = RowDiff::default();
+        for (query, deleted) in [
+            (&queries.deleted_before, &mut found.deleted_before),
+            (&queries.deleted_after, &mut found.deleted_after),
+        ] {
+            if let Some(query) = query {
+                *deleted = count(&conn, query).map_err(fail)?;
+            }
+        }
+        let [before, after] = queries.rows();
+        found.rows_before = count(&conn, &before).map_err(fail)?;
+        found.rows_after = count(&conn, &after).map_err(fail)?;
+
+        if queries.has_key() {
+            for (query, side) in queries.repeated_keys().iter().zip(["before", "after"]) {
+                let repeated = count(&conn, query).map_err(fail)?;
+                if repeated > 0 {
+                    found.warnings.push(format!(
+                        "{} does not identify a row {side}: values on more than one row: {repeated}. Whole rows were compared instead, so a changed row counts as one removed and one added",
+                        queries.key().join(", ")
+                    ));
+                }
+            }
+            if !found.warnings.is_empty() {
+                queries.forget_key();
+            }
+        }
+        let mut changed = Vec::new();
+        if queries.has_key() {
+            found.key = queries.key();
+            let counts: Vec<u64> = conn
+                .query_row(&queries.by_key(), [], |r| {
+                    let width = r.as_ref().column_count();
+                    (0..width).map(|i| r.get::<_, u64>(i)).collect()
+                })
+                .map_err(fail)?;
+            let [added, removed, rows, by_column @ ..] = counts.as_slice() else {
+                return Err(HaulError::internal("a comparison returned no counts"));
+            };
+            (found.added, found.removed, found.changed) = (*added, *removed, Some(*rows));
+            changed = by_column.to_vec();
+        } else if let Some([added, removed]) = queries.by_row() {
+            found.added = count(&conn, &added).map_err(fail)?;
+            found.removed = count(&conn, &removed).map_err(fail)?;
+        } else {
+            (found.added, found.removed) = (found.rows_after, found.rows_before);
+        }
+        found.columns = queries.columns(&changed);
+        if found.added > 0 || found.removed > 0 || found.changed.unwrap_or(0) > 0 {
+            found.sql = queries.show();
+        }
+        Ok(found)
+    }
+}
+
+fn count(conn: &Connection, query: &str) -> duckdb::Result<u64> {
+    conn.query_row(query, [], |r| r.get(0))
 }
 
 /// What the query returns, from DESCRIBE, which plans without running.
