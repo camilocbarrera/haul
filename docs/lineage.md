@@ -104,7 +104,7 @@ committed, so building haul needs no Node.
 
 ```sh
 cd web/lineage
-pnpm install --ignore-workspace
+pnpm install
 pnpm dev      # the page over a sample graph with every kind and state
 pnpm build    # type-check, build, and copy the file to where haul embeds it
 ```

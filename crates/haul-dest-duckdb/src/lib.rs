@@ -11,6 +11,7 @@
 //! cast between them is the only place types are translated.
 
 mod catalog;
+mod history;
 mod reader;
 mod state;
 mod types;
@@ -23,6 +24,7 @@ use async_trait::async_trait;
 use duckdb::{Config, Connection};
 use haul_core::destination::{Destination, Materialized, ModelSpec, ModelTarget, StreamTarget, StreamWriter};
 use haul_core::error::{HaulError, Result};
+use haul_core::history::RunHistory;
 use haul_core::metadata::ColumnMeta;
 use haul_core::source::CheckReport;
 use haul_core::state::StateBackend;
@@ -81,6 +83,7 @@ pub struct DuckDbDestination {
     location: String,
     json_supported: bool,
     state: state::DuckDbState,
+    history: history::DuckDbHistory,
     catalog: Arc<catalog::WarehouseCatalog>,
 }
 
@@ -159,6 +162,7 @@ impl DuckDbDestination {
             _ => {}
         }
         let state = state::DuckDbState::create(conn.try_clone().map_err(fail)?, &layout.warehouse, location.clone())?;
+        let history = history::DuckDbHistory::new(conn.try_clone().map_err(fail)?, &layout.warehouse);
         let catalog = Arc::new(catalog::WarehouseCatalog::create(&conn, &layout.warehouse)?);
         Ok(Self {
             conn: Mutex::new(conn),
@@ -167,6 +171,7 @@ impl DuckDbDestination {
             location,
             json_supported,
             state,
+            history,
             catalog,
         })
     }
@@ -571,6 +576,10 @@ impl Destination for DuckDbDestination {
 
     fn state(&self) -> Option<&dyn StateBackend> {
         Some(&self.state)
+    }
+
+    fn history(&self) -> Option<&dyn RunHistory> {
+        Some(&self.history)
     }
 }
 

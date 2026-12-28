@@ -1,0 +1,5 @@
+# This page is its own workspace, so pnpm never picks up one from a folder above.
+# Install scripts run only for the packages named here. esbuild's checks its
+# native binary; anything else new stops the install until someone decides.
+allowBuilds:
+  esbuild: true

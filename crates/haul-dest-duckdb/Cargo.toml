@@ -12,6 +12,9 @@ default = []
 # Compile DuckDB from source with the json and parquet extensions built in.
 bundled = ["duckdb/bundled", "duckdb/json", "duckdb/parquet"]
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [lints]
 workspace = true
 

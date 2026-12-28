@@ -70,6 +70,8 @@ pub struct StreamResult {
     pub destination: String,
     /// `ok`, `failed`, or `planned` in a dry run.
     pub status: String,
+    /// When this stream started, UTC.
+    pub started_at: DateTime<Utc>,
     /// `initial load`, `incremental`, `full refresh` or `periodic full refresh`.
     pub mode: String,
     /// The write mode this run used, which can differ from the plan's: a
@@ -103,6 +105,8 @@ pub struct StreamResult {
 /// prints.
 #[derive(Debug, Serialize)]
 pub struct RunReport {
+    /// False when any stream failed; the other streams still ran and committed.
+    pub ok: bool,
     /// Pipeline name in haul.yaml.
     pub pipeline: String,
     /// This run's id, its start time then random hex
@@ -113,8 +117,6 @@ pub struct RunReport {
     pub started_at: DateTime<Utc>,
     /// When the last stream finished, UTC.
     pub finished_at: DateTime<Utc>,
-    /// False when any stream failed; the other streams still ran and committed.
-    pub ok: bool,
     /// True for `--dry-run`: streams were planned, nothing was read or written.
     pub dry_run: bool,
     /// False for previews (`--limit`, `--dry-run`): cursors were not advanced.
@@ -167,6 +169,7 @@ pub async fn run(
             stream: stream_plan.stream.clone(),
             destination: stream_plan.destination.clone(),
             status: "ok".into(),
+            started_at: Utc::now(),
             mode: decision.reason.to_string(),
             write: decision.write,
             rows_read: 0,
@@ -234,7 +237,7 @@ pub async fn run(
         results.push(result);
     }
 
-    Ok(RunReport {
+    let report = RunReport {
         pipeline: plan.pipeline.clone(),
         run_id,
         started_at,
@@ -243,7 +246,12 @@ pub async fn run(
         dry_run: options.dry_run,
         state_saved: !options.is_preview(),
         streams: results,
-    })
+    };
+    // A preview is not a run anyone should find in a trend.
+    if !options.is_preview() {
+        crate::history::record(destination, &crate::history::of_sync(&report));
+    }
+    Ok(report)
 }
 
 /// The pipeline's `hash_salt`, resolved, when a stream this run covers hashes

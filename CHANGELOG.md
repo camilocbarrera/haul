@@ -7,6 +7,23 @@ never break.
 
 ## [Unreleased]
 
+### Added
+
+- **Run history.** Every sync and build appends what it did to `_haul.runs`, a
+  plain table: status, rows, time and error for each table and model.
+  `haul history` reads it back, `--failed` shows only what went wrong. See
+  `docs/context.md`.
+- `haul status` says when a pipeline's last run did not start, such as a source
+  that refused the password. It read as `ok` before, because no stream had
+  recorded a failure.
+
+### Fixed
+
+- `haul sync <pipeline>` printed `ok` twice in its JSON, and the one parsers
+  keep left out the models: a sync that landed while a model after it failed
+  read as `ok: true`. There is one `ok` now, and it covers both. The exit code
+  was already 1.
+
 ## [0.0.9] - 2026-12-17
 
 ### Added

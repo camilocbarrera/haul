@@ -6,8 +6,8 @@ use std::path::Path;
 use haul_core::config::{HaulConfig, ModelsConfig, Rebuild};
 use haul_core::destination::Destination;
 use haul_core::error::{HaulError, Result, exit};
-use haul_engine::build_destination;
 use haul_engine::models::{self, ModelSet, ModelsReport, SourceRef, Sources};
+use haul_engine::{build_destination, history};
 
 use crate::Selection;
 use crate::output::{Output, table};
@@ -39,7 +39,9 @@ fn run_set(set: &ModelSet, destination: &dyn Destination, select: &[String]) -> 
     let target = destination
         .model_target()
         .ok_or_else(|| HaulError::unsupported(format!("destination {} cannot run SQL models", destination.kind())))?;
-    tokio::task::block_in_place(|| models::run(set, target, select))
+    let report = tokio::task::block_in_place(|| models::run(set, target, select))?;
+    history::record(destination, &history::of_models(&report));
+    Ok(report)
 }
 
 /// Rebuilds the models a successful sync of `pipeline` made stale. `None` when

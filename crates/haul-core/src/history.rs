@@ -1,0 +1,126 @@
+//! Run history: what every past run did, one record per table it wrote or
+//! model it built. State says where a stream is now; history says how it got
+//! there, which is what a trend, an alert or a "since when" needs. Records are
+//! plain values, so a destination can keep them as an ordinary table.
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+
+use crate::error::{HaulError, Result};
+use crate::state::short_message;
+
+/// One table synced, one model built, or one pipeline that could not start.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunRecord {
+    /// The run it belongs to; everything one run did shares it.
+    pub run_id: String,
+    /// `sync` or `model`. Text rather than an enum, so an older haul can read
+    /// back what a newer one recorded.
+    pub kind: String,
+    /// Pipeline name in haul.yaml. None for a model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<String>,
+    /// Qualified source name of the stream. None for a model, and for a
+    /// pipeline that failed before it reached a stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
+    /// Warehouse schema of the table or model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    /// Warehouse name of the table or model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+    /// `ok`, `failed` or `skipped`.
+    pub status: String,
+    /// How it ran: `incremental` or `full refresh` for a stream, `table` or
+    /// `view` for a model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// When this stream or model started, UTC.
+    pub started_at: DateTime<Utc>,
+    /// Wall time in ms. A stream's time is on its root table only, so a sum
+    /// counts it once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Rows read from the source, on the root table only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows_read: Option<u64>,
+    /// Rows written, or the rows a model's table holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows_written: Option<u64>,
+    /// Rows marked deleted because the source no longer has them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows_soft_deleted: Option<u64>,
+    /// The error's code, as the CLI prints it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    /// Why it failed or was skipped, shortened. Never carries a credential.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl RunRecord {
+    /// A record that says only what ran, when and how it ended; callers fill
+    /// in the rest.
+    pub fn new(run_id: &str, kind: &str, status: &str, started_at: DateTime<Utc>) -> Self {
+        Self {
+            run_id: run_id.to_string(),
+            kind: kind.to_string(),
+            pipeline: None,
+            stream: None,
+            schema: None,
+            table: None,
+            status: status.to_string(),
+            mode: None,
+            started_at,
+            duration_ms: None,
+            rows_read: None,
+            rows_written: None,
+            rows_soft_deleted: None,
+            error_code: None,
+            error: None,
+        }
+    }
+
+    /// The same record carrying why it did not succeed.
+    pub fn with_error(mut self, error: Option<&HaulError>) -> Self {
+        self.error = error.map(short_message);
+        self.error_code = error
+            .and_then(|e| serde_json::to_value(e.code).ok())
+            .and_then(|code| code.as_str().map(str::to_string));
+        self
+    }
+}
+
+/// Which records to read back.
+#[derive(Debug, Clone, Default)]
+pub struct RunFilter {
+    /// Only this pipeline's.
+    pub pipeline: Option<String>,
+    /// Only what did not end `ok`.
+    pub failed: bool,
+    /// At most this many, newest first.
+    pub limit: usize,
+}
+
+/// Where run history is kept. Appended to and never rewritten.
+pub trait RunHistory: Send + Sync {
+    /// Appends what a run did.
+    fn record(&self, runs: &[RunRecord]) -> Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_is_recorded_with_its_code_and_shortened() {
+        let long = HaulError::auth("x".repeat(5_000));
+        let record = RunRecord::new("r", "sync", "failed", Utc::now()).with_error(Some(&long));
+        assert_eq!(record.error_code.as_deref(), Some("auth"));
+        assert!(record.error.unwrap().chars().count() < 500);
+
+        let fine = RunRecord::new("r", "sync", "ok", Utc::now()).with_error(None);
+        assert_eq!((fine.error, fine.error_code), (None, None));
+    }
+}

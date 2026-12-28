@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::context::{SqlInspection, WarehouseContext};
 use crate::error::Result;
+use crate::history::{RunFilter, RunHistory, RunRecord};
 use crate::schema::Column;
 use crate::source::CheckReport;
 use crate::state::{StateBackend, StreamState};
@@ -178,6 +179,10 @@ pub trait ContextSource: Send + Sync {
 
     /// Parses one query and plans it against the warehouse, without running it.
     fn inspect(&self, sql: &str) -> Result<SqlInspection>;
+
+    /// What past runs did, newest first. Empty for a warehouse no run has been
+    /// recorded in.
+    fn runs(&self, filter: &RunFilter) -> Result<Vec<RunRecord>>;
 }
 
 /// Where a pipeline lands its tables. An implementation hands out one writer
@@ -204,6 +209,11 @@ pub trait Destination: Send + Sync {
     /// Pipeline state kept in the destination itself, committed with the data.
     /// `None` means the engine keeps state in files instead.
     fn state(&self) -> Option<&dyn StateBackend> {
+        None
+    }
+
+    /// Run history kept in the destination, for those that keep it.
+    fn history(&self) -> Option<&dyn RunHistory> {
         None
     }
 }

@@ -278,6 +278,10 @@ mod tests {
     struct Fake;
 
     impl ContextSource for Fake {
+        fn runs(&self, _: &haul_core::history::RunFilter) -> Result<Vec<haul_core::history::RunRecord>> {
+            Ok(vec![])
+        }
+
         fn context(&self) -> Result<WarehouseContext> {
             let column = |name: &str, description: &str| ColumnContext {
                 name: name.into(),

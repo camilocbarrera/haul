@@ -38,7 +38,39 @@ fn json(command: &mut Command, code: i32) -> Value {
         )
     });
     assert!(doc["ok"].is_boolean(), "every document carries `ok`: {doc}");
+    // Parsers keep the last of two equal keys and say nothing, so a repeated
+    // `ok` would answer for only part of the command.
+    let Keys(keys) = serde_json::from_slice(&output).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for key in &keys {
+        assert!(seen.insert(key), "`{key}` appears twice in the document: {doc}");
+    }
     doc
+}
+
+/// The top-level keys of a JSON document as written, repeats included.
+struct Keys(Vec<String>);
+
+impl<'de> serde::Deserialize<'de> for Keys {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Keys;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Keys, A::Error> {
+                let mut keys = Vec::new();
+                while let Some((key, _)) = map.next_entry::<String, serde::de::IgnoredAny>()? {
+                    keys.push(key);
+                }
+                Ok(Keys(keys))
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
 }
 
 fn repo_root() -> PathBuf {
@@ -575,6 +607,99 @@ fn renamed_commands_name_the_verb_that_replaced_them() {
         assert!(doc["error"]["fix"].as_str().unwrap().contains(fix), "{doc}");
         assert_eq!(doc["error"]["next_actions"][0], now, "{doc}");
     }
+}
+
+#[test]
+fn history_keeps_every_run_and_previews_leave_no_trace() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+
+    // A warehouse nothing has run in has an empty history, not an error.
+    json(haul(dir.path()).args(["sync", "files_to_local", "--limit", "1"]), 0);
+    let preview = json(haul(dir.path()).arg("history"), 0);
+    assert_eq!(preview["runs"], serde_json::json!([]), "a preview is not a run");
+
+    json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+    json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+
+    let doc = json(haul(dir.path()).arg("history"), 0);
+    let runs = doc["runs"].as_array().unwrap();
+    let synced: Vec<&Value> = runs.iter().filter(|r| r["kind"] == "sync").collect();
+    let built = runs.iter().filter(|r| r["kind"] == "model").count();
+    assert_eq!(
+        (synced.len(), built),
+        (2, 2),
+        "two syncs, each rebuilding the model: {doc}"
+    );
+    assert_eq!(synced[0]["schema"], "files", "{doc}");
+    assert_eq!(synced[0]["table"], "trainers", "{doc}");
+    assert_eq!(synced[0]["rows_written"], 2, "{doc}");
+    assert_ne!(synced[0]["run_id"], synced[1]["run_id"], "{doc}");
+    assert!(
+        synced[0]["started_at"].as_str() > synced[1]["started_at"].as_str(),
+        "newest first: {doc}"
+    );
+
+    let doc = json(haul(dir.path()).args(["history", "--failed"]), 0);
+    assert_eq!(doc["runs"], serde_json::json!([]), "nothing failed: {doc}");
+    let doc = json(haul(dir.path()).args(["history", "--pipeline", "files_to_locl"]), 3);
+    assert_eq!(doc["ok"], false, "a misspelled pipeline is an error: {doc}");
+}
+
+#[test]
+fn a_pipeline_that_cannot_start_is_recorded_until_it_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+
+    // The source is gone, so the run fails before it reaches a stream.
+    let config = dir.path().join("haul.yaml");
+    let good = std::fs::read_to_string(&config).unwrap();
+    let data = dir.path().join("data");
+    let moved = dir.path().join("moved");
+    assert!(data.exists(), "the project reads ./data: {good}");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::rename(&data, &moved).unwrap();
+    haul(dir.path()).args(["sync", "files_to_local"]).assert().failure();
+
+    let doc = json(haul(dir.path()).args(["history", "--failed"]), 0);
+    let failure = &doc["runs"][0];
+    assert_eq!(failure["pipeline"], "files_to_local", "{doc}");
+    assert!(failure["stream"].is_null(), "it reached no stream: {doc}");
+    assert!(
+        failure["error"].is_string() && failure["error_code"].is_string(),
+        "{doc}"
+    );
+    let doc = json(haul(dir.path()).arg("status"), 0);
+    assert_eq!(
+        doc["pipelines"][0]["failed_to_start"]["error"], failure["error"],
+        "status says so too: {doc}"
+    );
+
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::rename(&moved, &data).unwrap();
+    json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+    let doc = json(haul(dir.path()).arg("status"), 0);
+    assert!(
+        doc["pipelines"][0]["failed_to_start"].is_null(),
+        "a run that starts clears it: {doc}"
+    );
+}
+
+#[test]
+fn a_sync_whose_model_failed_is_not_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    std::fs::write(
+        dir.path().join("models/broken.sql"),
+        "select no_such_column from {{ source('files', 'trainers') }}\n",
+    )
+    .unwrap();
+
+    let doc = json(haul(dir.path()).args(["sync", "files_to_local"]), 1);
+    assert_eq!(doc["ok"], false, "`ok` covers the sync and its models: {doc}");
+    assert_eq!(doc["streams"][0]["status"], "ok", "the data still landed: {doc}");
+    assert_eq!(doc["models"]["ok"], false, "{doc}");
 }
 
 #[test]

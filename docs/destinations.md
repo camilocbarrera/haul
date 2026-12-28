@@ -63,8 +63,8 @@ data it describes.
 
 haul writes only to schemas it owns: one per source (`platform_public`,
 `clerk`, ...), `analytics` for models, `haul_stage` for staging and `_haul` for
-state and the catalog (`sources`, `tables`, `columns`; see
-`docs/metadata.md`). Other schemas and tables in the database are left alone,
+state, run history and the catalog (`state`, `runs`, `sources`, `tables`,
+`columns`; see `docs/metadata.md`). Other schemas and tables in the database are left alone,
 so an existing DuckDB file or MotherDuck database works as a destination. An existing table
 with a synced table's name is evolved, never dropped.
 

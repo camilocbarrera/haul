@@ -139,6 +139,24 @@ enum Command {
         #[command(flatten)]
         target: ContextTarget,
     },
+    /// What past runs did, newest first: rows, time and errors for each table
+    /// synced and model built.
+    #[command(
+        after_long_help = "Examples:\n  haul history\n  haul history --failed                      # what went wrong, and when\n  haul history --pipeline app_to_local --limit 100\n\nThe same rows are a plain table, _haul.runs, for any SQL tool."
+    )]
+    History {
+        /// Only this pipeline's runs.
+        #[arg(long)]
+        pipeline: Option<String>,
+        /// Only what failed or was skipped.
+        #[arg(long)]
+        failed: bool,
+        /// How many rows to return.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[command(flatten)]
+        target: ContextTarget,
+    },
     /// Find the tables and columns that answer a question, models first.
     #[command(
         after_long_help = "Examples:\n  haul search mcp calls per organization\n  haul search churn --warehouse md:analytics --limit 3"
@@ -513,6 +531,19 @@ async fn dispatch(cli: Cli, output: Output) -> haul_core::Result<u8> {
         },
         Command::Build { selection } => commands::models::build(&output, &cli.config, &selection),
         Command::Status { target } => commands::context::status(&output, &cli.config, &target),
+        Command::History {
+            pipeline,
+            failed,
+            limit,
+            target,
+        } => {
+            let filter = haul_core::history::RunFilter {
+                pipeline,
+                failed,
+                limit,
+            };
+            commands::context::history(&output, &cli.config, &target, &filter)
+        }
         Command::Search { query, limit, target } => {
             commands::context::search(&output, &cli.config, &target, &query, limit)
         }

@@ -77,7 +77,7 @@ fi
 # two the same.
 if command -v pnpm >/dev/null; then
   step "lineage page"
-  (cd web/lineage && pnpm install --frozen-lockfile --ignore-workspace --silent && pnpm --silent build >/dev/null)
+  (cd web/lineage && pnpm install --frozen-lockfile --silent && pnpm --silent build >/dev/null)
   git diff --exit-code --stat -- crates/haul-cli/assets/lineage.html
 else
   skipped "lineage page" "pnpm not installed"
