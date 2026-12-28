@@ -73,14 +73,18 @@ error) and `models` (each with `built_at`, `stale` and `data_as_of`).
 ## history
 
 `status` says how things are now; `history` says how they got there. One row
-per table a sync wrote and per model a build covered, newest first, with its
+per table a sync wrote, per model a build covered and per data test run, newest first, with its
 status, rows, time and error.
 
 ```
 haul history                          # the last 20
 haul history --failed                 # what went wrong, and when
 haul history --pipeline app_to_local --limit 100
+haul history --kind test              # data tests, the ones that passed too
 ```
+
+Data tests that passed are kept and left out of the list unless `--kind test`
+asks for them, so running the tests does not push the syncs off the page.
 
 It reads `_haul.runs`, an ordinary table, so any SQL tool can ask it more:
 
@@ -94,13 +98,14 @@ group by day order by day;
 | Column | Holds |
 |---|---|
 | `run_id` | shared by everything one run did |
-| `kind` | `sync` or `model` |
-| `pipeline`, `stream` | what ran; both null for a model, `stream` null when the pipeline did not start |
+| `kind` | `sync`, `model` or `test` |
+| `pipeline`, `stream` | what ran; both null for a model or a test, `stream` null when the pipeline did not start |
 | `schema_name`, `table_name` | the table or model, as in `_haul.tables` |
-| `status` | `ok`, `failed` or `skipped` |
-| `mode` | how it ran: `incremental`, `full refresh`, `table`, `view`, ... |
+| `status` | `ok`, `failed`, `skipped`, or `warned` for a test that only warns |
+| `mode` | how it ran: `incremental`, `full refresh`, `table`, `view`, or which kind of test |
 | `started_at`, `duration_ms` | when it started and how long it took |
 | `rows_read`, `rows_written`, `rows_soft_deleted` | row counts; for a model, `rows_written` is the rows its table holds |
+| `test`, `failures` | for a data test, its name and how many rows or groups break it |
 | `error_code`, `error` | why it failed |
 
 When one stream fills several tables, `rows_read` and `duration_ms` are on the

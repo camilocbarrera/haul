@@ -43,7 +43,7 @@ impl RunHistory for DuckDbHistory {
             .iter()
             .map(|r| {
                 format!(
-                    "({}, {}, {}, {}, {}, {}, {}, {}, CAST({} AS TIMESTAMP WITH TIME ZONE), {}, {}, {}, {}, {}, {})",
+                    "({}, {}, {}, {}, {}, {}, {}, {}, CAST({} AS TIMESTAMP WITH TIME ZONE), {}, {}, {}, {}, {}, {}, {}, {})",
                     literal(&r.run_id),
                     literal(&r.kind),
                     nullable(r.pipeline.as_deref()),
@@ -59,6 +59,8 @@ impl RunHistory for DuckDbHistory {
                     number(r.rows_soft_deleted),
                     nullable(r.error_code.as_deref()),
                     nullable(r.error.as_deref()),
+                    nullable(r.test.as_deref()),
+                    number(r.failures),
                 )
             })
             .collect();
@@ -78,10 +80,14 @@ impl RunHistory for DuckDbHistory {
                  rows_written BIGINT,
                  rows_soft_deleted BIGINT,
                  error_code VARCHAR,
-                 error VARCHAR
+                 error VARCHAR,
+                 test VARCHAR,
+                 failures BIGINT
              );
+             ALTER TABLE {table} ADD COLUMN IF NOT EXISTS test VARCHAR;
+             ALTER TABLE {table} ADD COLUMN IF NOT EXISTS failures BIGINT;
              INSERT INTO {table} (run_id, kind, pipeline, stream, schema_name, table_name, status, mode, started_at,
-                 duration_ms, rows_read, rows_written, rows_soft_deleted, error_code, error)
+                 duration_ms, rows_read, rows_written, rows_soft_deleted, error_code, error, test, failures)
              VALUES {rows};",
             table = self.table,
             rows = rows.join(",\n")

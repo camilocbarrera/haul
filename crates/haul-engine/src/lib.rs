@@ -1,9 +1,11 @@
 //! The engine: turn a pipeline config plus a discovered catalog into a plan,
 //! then execute the plan stream by stream.
 
+pub mod data_tests;
 pub mod history;
 pub mod models;
 pub mod plan;
+pub mod properties;
 pub mod registry;
 pub mod run;
 

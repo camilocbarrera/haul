@@ -201,10 +201,11 @@ pub(crate) fn history(output: &Output, config_path: &Path, target: &ContextTarge
             .map(|r| {
                 vec![
                     r.started_at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-                    r.pipeline.clone().unwrap_or_else(|| "models".into()),
-                    match (&r.schema, &r.table) {
-                        (Some(schema), Some(name)) => format!("{schema}.{name}"),
-                        (None, Some(name)) => name.clone(),
+                    r.pipeline.clone().unwrap_or_else(|| format!("{}s", r.kind)),
+                    match (&r.test, &r.schema, &r.table) {
+                        (Some(test), _, _) => test.clone(),
+                        (None, Some(schema), Some(name)) => format!("{schema}.{name}"),
+                        (None, None, Some(name)) => name.clone(),
                         _ => "did not start".into(),
                     },
                     r.status.clone(),
@@ -232,6 +233,7 @@ pub(crate) fn status(output: &Output, config_path: &Path, target: &ContextTarget
         opened.source.runs(&RunFilter {
             pipeline: None,
             failed: true,
+            kind: Some("sync".into()),
             limit: RECENT_FAILURES,
         })
     })?;
@@ -498,7 +500,12 @@ fn render_table(t: &TableContext) -> String {
         lines.push(format!("source: {source}"));
     }
     if !t.primary_key.is_empty() {
-        lines.push(format!("primary key: {}", t.primary_key.join(", ")));
+        let repeats = if t.append_only {
+            " (append only, so it can repeat)"
+        } else {
+            ""
+        };
+        lines.push(format!("primary key: {}{repeats}", t.primary_key.join(", ")));
     }
     if let Some(at) = &t.last_synced_at {
         lines.push(format!("last synced: {at}"));

@@ -122,6 +122,7 @@ impl ContextSource for WarehouseReader {
         };
         let has_reads = has_column("reads")?;
         let has_built_at = has_column("built_at")?;
+        let has_append_only = has_column("append_only")?;
 
         let mut relations: BTreeMap<String, bool> = BTreeMap::new();
         {
@@ -243,9 +244,10 @@ impl ContextSource for WarehouseReader {
             let mut stmt = conn
                 .prepare(&format!(
                     "SELECT t.schema_name, t.table_name, t.kind, t.pipeline, t.source, t.source_table, t.description, \
-                     t.primary_key, s.description, {reads}, {built_at} FROM {tables} t \
+                     t.primary_key, s.description, {reads}, {built_at}, {append_only} FROM {tables} t \
                      LEFT JOIN {sources} s ON s.source = t.source ORDER BY t.schema_name, t.table_name",
                     reads = if has_reads { "t.reads" } else { "NULL" },
+                    append_only = if has_append_only { "t.append_only" } else { "NULL" },
                     built_at = if has_built_at {
                         "strftime(timezone('UTC', t.built_at), '%Y-%m-%dT%H:%M:%SZ')"
                     } else {
@@ -269,6 +271,7 @@ impl ContextSource for WarehouseReader {
                         r.get::<_, Option<String>>(8)?,
                         r.get::<_, Option<String>>(9)?,
                         r.get::<_, Option<String>>(10)?,
+                        r.get::<_, Option<bool>>(11)?,
                     ))
                 })
                 .map_err(fail)?;
@@ -285,6 +288,7 @@ impl ContextSource for WarehouseReader {
                     source_description,
                     reads,
                     built_at,
+                    append_only,
                 ) = row.map_err(fail)?;
                 let qualified = format!("{schema}.{name}");
                 // A catalog row for a table dropped since is stale; leave it out.
@@ -322,6 +326,7 @@ impl ContextSource for WarehouseReader {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    append_only: append_only.unwrap_or_default(),
                     last_synced_at,
                     built_at,
                     data_as_of: None,
@@ -340,17 +345,28 @@ impl ContextSource for WarehouseReader {
     fn runs(&self, filter: &RunFilter) -> Result<Vec<RunRecord>> {
         let conn = self.lock()?;
         let fail = |e| self.fail(e);
-        // A warehouse written before haul kept history has no table yet.
-        let kept: bool = conn
-            .query_row(
-                "SELECT count(*) > 0 FROM duckdb_tables() WHERE database_name = ? AND schema_name = ? AND table_name = ?",
-                duckdb::params![&self.warehouse, STATE_SCHEMA, RUNS_TABLE],
-                |r| r.get(0),
-            )
-            .map_err(fail)?;
-        if !kept {
+        // A warehouse written before haul kept history has no table yet, and
+        // one written before haul had data tests has no columns for them.
+        let columns: Vec<String> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT column_name FROM duckdb_columns() \
+                     WHERE database_name = ? AND schema_name = ? AND table_name = ?",
+                )
+                .map_err(fail)?;
+            let rows = stmt
+                .query_map([self.warehouse.as_str(), STATE_SCHEMA, RUNS_TABLE], |r| r.get(0))
+                .map_err(fail)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(fail)?
+        };
+        if columns.is_empty() {
             return Ok(vec![]);
         }
+        let tests = if columns.iter().any(|c| c == "test") {
+            "test, failures"
+        } else {
+            "NULL, NULL"
+        };
         let mut conditions = vec!["true".to_string()];
         if let Some(pipeline) = &filter.pipeline {
             conditions.push(format!("pipeline = {}", literal(pipeline)));
@@ -358,10 +374,14 @@ impl ContextSource for WarehouseReader {
         if filter.failed {
             conditions.push("status <> 'ok'".to_string());
         }
+        match &filter.kind {
+            Some(kind) => conditions.push(format!("kind = {}", literal(kind))),
+            None => conditions.push("NOT (kind = 'test' AND status = 'ok')".to_string()),
+        }
         let mut stmt = conn
             .prepare(&format!(
                 "SELECT run_id, kind, pipeline, stream, schema_name, table_name, status, mode, epoch_us(started_at), \
-                 duration_ms, rows_read, rows_written, rows_soft_deleted, error_code, error FROM {} WHERE {} \
+                 duration_ms, rows_read, rows_written, rows_soft_deleted, error_code, error, {tests} FROM {} WHERE {} \
                  ORDER BY started_at DESC, run_id DESC, schema_name, table_name LIMIT {}",
                 self.catalog_table(RUNS_TABLE),
                 conditions.join(" AND "),
@@ -386,6 +406,8 @@ impl ContextSource for WarehouseReader {
                     rows_soft_deleted: r.get(12)?,
                     error_code: r.get(13)?,
                     error: r.get(14)?,
+                    test: r.get(15)?,
+                    failures: r.get(16)?,
                 })
             })
             .map_err(fail)?;

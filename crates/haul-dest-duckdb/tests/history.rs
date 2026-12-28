@@ -75,6 +75,70 @@ fn records_read_back_as_written_newest_first() {
     }
 }
 
+/// A data test's record, on no pipeline.
+fn tested(run_id: &str, status: &str, second: u32) -> RunRecord {
+    RunRecord {
+        test: Some("unique_app_users_id".into()),
+        failures: Some(u64::from(status != "ok")),
+        ..RunRecord::new(run_id, "test", status, at(second))
+    }
+}
+
+#[test]
+fn tests_that_passed_are_kept_and_listed_when_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("w.duckdb");
+    let path = path.to_str().unwrap();
+    {
+        let destination = DuckDbDestination::open(path).unwrap();
+        let history = destination.history().unwrap();
+        history
+            .record(&[landed(1), tested("run_t", "ok", 10), tested("run_u", "warned", 20)])
+            .unwrap();
+    }
+    let reader = WarehouseReader::open(path).unwrap();
+    assert_eq!(
+        reader.runs(&everything(10)).unwrap(),
+        vec![tested("run_u", "warned", 20), landed(1)]
+    );
+    let tests = RunFilter {
+        kind: Some("test".into()),
+        ..everything(10)
+    };
+    assert_eq!(
+        reader.runs(&tests).unwrap(),
+        vec![tested("run_u", "warned", 20), tested("run_t", "ok", 10)]
+    );
+}
+
+#[test]
+fn history_from_before_data_tests_reads_and_then_takes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("w.duckdb");
+    let path = path.to_str().unwrap();
+    {
+        let destination = DuckDbDestination::open(path).unwrap();
+        destination.history().unwrap().record(&[landed(1)]).unwrap();
+    }
+    duckdb::Connection::open(path)
+        .unwrap()
+        .execute_batch("ALTER TABLE _haul.runs DROP COLUMN test; ALTER TABLE _haul.runs DROP COLUMN failures;")
+        .unwrap();
+    assert_eq!(
+        WarehouseReader::open(path).unwrap().runs(&everything(10)).unwrap(),
+        vec![landed(1)]
+    );
+    {
+        let destination = DuckDbDestination::open(path).unwrap();
+        let history = destination.history().unwrap();
+        history.record(&[tested("run_t", "failed", 30)]).unwrap();
+    }
+    assert_eq!(
+        WarehouseReader::open(path).unwrap().runs(&everything(10)).unwrap(),
+        vec![tested("run_t", "failed", 30), landed(1)]
+    );
+}
+
 #[test]
 fn a_warehouse_from_before_history_reads_as_empty() {
     let dir = tempfile::tempdir().unwrap();

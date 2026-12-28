@@ -33,6 +33,8 @@ use haul_core::suggest;
 use indexmap::IndexMap;
 use serde::Serialize;
 
+use crate::properties::{self, TableProperties};
+
 /// How a model lands in the warehouse, from its `-- materialized:` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -110,7 +112,7 @@ pub struct SourceTable {
 }
 
 impl SourceTable {
-    fn quoted(&self) -> String {
+    pub(crate) fn quoted(&self) -> String {
         format!("{}.{}", quote(&self.schema), quote(&self.name))
     }
 }
@@ -528,7 +530,7 @@ impl FromStr for Selector {
     }
 }
 
-fn quote(identifier: &str) -> String {
+pub(crate) fn quote(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
@@ -684,28 +686,54 @@ pub fn compile_text(path: &Path, text: &str, schema: &str, sources: &Sources<'_>
         .collect()
 }
 
-/// Loads every `.sql` file in `dir`, orders the models by dependency and
-/// resolves their sources.
+/// Loads every `.sql` file in `dir` and its subfolders, documents the models
+/// from the `.yml` files beside them, orders them by dependency and resolves
+/// their sources.
 pub fn load(dir: &Path, schema: &str, sources: &Sources<'_>) -> Result<ModelSet> {
-    let entries = std::fs::read_dir(dir).map_err(|e| {
+    std::fs::read_dir(dir).map_err(|e| {
         HaulError::config(format!("cannot read models directory {}: {e}", dir.display()))
             .with_fix("Create the directory or fix `models.path` in haul.yaml.")
     })?;
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "sql"))
-        .collect();
-    paths.sort();
-    let mut models = Vec::with_capacity(paths.len());
+    let paths = properties::files(dir, &["sql"])?;
+    let mut models: Vec<Model> = Vec::with_capacity(paths.len());
     for path in &paths {
         let name = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_string();
+        if let Some(other) = models.iter().find(|m| m.name == name) {
+            return Err(HaulError::validation(format!(
+                "{} and {} are both the model {name}",
+                other.path.display(),
+                path.display()
+            ))
+            .with_fix("Rename one: a model's name is its file name, whatever folder it is in."));
+        }
         models.push(parse(&name, path, &std::fs::read_to_string(path)?)?);
     }
+    for (_, properties) in properties::load(dir)? {
+        for documented in properties.models {
+            if let Some(model) = models.iter_mut().find(|m| m.name == documented.name) {
+                document(model, documented);
+            }
+        }
+    }
     ModelSet::new(schema, dir, models, sources)
+}
+
+/// Fills in the descriptions a model's own header does not give.
+fn document(model: &mut Model, from: TableProperties) {
+    // `{{ doc('...') }}` points at a dbt docs block, which haul does not read.
+    let written = |text: Option<String>| text.filter(|t| !t.trim().is_empty() && !t.contains("{{"));
+    if model.description.is_none() {
+        model.description = written(from.description);
+    }
+    for column in from.columns {
+        if let Some(description) = written(column.description) {
+            model.columns.entry(column.name).or_insert(description);
+        }
+    }
 }
 
 /// Topological order, stable by name among independent models.
@@ -1283,6 +1311,10 @@ pipelines:
     }
 
     impl ModelTarget for Recorder {
+        fn count_rows(&self, _: &str) -> Result<u64> {
+            Ok(0)
+        }
+
         fn materialize(&self, model: &ModelSpec<'_>) -> Result<haul_core::destination::Materialized> {
             self.calls.lock().unwrap().push(model.name.to_string());
             if model.name == self.fail {

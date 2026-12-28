@@ -300,6 +300,7 @@ mod tests {
                 source_description: None,
                 source_table: None,
                 primary_key: vec![],
+                append_only: false,
                 last_synced_at: Some("2026-09-17T19:00:00Z".into()),
                 built_at: None,
                 stale: None,

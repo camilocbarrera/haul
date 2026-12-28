@@ -8,7 +8,8 @@ file's name.
 # haul.yaml
 models:
   destination: local
-  path: models                    # directory of .sql files, relative to haul.yaml
+  path: models                    # .sql files, subfolders included, relative to haul.yaml
+  tests: tests                    # data tests written in SQL; see docs/tests.md
   schema: analytics               # where models land
   rebuild: after_sync             # after_sync (default) | manual
 ```
@@ -58,8 +59,12 @@ Other notes:
 - Filter soft-deleted rows with `where _haul_deleted is not true` (or
   `_fivetran_deleted` under the `fivetran` preset).
 - SQL is the destination's dialect: DuckDB today.
-- Macros, tests and Jinja are out of scope on purpose. Projects that need them
-  should use dbt on top of what haul lands.
+- A model is named after its file whatever folder it is in, so two files cannot
+  share a name.
+- Descriptions can also sit in a `.yml` file beside the models, in dbt's format,
+  with the data tests: see `docs/tests.md`.
+- Macros, packages and general Jinja are out of scope on purpose. Projects that
+  need them should use dbt on top of what haul lands.
 
 ## Running
 
@@ -89,8 +94,9 @@ everything. Depth (`2+model`), tags and paths are not selectors here.
 
 Coming from dbt: `haul build` is `dbt run`, `haul models list` is `dbt ls`,
 `haul models compile` is `dbt compile`, and moving data is `haul sync`, which
-is a different verb because it is a different thing. `dbt test`, `seed`,
-`snapshot` and macros have no equivalent on purpose.
+is a different verb because it is a different thing. `haul test` is `dbt test`
+and reads the same files. A CSV source does what `dbt seed` does. `snapshot` and
+macros have no equivalent.
 
 Each build records what the model reads in `_haul.tables.reads` and when it
 ran in `_haul.tables.built_at`, so `haul describe` shows lineage from any repo

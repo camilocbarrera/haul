@@ -168,6 +168,10 @@ pub trait ModelTarget: Send + Sync {
     /// Tables and views that exist, as `(schema, name)`, so models can check
     /// what they read before running.
     fn tables(&self) -> Result<Vec<(String, String)>>;
+
+    /// How many rows a query returns, for data tests, whose queries return the
+    /// rows that break a rule.
+    fn count_rows(&self, query: &str) -> Result<u64>;
 }
 
 /// What haul documented about a warehouse, read without writing to it, for
