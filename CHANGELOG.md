@@ -7,6 +7,27 @@ never break.
 
 ## [Unreleased]
 
+## [0.0.10] - 2026-12-28
+
+A warehouse 0.0.9 wrote is used as it is, and 0.0.9 can read it again afterwards.
+
+### Before you upgrade
+
+What a project that worked on 0.0.9 may notice:
+
+- **Models in subfolders are built now.** They were skipped without a word. Look
+  at `haul models list` before the first sync.
+- **`.yml` files in the models directory are read now.** 0.0.9 ignored them. Their
+  descriptions, `config:` and data tests count, and a setting haul does not have
+  is an error.
+- **`_haul_synced` moves when a row is soft-deleted.** A query for recently
+  written rows returns deleted ones too: filter on `_haul_deleted`.
+- **`haul sync` answers `ok: false` when a model after it failed.** The exit code
+  was already 1.
+- **A typo is an error**: a `--stream` the pipeline does not have, or a section of
+  haul.yaml one letter away from a real one.
+- Four streams are read at once. `read: { streams: 1 }` goes back to one.
+
 ### Added
 
 - **Incremental models**, in dbt's syntax and with its results:
@@ -52,6 +73,14 @@ never break.
 
 ### Fixed
 
+- **A Postgres table dropped while haul looked at the database stopped the command**
+  with a panic, whether or not a stream read it. One that was made again at that
+  moment could seem to have no primary key.
+- **A full read of a busy Postgres table could mark rows that were still there as
+  deleted.** A large table is read over several connections, and each saw it at a
+  slightly different moment, so a row updated in between could be missed, or read
+  twice. They now share one snapshot. An incremental stream could miss a row for
+  good on its first load.
 - A soft delete updates `_haul_synced`, as any other write does. A query for the
   rows written since a moment missed the deleted ones.
 - `haul sync <pipeline> --stream <name>` with a name the pipeline does not have
@@ -383,7 +412,8 @@ never break.
   tools over stdio (`haul mcp`).
 - Release tarballs for macOS arm64 and Linux x64, each with its DuckDB library.
 
-[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.9...HEAD
+[Unreleased]: https://github.com/camilocbarrera/haul/compare/v0.0.10...HEAD
+[0.0.10]: https://github.com/camilocbarrera/haul/compare/v0.0.9...v0.0.10
 [0.0.9]: https://github.com/camilocbarrera/haul/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/camilocbarrera/haul/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/camilocbarrera/haul/compare/v0.0.6...v0.0.7
