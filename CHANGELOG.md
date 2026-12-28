@@ -30,6 +30,14 @@ never break.
 - A column that a Postgres table no longer has keeps its value when haul rewrites
   the row. It was emptied. One you `exclude` still is.
 
+### Fixed
+
+- **A full read of a busy Postgres table could mark rows that were still there as
+  deleted.** A large table is read over several connections, and each saw it at a
+  slightly different moment, so a row updated in between could be missed, or read
+  twice. They now share one snapshot. An incremental stream could miss a row for
+  good on its first load.
+
 ## [0.0.10] - 2026-12-28
 
 A warehouse 0.0.9 wrote is used as it is, and 0.0.9 can read it again afterwards.

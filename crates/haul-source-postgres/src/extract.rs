@@ -2,7 +2,8 @@
 //! columns, typed cursor parameters, block-range parallelism, and a row to
 //! Arrow builder for every canonical type.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow::array::{
     ArrayRef, BinaryBuilder, BooleanBuilder, Date32Builder, Float32Builder, Float64Builder, Int16Builder, Int32Builder,
@@ -17,7 +18,7 @@ use haul_core::schema::{Column, TableKind, TableSchema};
 use haul_core::source::{BatchStream, ReadRequest, SourceBatch, guarded};
 use haul_core::state::CursorValue;
 use haul_core::sync::ResolvedSyncMode;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc, watch};
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Row};
 use tokio_stream::wrappers::ReceiverStream;
@@ -92,32 +93,138 @@ pub(crate) async fn read(source: PostgresSource, request: ReadRequest) -> Result
         }]
     };
 
-    let permits = source.permits(request.options.connections());
     let (tx, rx) = mpsc::channel::<Result<SourceBatch>>(jobs.len().max(1) * 2);
-    for job in jobs {
-        let tx = tx.clone();
-        let source = source.clone();
-        let schema = schema.clone();
-        let table_name = table_name.clone();
-        let permits = permits.clone();
-        tokio::spawn(async move {
-            let outcome = guarded(async {
-                let _permit = tokio::select! {
-                    permit = permits.acquire() => permit.map_err(|_| HaulError::internal("connection limit closed"))?,
-                    // The stream failed on another connection while this one waited.
-                    () = tx.closed() => return Ok(()),
-                };
-                let client = source.client().await?;
-                stream_rows(&client, &job, &table_name, schema, batch_rows, &tx).await
-            })
-            .await;
-            if let Err(e) = outcome {
-                let _ = tx.send(Err(e)).await;
-            }
-        });
-    }
-    drop(tx);
+    let helpers = jobs.len().saturating_sub(1);
+    let reading = Arc::new(Reading {
+        permits: source.permits(request.options.connections()),
+        source,
+        table: table_name,
+        schema,
+        batch_rows,
+        left: Mutex::new(jobs.into()),
+        finished: watch::Sender::new(false),
+    });
+    spawn(reading.lead(helpers, tx.clone()), tx);
     Ok(Box::pin(ReceiverStream::new(rx)))
+}
+
+/// Runs one connection's share of a read; what goes wrong in it fails the stream.
+fn spawn(work: impl Future<Output = Result<()>> + Send + 'static, tx: mpsc::Sender<Result<SourceBatch>>) {
+    tokio::spawn(async move {
+        if let Err(e) = guarded(work).await {
+            let _ = tx.send(Err(e)).await;
+        }
+    });
+}
+
+/// Opens a transaction in which every query sees the table as it was at the
+/// first one.
+const ONE_MOMENT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+
+/// One read of a table, shared by the connections it is split over.
+///
+/// All of them see the table as it was at one moment. Were each to see it as
+/// it was when its own query began, a row updated in between could move from a
+/// range not read yet to one already read, and a full refresh would take it
+/// for deleted.
+struct Reading {
+    source: PostgresSource,
+    table: String,
+    schema: SchemaRef,
+    batch_rows: usize,
+    permits: Arc<Semaphore>,
+    /// What no connection has taken yet.
+    left: Mutex<VecDeque<Job>>,
+    /// Turns true once nothing is left to take.
+    finished: watch::Sender<bool>,
+}
+
+impl Reading {
+    /// The first connection. It decides the moment, tells it to the others,
+    /// and reads whatever they do not get to.
+    async fn lead(self: Arc<Self>, helpers: usize, tx: mpsc::Sender<Result<SourceBatch>>) -> Result<()> {
+        let Some(_permit) = self.turn(&tx).await? else {
+            return Ok(());
+        };
+        let client = self.source.client().await?;
+        if helpers > 0
+            && let Some(moment) = self.share_moment(&client).await?
+        {
+            for _ in 0..helpers {
+                spawn(self.clone().help(moment.clone(), tx.clone()), tx.clone());
+            }
+        }
+        self.take_jobs(&client, &tx).await
+    }
+
+    /// Another connection. One that cannot join leaves its share to the first.
+    async fn help(self: Arc<Self>, moment: String, tx: mpsc::Sender<Result<SourceBatch>>) -> Result<()> {
+        let Some(_permit) = self.turn(&tx).await? else {
+            return Ok(());
+        };
+        match self.join(&moment).await {
+            Ok(client) => self.take_jobs(&client, &tx).await,
+            Err(e) => {
+                tracing::debug!(table = %self.table, error = %e, "one connection fewer for this read");
+                Ok(())
+            }
+        }
+    }
+
+    /// Waits for a connection to be free. None when there is nothing left to
+    /// use it for.
+    async fn turn(&self, tx: &mpsc::Sender<Result<SourceBatch>>) -> Result<Option<SemaphorePermit<'_>>> {
+        let mut finished = self.finished.subscribe();
+        tokio::select! {
+            permit = self.permits.acquire() => {
+                permit.map(Some).map_err(|_| HaulError::internal("connection limit closed"))
+            }
+            _ = finished.wait_for(|finished| *finished) => Ok(None),
+            // The stream failed on another connection while this one waited.
+            () = tx.closed() => Ok(None),
+        }
+    }
+
+    /// Starts this connection's transaction and returns the name others join
+    /// its moment by. None from a server that cannot share one: then this
+    /// connection reads everything itself, slower and just as exact.
+    async fn share_moment(&self, client: &Client) -> Result<Option<String>> {
+        let failed = |e| query_error(&self.table, e);
+        client.batch_execute(ONE_MOMENT).await.map_err(failed)?;
+        match client.query_one("SELECT pg_export_snapshot()", &[]).await {
+            Ok(row) => Ok(Some(row.get(0))),
+            Err(e) if crate::connect::is_transient(&e) => Err(failed(e)),
+            Err(e) => {
+                tracing::debug!(table = %self.table, error = %e, "this server cannot share a snapshot");
+                let again = format!("ROLLBACK; {ONE_MOMENT}");
+                client.batch_execute(&again).await.map_err(failed)?;
+                Ok(None)
+            }
+        }
+    }
+
+    async fn join(&self, moment: &str) -> Result<Client> {
+        let client = self.source.client().await?;
+        let moment = moment.replace('\'', "''");
+        client
+            .batch_execute(&format!("{ONE_MOMENT}; SET TRANSACTION SNAPSHOT '{moment}'"))
+            .await
+            .map_err(|e| query_error(&self.table, e))?;
+        Ok(client)
+    }
+
+    /// Reads one part of the table after another until none is left.
+    async fn take_jobs(&self, client: &Client, tx: &mpsc::Sender<Result<SourceBatch>>) -> Result<()> {
+        while !tx.is_closed() {
+            let job = self.left.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+            let Some(job) = job else {
+                self.finished.send_replace(true);
+                break;
+            };
+            stream_rows(client, &job, &self.table, self.schema.clone(), self.batch_rows, tx).await?;
+        }
+        Ok(())
+    }
 }
 
 fn partitions_are_trivial(range: &crate::partition::CtidRange) -> bool {

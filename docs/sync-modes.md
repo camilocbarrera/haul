@@ -100,6 +100,9 @@ These are the defaults. `streams: 1` reads one stream after another.
   commit waits for the one before it. So the gain is largest where time goes
   to waiting for the source: many tables, or an API.
 - The report lists streams in plan order, whichever finished first.
+- **One table is read as of one moment**, however many connections it is split
+  over: they share one snapshot. A server that cannot share one is read over a
+  single connection.
 
 ## When the source drops
 
