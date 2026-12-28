@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use chrono::SecondsFormat;
+use chrono::{DateTime, SecondsFormat, Utc};
 use duckdb::Connection;
 use haul_core::error::{HaulError, Result};
 use haul_core::history::{RunHistory, RunRecord};
@@ -28,6 +28,71 @@ impl DuckDbHistory {
             table: Layout::name(warehouse, STATE_SCHEMA, RUNS_TABLE),
         }
     }
+}
+
+impl DuckDbHistory {
+    /// Creates the table, or adds what an older haul did not write.
+    fn prepare(&self) -> String {
+        format!(
+            "CREATE TABLE IF NOT EXISTS {table} (
+                 run_id VARCHAR NOT NULL,
+                 kind VARCHAR NOT NULL,
+                 pipeline VARCHAR,
+                 stream VARCHAR,
+                 schema_name VARCHAR,
+                 table_name VARCHAR,
+                 status VARCHAR NOT NULL,
+                 mode VARCHAR,
+                 started_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                 duration_ms BIGINT,
+                 rows_read BIGINT,
+                 rows_written BIGINT,
+                 rows_soft_deleted BIGINT,
+                 error_code VARCHAR,
+                 error VARCHAR,
+                 test VARCHAR,
+                 failures BIGINT
+             );
+             ALTER TABLE {table} ADD COLUMN IF NOT EXISTS test VARCHAR;
+             ALTER TABLE {table} ADD COLUMN IF NOT EXISTS failures BIGINT;",
+            table = self.table
+        )
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| HaulError::internal("history connection mutex poisoned"))
+    }
+}
+
+/// The columns [`run_record`] reads, in its order. The two last are for data
+/// tests, which a table from an older haul does not have.
+pub(crate) const RUN_COLUMNS: &str = "run_id, kind, pipeline, stream, schema_name, table_name, status, mode, \
+     epoch_us(started_at), duration_ms, rows_read, rows_written, rows_soft_deleted, error_code, error";
+
+/// One row of the history, selected as [`RUN_COLUMNS`] and then test and
+/// failures.
+pub(crate) fn run_record(r: &duckdb::Row<'_>) -> duckdb::Result<RunRecord> {
+    Ok(RunRecord {
+        run_id: r.get(0)?,
+        kind: r.get(1)?,
+        pipeline: r.get(2)?,
+        stream: r.get(3)?,
+        schema: r.get(4)?,
+        table: r.get(5)?,
+        status: r.get(6)?,
+        mode: r.get(7)?,
+        started_at: DateTime::from_timestamp_micros(r.get(8)?).unwrap_or(DateTime::UNIX_EPOCH),
+        duration_ms: r.get(9)?,
+        rows_read: r.get(10)?,
+        rows_written: r.get(11)?,
+        rows_soft_deleted: r.get(12)?,
+        error_code: r.get(13)?,
+        error: r.get(14)?,
+        test: r.get(15)?,
+        failures: r.get(16)?,
+    })
 }
 
 impl RunHistory for DuckDbHistory {
@@ -65,37 +130,36 @@ impl RunHistory for DuckDbHistory {
             })
             .collect();
         let sql = format!(
-            "CREATE TABLE IF NOT EXISTS {table} (
-                 run_id VARCHAR NOT NULL,
-                 kind VARCHAR NOT NULL,
-                 pipeline VARCHAR,
-                 stream VARCHAR,
-                 schema_name VARCHAR,
-                 table_name VARCHAR,
-                 status VARCHAR NOT NULL,
-                 mode VARCHAR,
-                 started_at TIMESTAMP WITH TIME ZONE NOT NULL,
-                 duration_ms BIGINT,
-                 rows_read BIGINT,
-                 rows_written BIGINT,
-                 rows_soft_deleted BIGINT,
-                 error_code VARCHAR,
-                 error VARCHAR,
-                 test VARCHAR,
-                 failures BIGINT
-             );
-             ALTER TABLE {table} ADD COLUMN IF NOT EXISTS test VARCHAR;
-             ALTER TABLE {table} ADD COLUMN IF NOT EXISTS failures BIGINT;
+            "{prepare}
              INSERT INTO {table} (run_id, kind, pipeline, stream, schema_name, table_name, status, mode, started_at,
                  duration_ms, rows_read, rows_written, rows_soft_deleted, error_code, error, test, failures)
              VALUES {rows};",
+            prepare = self.prepare(),
             table = self.table,
             rows = rows.join(",\n")
         );
-        self.conn
-            .lock()
-            .map_err(|_| HaulError::internal("history connection mutex poisoned"))?
+        self.lock()?
             .execute_batch(&sql)
             .map_err(|e| HaulError::load(format!("cannot record the run history: {e}")).with_source(e))
+    }
+
+    fn latest(&self, before: DateTime<Utc>) -> Result<Vec<RunRecord>> {
+        let fail = |e: duckdb::Error| HaulError::load(format!("cannot read the run history: {e}")).with_source(e);
+        let conn = self.lock()?;
+        conn.execute_batch(&self.prepare()).map_err(fail)?;
+        // A stream lands several tables and fails as one, so for a sync the
+        // stream is what a record is about.
+        let sql = format!(
+            "SELECT {RUN_COLUMNS}, test, failures FROM {} \
+             WHERE status <> 'skipped' AND started_at < CAST({} AS TIMESTAMP WITH TIME ZONE) \
+             QUALIFY row_number() OVER (PARTITION BY kind, pipeline, stream, test, \
+             CASE WHEN kind <> 'sync' THEN schema_name END, CASE WHEN kind <> 'sync' THEN table_name END \
+             ORDER BY started_at DESC, run_id DESC) = 1",
+            self.table,
+            literal(&before.to_rfc3339_opts(SecondsFormat::Micros, false)),
+        );
+        let mut stmt = conn.prepare(&sql).map_err(fail)?;
+        let rows = stmt.query_map([], run_record).map_err(fail)?;
+        rows.collect::<duckdb::Result<_>>().map_err(fail)
     }
 }

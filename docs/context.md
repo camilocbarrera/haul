@@ -100,7 +100,7 @@ group by day order by day;
 | `run_id` | shared by everything one run did |
 | `kind` | `sync`, `model` or `test` |
 | `pipeline`, `stream` | what ran; both null for a model or a test, `stream` null when the pipeline did not start |
-| `schema_name`, `table_name` | the table or model, as in `_haul.tables` |
+| `schema_name`, `table_name` | the table or model, as in `_haul.tables`; both null when a pipeline did not start, or when no model or no test could run |
 | `status` | `ok`, `failed`, `skipped`, or `warned` for a test that only warns |
 | `mode` | how it ran: `incremental`, `full refresh`, `table`, `view`, or which kind of test |
 | `started_at`, `duration_ms` | when it started and how long it took |

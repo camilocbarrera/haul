@@ -57,8 +57,12 @@ fn of_stream(report: &RunReport, stream: &StreamResult) -> Vec<RunRecord> {
         .collect()
 }
 
-/// One record per model a build covered, under a run id of their own.
+/// One record per model a build covered, under a run id of their own. A set
+/// that could not be loaded is one record with no model in it.
 pub fn of_models(report: &ModelsReport) -> Vec<RunRecord> {
+    if let Some(error) = &report.error {
+        return vec![stopped("model", error)];
+    }
     let Some(first) = report.models.first() else {
         return vec![];
     };
@@ -124,6 +128,13 @@ pub fn not_started(pipeline: &str, error: &HaulError) -> RunRecord {
         ..RunRecord::new(&new_run_id(started_at), "sync", "failed", started_at)
     }
     .with_error(Some(error))
+}
+
+/// The models or the data tests as a whole, when an error kept all of them from
+/// running, such as a file that cannot be read.
+pub fn stopped(kind: &str, error: &HaulError) -> RunRecord {
+    let started_at = Utc::now();
+    RunRecord::new(&new_run_id(started_at), kind, "failed", started_at).with_error(Some(error))
 }
 
 /// Appends records to the destination's history, when it keeps one.

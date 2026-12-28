@@ -10,6 +10,7 @@ use haul_core::sync::ResolvedSyncMode;
 use haul_engine::{RunOptions, build_destination, build_source, retry};
 use serde::Serialize;
 
+use super::alerts::Watch;
 use super::{config_dir, file_error, state_store};
 use crate::output::{Output, table};
 
@@ -85,6 +86,11 @@ const STARTER_HINTS: &str = r#"
 #   path: models
 #   schema: analytics
 #   rebuild: after_sync
+#
+# Hear about it when a sync, a model or a data test breaks, and when it works
+# again. A Slack or Discord webhook, or any address that takes JSON:
+# alerts:
+#   url: ${secret:HAUL_ALERTS_URL}
 "#;
 
 pub(crate) fn init(output: &Output, config_path: &Path, force: bool, connectors: &[String]) -> Result<u8> {
@@ -259,6 +265,23 @@ pub(crate) async fn doctor(output: &Output, config_path: &Path) -> Result<u8> {
             Err(e) => Check::failed(name, "destination", e),
         };
         checks.push(check);
+    }
+
+    if let Some(alerts) = &config.alerts {
+        checks.push(match haul_engine::alerts::Receiver::new(&alerts.url) {
+            Ok(receiver) => Check {
+                name: "alerts".into(),
+                kind: "webhook".into(),
+                ok: true,
+                details: vec![
+                    format!("sends to {}", receiver.host()),
+                    "`haul alerts test` sends one now".into(),
+                ],
+                warnings: vec![],
+                error: None,
+            },
+            Err(e) => Check::failed("alerts", "webhook", e),
+        });
     }
 
     #[derive(Serialize)]
@@ -535,16 +558,29 @@ pub(crate) async fn run(
         only,
         ..Default::default()
     };
-    let (report, destination) = sync(&config, config_path, pipeline_name, &options).await?;
+    let mut watch = Watch::new(&config, options.is_preview());
+    let (report, destination) = match sync(&config, config_path, pipeline_name, &options, &mut watch).await {
+        Ok(synced) => synced,
+        Err(error) => {
+            watch.tell().await;
+            return Err(error);
+        }
+    };
 
     // Models reading this pipeline's tables rebuild once its data landed.
     let models = if report.ok && report.state_saved {
-        super::models::after_sync(&config, destination.as_ref(), pipeline_name)
+        super::models::after_syncs(
+            &config,
+            &[pipeline_name.to_string()],
+            Some(destination.as_ref()),
+            &mut watch,
+        )
     } else {
         None
     };
     let ok = report.ok && models.as_ref().is_none_or(|m| m.ok);
     emit_run(output, report, models.as_ref());
+    watch.tell().await;
     Ok(exit::status(ok))
 }
 
@@ -556,9 +592,14 @@ async fn sync(
     config_path: &Path,
     pipeline_name: &str,
     options: &RunOptions,
+    watch: &mut Watch,
 ) -> Result<(haul_engine::RunReport, Box<dyn Destination>)> {
     let pipeline = config.pipeline(pipeline_name)?;
-    let destination = build_destination(config, &pipeline.destination)?;
+    let destination = build_destination(config, &pipeline.destination).inspect_err(|error| {
+        // Nowhere to record it, so this is the only trace.
+        watch.saw(vec![haul_engine::history::not_started(pipeline_name, error)]);
+    })?;
+    watch.look(&pipeline.destination, destination.as_ref());
     let waits: &[_] = if options.is_preview() {
         &[]
     } else {
@@ -571,19 +612,44 @@ async fn sync(
             done => break done,
         }
     };
-    let (plan, source) = match loaded {
-        Ok(loaded) => loaded,
+    if let Ok((plan, _)) = &loaded {
+        // For whoever typed it: neither a failure of the pipeline nor news.
+        known_streams(plan, &options.only)?;
+    }
+    let files = state_store(config_path);
+    let synced = match loaded {
+        Ok((plan, source)) => {
+            haul_engine::run(&plan, pipeline, source.as_ref(), destination.as_ref(), &files, options).await
+        }
+        Err(error) => Err(error),
+    };
+    let report = match synced {
+        Ok(report) => report,
         Err(error) => {
             if !options.is_preview() {
                 let failure = haul_engine::history::not_started(pipeline_name, &error);
-                haul_engine::history::record(destination.as_ref(), &[failure]);
+                haul_engine::history::record(destination.as_ref(), std::slice::from_ref(&failure));
+                watch.saw(vec![failure]);
             }
             return Err(error);
         }
     };
-    let files = state_store(config_path);
-    let report = haul_engine::run(&plan, pipeline, source.as_ref(), destination.as_ref(), &files, options).await?;
+    watch.saw(haul_engine::history::of_sync(&report));
     Ok((report, destination))
+}
+
+/// Refuses a `--stream` the pipeline does not have. It would sync nothing and
+/// report that all went well.
+fn known_streams(plan: &haul_engine::Plan, only: &[String]) -> Result<()> {
+    let known = || plan.streams.iter().map(|s| s.stream.as_str());
+    let Some(unknown) = only.iter().find(|name| !known().any(|k| k == name.as_str())) else {
+        return Ok(());
+    };
+    let fix = match haul_core::suggest::closest(unknown, known()) {
+        Some(near) => format!("Did you mean `{near}`?"),
+        None => format!("`haul plan {}` lists its streams.", plan.pipeline),
+    };
+    Err(HaulError::validation(format!("pipeline {} has no stream `{unknown}`", plan.pipeline)).with_fix(fix))
 }
 
 /// `haul sync --schedule <name>` and `haul sync --all`: the pipelines in order,
@@ -620,8 +686,9 @@ pub(crate) async fn run_group(
     // models fed by what actually landed rebuild.
     let mut outcomes: Vec<Outcome> = Vec::new();
     let mut landed: Vec<String> = Vec::new();
+    let mut watch = Watch::new(&config, options.is_preview());
     for name in &pipelines {
-        let outcome = match sync(&config, config_path, name, &options).await {
+        let outcome = match sync(&config, config_path, name, &options, &mut watch).await {
             Ok((report, _destination)) => {
                 if report.ok && report.state_saved {
                     landed.push(name.clone());
@@ -646,7 +713,7 @@ pub(crate) async fn run_group(
     }
 
     let synced = outcomes.iter().all(|o| o.ok);
-    let models = super::models::after_syncs(&config, &landed);
+    let models = super::models::after_syncs(&config, &landed, None, &mut watch);
     let ok = synced && models.as_ref().is_none_or(|m| m.ok);
 
     #[derive(Serialize)]
@@ -719,6 +786,7 @@ pub(crate) async fn run_group(
             text
         },
     );
+    watch.tell().await;
 
     if ok {
         return Ok(exit::OK);

@@ -19,7 +19,7 @@ use haul_core::history::{RunFilter, RunRecord};
 use haul_core::state::StreamState;
 use serde_json::Value;
 
-use crate::history::RUNS_TABLE;
+use crate::history::{RUN_COLUMNS, RUNS_TABLE, run_record};
 use crate::{STAGING_SCHEMA, STATE_SCHEMA, literal, motherduck_connection, quote};
 
 /// How haul writes a timestamp everywhere a person or an agent reads one.
@@ -380,37 +380,14 @@ impl ContextSource for WarehouseReader {
         }
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT run_id, kind, pipeline, stream, schema_name, table_name, status, mode, epoch_us(started_at), \
-                 duration_ms, rows_read, rows_written, rows_soft_deleted, error_code, error, {tests} FROM {} WHERE {} \
+                "SELECT {RUN_COLUMNS}, {tests} FROM {} WHERE {} \
                  ORDER BY started_at DESC, run_id DESC, schema_name, table_name LIMIT {}",
                 self.catalog_table(RUNS_TABLE),
                 conditions.join(" AND "),
                 filter.limit
             ))
             .map_err(fail)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(RunRecord {
-                    run_id: r.get(0)?,
-                    kind: r.get(1)?,
-                    pipeline: r.get(2)?,
-                    stream: r.get(3)?,
-                    schema: r.get(4)?,
-                    table: r.get(5)?,
-                    status: r.get(6)?,
-                    mode: r.get(7)?,
-                    started_at: DateTime::from_timestamp_micros(r.get(8)?).unwrap_or(DateTime::UNIX_EPOCH),
-                    duration_ms: r.get(9)?,
-                    rows_read: r.get(10)?,
-                    rows_written: r.get(11)?,
-                    rows_soft_deleted: r.get(12)?,
-                    error_code: r.get(13)?,
-                    error: r.get(14)?,
-                    test: r.get(15)?,
-                    failures: r.get(16)?,
-                })
-            })
-            .map_err(fail)?;
+        let rows = stmt.query_map([], run_record).map_err(fail)?;
         rows.collect::<std::result::Result<_, _>>().map_err(fail)
     }
 

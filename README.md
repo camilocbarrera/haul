@@ -66,6 +66,8 @@ minutes, models rebuilt as part of the run.
 **Tells you what is going on**
 - **Status and history**: what is fresh, stale or failing now, and what every
   past run did, from a plain table in your warehouse ([docs](docs/context.md)).
+- **Alerts** to Slack, Discord or any webhook when something breaks, and when it
+  works again ([docs](docs/alerts.md)).
 - **Context for agents**: `search`, `describe` and `check` say what a table
   means and whether a query reads it well, as commands or
   [MCP tools](docs/mcp.md).

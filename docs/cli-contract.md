@@ -76,6 +76,7 @@ haul state get <pipeline>
 haul state reset <pipeline> [--stream s] --confirm
 haul build [--select s ...] [--exclude s ...]
 haul test [--select s ...] [--exclude s ...]
+haul alerts test
 haul models list [--select s ...] [--exclude s ...]
 haul models compile [--select s ...] [--exclude s ...]
 haul status [--destination d | --warehouse md:<db>|file]
@@ -114,6 +115,14 @@ its docs mark them as personal data (`personal_data`); each is absent when
 empty. Under `pii: strict` an undecided column of personal data exits 3 at the
 plan, before `sync` reads anything. A stream setting haul does not know is a
 config error that names the closest one. See `docs/columns.md`.
+
+`sync --stream` with a name the pipeline does not have exits 3.
+
+With `alerts:` in haul.yaml, `sync`, `build` and `test` post to its webhook
+after their report is printed, so nothing about an alert is in the document or
+the exit code. One that cannot be sent is a warning on stderr. `alerts test`
+sends one message, prints `{ "ok": true, "sent_to": "<host>" }`, and fails when
+it does not arrive. See `docs/alerts.md`.
 
 `plan`, `sync` and `state` open the pipeline's destination, because state lives
 there (`_haul.state`, see `docs/destinations.md`). `state get` reports it as

@@ -119,6 +119,11 @@ pub struct RunFilter {
 pub trait RunHistory: Send + Sync {
     /// Appends what a run did.
     fn record(&self, runs: &[RunRecord]) -> Result<()>;
+
+    /// The last record of each stream, model, test and pipeline that could not
+    /// start, among those older than `before`. What was skipped is passed over:
+    /// it did not run, so the record before it still stands.
+    fn latest(&self, before: DateTime<Utc>) -> Result<Vec<RunRecord>>;
 }
 
 #[cfg(test)]

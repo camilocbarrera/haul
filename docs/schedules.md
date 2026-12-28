@@ -110,6 +110,9 @@ A host registers one timer per entry, firing `haul sync --schedule <name>`. Addi
 pipeline to haul.yaml, or changing how often one runs, changes what the host registers on
 its next deploy, with nothing to keep in step by hand.
 
+Nobody watches a timer, so give haul an address to post to when a run breaks: see
+[alerts.md](alerts.md).
+
 For plain cron, the same thing by hand:
 
 ```cron

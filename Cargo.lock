@@ -1270,6 +1270,7 @@ dependencies = [
  "haul-source-postgres",
  "haul-source-rest",
  "indexmap",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
