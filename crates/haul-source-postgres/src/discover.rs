@@ -11,6 +11,7 @@ use haul_core::metadata::ColumnMeta;
 use haul_core::schema::{Catalog, Column, CursorCandidate, TableKind, TableSchema};
 use tokio_postgres::Client;
 
+use crate::extract::{ONE_MOMENT, commit};
 use crate::types::map_type;
 
 const COLUMNS_SQL: &str = r#"
@@ -70,6 +71,9 @@ const DATABASE_COMMENT_SQL: &str =
     "SELECT shobj_description(d.oid, 'pg_database') FROM pg_database d WHERE d.datname = current_database()";
 
 pub(crate) async fn discover(client: &Client) -> Result<Catalog> {
+    // One snapshot for all of it: a table made again between two queries would
+    // seem to have no key, and be synced as one that has none.
+    client.batch_execute(ONE_MOMENT).await.map_err(discovery_error)?;
     let column_rows = client.query(COLUMNS_SQL, &[]).await.map_err(discovery_error)?;
     let pk_rows = client.query(PRIMARY_KEYS_SQL, &[]).await.map_err(discovery_error)?;
     let index_rows = client
@@ -82,6 +86,7 @@ pub(crate) async fn discover(client: &Client) -> Result<Catalog> {
         .await
         .map_err(discovery_error)?
         .and_then(|row| row.get(0));
+    commit(client).await;
 
     // `schema.table.column` a column points to, keyed by the column.
     let mut references: BTreeMap<(String, String, String), String> = BTreeMap::new();
@@ -109,12 +114,17 @@ pub(crate) async fn discover(client: &Client) -> Result<Catalog> {
     }
 
     let mut tables: BTreeMap<(String, String), TableSchema> = BTreeMap::new();
+    let mut dropped: HashSet<(String, String)> = HashSet::new();
     for row in &column_rows {
         let namespace: String = row.get(0);
         let name: String = row.get(1);
         let relkind: String = row.get(2);
         let reltuples: i64 = row.get(3);
-        let main_bytes: i64 = row.get(4);
+        // The snapshot still shows a table dropped since. Its size does not.
+        let Some(main_bytes) = row.get::<_, Option<i64>>(4) else {
+            dropped.insert((namespace, name));
+            continue;
+        };
         let position: i16 = row.get(5);
         let column_name: String = row.get(6);
         let type_name: String = row.get(7);
@@ -168,6 +178,9 @@ pub(crate) async fn discover(client: &Client) -> Result<Catalog> {
             },
         });
     }
+
+    // It may have been there for its first columns.
+    tables.retain(|key, _| !dropped.contains(key));
 
     Ok(Catalog {
         description,

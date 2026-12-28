@@ -73,6 +73,9 @@ What a project that worked on 0.0.9 may notice:
 
 ### Fixed
 
+- **A Postgres table dropped while haul looked at the database stopped the command**
+  with a panic, whether or not a stream read it. One that was made again at that
+  moment could seem to have no primary key.
 - **A full read of a busy Postgres table could mark rows that were still there as
   deleted.** A large table is read over several connections, and each saw it at a
   slightly different moment, so a row updated in between could be missed, or read

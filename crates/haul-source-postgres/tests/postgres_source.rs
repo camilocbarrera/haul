@@ -488,3 +488,41 @@ async fn a_split_read_sees_the_table_as_it_was_at_one_moment() {
     admin.batch_execute(&format!("DROP TABLE {name}")).await.unwrap();
     assert_eq!(seen, rows, "each row once, as it was when the read began");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_holds_while_tables_come_and_go() {
+    let name = format!("haul_brief_{}", std::process::id());
+    let Some((source, admin)) = named(&name).await else {
+        return;
+    };
+    // Dropped and made again all the while, as a tool that rebuilds its tables
+    // does. Every one of them has a key and forty columns.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let rebuilding = {
+        let name = name.clone();
+        tokio::spawn(async move {
+            let columns: String = (1..40).map(|i| format!(", c{i} int")).collect();
+            let make: String = (0..20)
+                .map(|i| format!("CREATE TABLE {name}_{i} (id int PRIMARY KEY{columns});"))
+                .collect();
+            while std::time::Instant::now() < until {
+                admin.batch_execute(&make).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                for i in 0..20 {
+                    admin.batch_execute(&format!("DROP TABLE {name}_{i}")).await.unwrap();
+                }
+            }
+        })
+    };
+    let mut seen = 0;
+    while std::time::Instant::now() < until {
+        let catalog = source.discover().await.unwrap();
+        for table in catalog.tables.iter().filter(|t| t.name.starts_with(&name)) {
+            seen += 1;
+            assert_eq!(table.primary_key, ["id"], "{}", table.name);
+            assert_eq!(table.columns.len(), 40, "{}", table.name);
+        }
+    }
+    rebuilding.await.unwrap();
+    assert!(seen > 0, "no table was there at the time");
+}
