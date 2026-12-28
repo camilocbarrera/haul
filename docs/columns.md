@@ -133,6 +133,22 @@ until someone decides.
 
 ## Changing the selection later
 
+A column you list later, stop excluding, or that the database gains, lands from
+the next run on. An incremental stream reads only new and changed rows, so the
+others stay without it. For a Postgres stream `haul plan` says so before the
+run and until they are filled:
+
+```
+public.users not in rows that landed before and have not changed: plan (landing from the next run)
+  to fill them, run `haul state reset app_to_warehouse --stream public.users --confirm`, then `haul sync app_to_warehouse`
+```
+
+The run that adds the column says it once, in `warnings`. A full read fills it,
+so a stream with `full_refresh_every` needs nothing, and a stream with
+`mode: full_refresh` never has the problem. `write: append` never writes a row
+again. When the column is new in the database and empty there too, nothing is
+missing and nothing has to be done.
+
 haul fills warehouse columns; it never drops one. Excluding a column that
 already landed leaves the column in the warehouse:
 

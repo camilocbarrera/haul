@@ -159,6 +159,11 @@ absent when the build filled the table from nothing, as the first one and
 `message` and a `fix` when haul would damage it. A sync fails that stream with
 the same error, and the table is not touched.
 
+`plan` lists under `part_filled` the columns that rows landed before may be
+without: `columns`, each with the run it landed `since` (absent when that is the
+next one), and a `fix`. The run that adds a column says it in `warnings`. See
+`docs/columns.md`.
+
 `plan` says how rows deleted at the source are found: `deletes_every_seconds` is
 how often, 0 on every run and absent for never, and `lists_keys` whether the next
 run compares keys. In a sync's report each stream has `deletes_checked`,

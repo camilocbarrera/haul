@@ -1,5 +1,6 @@
 //! Finding rows that are gone at the source between full reads, against a
-//! source that can be made to fail in every way that must not mark a row.
+//! source that can be made to fail in every way that must not mark a row. Also
+//! what those runs leave without a column that began to land late.
 
 #![expect(clippy::unwrap_used, reason = "a failed setup step should fail the test loudly")]
 
@@ -35,7 +36,8 @@ enum Trouble {
     LeavesOut,
 }
 
-/// A database table of `(id, version)`, read by `version`.
+/// A database table of `(id, version)`, read by `version`. Each row has a
+/// `note` too, its id times 100.
 #[derive(Default)]
 struct Database {
     rows: Mutex<BTreeMap<i64, i64>>,
@@ -63,10 +65,15 @@ impl Database {
         let schema = Schema::new(vec![
             types::field("id", &CanonicalType::Long, false),
             types::field("version", &CanonicalType::Long, false),
+            types::field("note", &CanonicalType::Long, false),
         ]);
         SourceBatch {
             table: "public.items".into(),
-            batch: RecordBatch::try_new(Arc::new(schema), vec![column(|r| r.0), column(|r| r.1)]).unwrap(),
+            batch: RecordBatch::try_new(
+                Arc::new(schema),
+                vec![column(|r| r.0), column(|r| r.1), column(|r| r.0 * 100)],
+            )
+            .unwrap(),
         }
     }
 }
@@ -91,6 +98,7 @@ impl Source for Database {
         table.columns = vec![
             Column::inferred("id", CanonicalType::Long, 1),
             Column::inferred("version", CanonicalType::Long, 2),
+            Column::inferred("note", CanonicalType::Long, 3),
         ];
         table.primary_key = vec!["id".into()];
         table.cursor_candidates = vec![CursorCandidate {
@@ -443,4 +451,83 @@ async fn a_hashed_key_finds_deletes_and_says_what_it_cannot_look_up() {
     let run = warehouse.sync(&source, settings).await;
     assert_eq!((run.rows_soft_deleted, run.rows_recovered), (1, 0));
     assert!(run.warnings[0].contains("not in the table: 1."), "{:?}", run.warnings);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_without_a_column_that_landed_late_are_said_to_be() {
+    let with = |settings: &str| INCREMENTAL.replace("cursor: version", &format!("cursor: version, {settings}"));
+    let (two, all) = (with("select: [id, version]"), with("select: [id, version, note]"));
+    let warehouse = Warehouse::new();
+    let source = Database::with(&[(1, 10), (2, 20), (3, 30)]);
+    // The columns the plan names, and whether each has landed yet.
+    let late = |settings: &str| {
+        let plan = warehouse.plan(&source, "p", settings);
+        let late = plan.streams[0].part_filled.clone();
+        late.map(|late| {
+            let columns: Vec<(String, bool)> = late
+                .columns
+                .into_iter()
+                .map(|c| (c.column, c.since.is_some()))
+                .collect();
+            (columns, late.fix)
+        })
+    };
+    let columns = |settings: &str| late(settings).map(|(columns, _)| columns).unwrap_or_default();
+    let filled = || {
+        let conn = duckdb::Connection::open(warehouse.path()).unwrap();
+        conn.query_row("SELECT count(note) FROM app_public.items", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let note = |landed: bool| vec![("note".to_string(), landed)];
+
+    assert_eq!(columns(&all), [], "the first run fills everything");
+    warehouse.sync(&source, &two).await;
+    assert_eq!(columns(&two), []);
+    let (columns_before, fix) = late(&all).unwrap();
+    assert_eq!(columns_before, note(false), "said before the run");
+    assert!(
+        fix.contains("haul state reset p --stream public.items --confirm"),
+        "{fix}"
+    );
+
+    // What 0.0.10 saved does not say which columns landed. The table does.
+    warehouse.sql("UPDATE _haul.state SET state = json_merge_patch(state, '{\"columns\": null, \"landed_in\": null}')");
+    assert_eq!(columns(&all), note(false));
+    assert_eq!(columns(&two), []);
+
+    source.change(&[], &[(4, 40)]);
+    let run = warehouse.sync(&source, &all).await;
+    assert_eq!(run.warnings.len(), 1, "{run:?}");
+    assert!(
+        run.warnings[0].contains("note") && run.warnings[0].contains(&fix),
+        "{run:?}"
+    );
+    assert_eq!(filled(), 1, "only the new row has it");
+    assert_eq!(columns(&all), note(true), "and it stays said");
+    source.change(&[], &[(5, 50)]);
+    assert_eq!(
+        warehouse.sync(&source, &all).await.warnings,
+        [""; 0],
+        "a run says it once"
+    );
+    assert_eq!(columns(&all), note(true));
+
+    // What fills them, or why nothing does.
+    let (_, periodic) = late(&with("select: [id, version, note], full_refresh_every: 9999h")).unwrap();
+    assert!(periodic.contains("next full refresh"), "{periodic}");
+    let (_, append) = late(&with("select: [id, version, note], write: append")).unwrap();
+    assert!(append.contains("never writes a row again"), "{append}");
+    assert_eq!(columns("streams: { public.items: { mode: full_refresh } }\n"), []);
+
+    // The fix works, and a column left out for a while starts again.
+    {
+        let dest = DuckDbDestination::open(&warehouse.path()).unwrap();
+        dest.state().unwrap().reset("p", Some("public.items")).unwrap();
+    }
+    assert_eq!(columns(&all), []);
+    assert_eq!(warehouse.sync(&source, &all).await.warnings, [""; 0]);
+    assert_eq!((filled(), columns(&all)), (5, vec![]));
+    warehouse.sync(&source, &two).await;
+    assert_eq!(columns(&two), []);
+    assert_eq!(columns(&all), note(false));
 }

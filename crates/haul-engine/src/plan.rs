@@ -3,11 +3,11 @@
 //! tables. Pure given a catalog and state, so `haul plan` and `haul sync` agree
 //! by construction.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use arrow::datatypes::Schema;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use haul_core::config::{PiiPolicy, PipelineConfig, StreamConfig};
 use haul_core::destination::DestinationTable;
 use haul_core::error::{HaulError, Result};
@@ -17,7 +17,7 @@ use haul_core::naming::{NamingStyle, destination_table_name, normalize};
 use haul_core::schema::{Catalog, Column, TableKind, TableSchema};
 use haul_core::selection::ColumnSelection;
 use haul_core::state::{CursorValue, PipelineState, StreamState};
-use haul_core::sync::{self, Resolution, ResolvedSyncMode, SyncMode, WriteMode};
+use haul_core::sync::{self, Resolution, ResolvedSyncMode, RunDecision, SyncMode, WriteMode};
 use haul_core::system_columns::SystemColumns;
 use haul_core::types::{self, CanonicalType};
 use indexmap::IndexMap;
@@ -64,6 +64,26 @@ pub struct TablePlan {
     /// The table as the destination writes it.
     #[serde(skip)]
     pub destination_table: DestinationTable,
+}
+
+/// Columns that rows landed before may be without: they began to land later, and
+/// only a row that changes is read again.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PartFilled {
+    /// The columns, by destination name.
+    pub columns: Vec<LateColumn>,
+    /// How the older rows get them.
+    pub fix: String,
+}
+
+/// One column of [`PartFilled`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LateColumn {
+    /// Destination name.
+    pub column: String,
+    /// The run it began to land with. None when that is the next one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<DateTime<Utc>>,
 }
 
 /// What a run would do for one stream: a root table, its child tables, and
@@ -140,6 +160,13 @@ pub struct StreamPlan {
     /// What the first run does to a table that is already there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub takes_over: Option<TakeOver>,
+    /// Columns the next run leaves empty in rows that landed before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_filled: Option<PartFilled>,
+    /// The columns that landed before the next run, when a column that is not
+    /// one of them is new.
+    #[serde(skip)]
+    pub landed_columns: Option<Vec<String>>,
     /// The resolved modes each run decides from.
     #[serde(skip)]
     pub resolution: Resolution,
@@ -187,6 +214,7 @@ pub fn plan(
     let system = SystemColumns::preset(&pipeline.system_columns);
     let connection = pipeline.connection();
     let ctx = PlanContext {
+        name: pipeline_name,
         pipeline,
         naming,
         system: &system,
@@ -240,6 +268,7 @@ pub fn plan(
 }
 
 struct PlanContext<'a> {
+    name: &'a str,
     pipeline: &'a PipelineConfig,
     naming: NamingStyle,
     system: &'a SystemColumns,
@@ -345,10 +374,12 @@ fn plan_stream(
         warnings,
         starts_over,
         takes_over: None,
+        part_filled: None,
+        landed_columns: None,
         resolution,
         root,
     };
-    plan.decide(ctx.pipeline, &stream_state);
+    plan.decide(ctx.name, ctx.pipeline, &stream_state);
     Ok(plan)
 }
 
@@ -358,12 +389,67 @@ impl StreamPlan {
     /// no cursor. Full reads of heap tables are split into block ranges; the
     /// count only depends on size, so sources without size estimates read in
     /// one piece.
-    pub(crate) fn decide(&mut self, pipeline: &PipelineConfig, state: &StreamState) {
-        let decision = sync::decide_run(&self.resolution, state, Utc::now(), false);
+    pub(crate) fn decide(&mut self, name: &str, pipeline: &PipelineConfig, state: &StreamState) {
+        let now = Utc::now();
+        let decision = sync::decide_run(&self.resolution, state, now, false);
+        self.part_filled = self.late_columns(name, self.part_filled_after(state, &decision, now), state);
         self.partitions = partitions(&self.root.table, pipeline, decision.full_read);
         self.cursor_from = state.cursor.clone().filter(|_| !decision.full_read);
         self.deletes_every_seconds = self.resolution.deletes_every_seconds();
         self.lists_keys = decision.lists_keys;
+    }
+
+    /// The columns of the root table that land, without haul's own.
+    pub(crate) fn landing_columns(&self) -> Vec<String> {
+        let table = &self.root.destination_table;
+        table.columns.iter().map(|c| c.name.clone()).collect()
+    }
+
+    /// Which columns rows may be without after a run that goes as decided.
+    pub(crate) fn part_filled_after(
+        &self,
+        state: &StreamState,
+        decision: &RunDecision,
+        at: DateTime<Utc>,
+    ) -> BTreeMap<String, DateTime<Utc>> {
+        // Every row is read and written again, with every column.
+        if decision.full_read && decision.write != WriteMode::Append {
+            return BTreeMap::new();
+        }
+        state.part_filled_after(self.landed_columns.as_deref(), &self.landing_columns(), at)
+    }
+
+    fn late_columns(
+        &self,
+        name: &str,
+        after: BTreeMap<String, DateTime<Utc>>,
+        state: &StreamState,
+    ) -> Option<PartFilled> {
+        let columns: Vec<LateColumn> = after
+            .into_iter()
+            .map(|(column, at)| LateColumn {
+                since: Some(at).filter(|at| state.part_filled.get(&column) == Some(at)),
+                column,
+            })
+            .collect();
+        (!columns.is_empty()).then(|| PartFilled {
+            columns,
+            fix: self.how_to_fill(name),
+        })
+    }
+
+    /// How rows that landed before a column did get its values.
+    pub(crate) fn how_to_fill(&self, name: &str) -> String {
+        if self.write == WriteMode::Append {
+            return "`write: append` never writes a row again, so they stay without it".into();
+        }
+        if self.full_refresh_every_seconds.is_some() {
+            return "the next full refresh fills them".into();
+        }
+        format!(
+            "to fill them, run `haul state reset {name} --stream {} --confirm`, then `haul sync {name}`",
+            self.stream
+        )
     }
 }
 
@@ -660,7 +746,7 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        let saved = |last_full: chrono::DateTime<Utc>| {
+        let saved = |last_full: DateTime<Utc>| {
             let mut state = PipelineState::default();
             state.streams.insert(
                 "public.requests".into(),
@@ -704,6 +790,7 @@ mod tests {
         let p = pipeline(vec![]);
         let system = SystemColumns::default();
         let ctx = PlanContext {
+            name: "p",
             pipeline: &p,
             naming: NamingStyle::Database,
             system: &system,
@@ -726,6 +813,7 @@ mod tests {
         let p = pipeline(vec![]);
         let system = SystemColumns::default();
         let ctx = PlanContext {
+            name: "p",
             pipeline: &p,
             naming: NamingStyle::Database,
             system: &system,

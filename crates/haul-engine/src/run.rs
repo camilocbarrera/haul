@@ -570,6 +570,22 @@ impl StreamRun<'_> {
             (Some(prev), Some(seen)) => Some(prev.max(seen)),
             (prev, seen) => seen.or(prev),
         };
+        let part_filled = self
+            .stream
+            .part_filled_after(previous, self.decision, self.run.started_at);
+        let new: Vec<&str> = part_filled
+            .iter()
+            .filter(|(column, since)| previous.part_filled.get(*column) != Some(since))
+            .map(|(column, _)| column.as_str())
+            .collect();
+        if !new.is_empty() && !self.run.options.is_preview() {
+            result.warnings.push(format!(
+                "new in {}: {}. Rows that landed before and do not change stay without it; {}",
+                self.stream.destination,
+                new.join(", "),
+                self.stream.how_to_fill(&self.run.plan.pipeline)
+            ));
+        }
         let new_state = StreamState {
             cursor: cursor_to.clone(),
             last_run_at: Some(self.run.started_at),
@@ -588,6 +604,12 @@ impl StreamRun<'_> {
             last_attempt_at: Some(self.run.started_at),
             last_error: None,
             landed_in: Some(self.stream.destination.clone()),
+            columns: self
+                .run
+                .source
+                .reads_whole_tables()
+                .then(|| self.stream.landing_columns()),
+            part_filled,
         };
 
         // Previews never move the cursor. Destinations that keep state commit

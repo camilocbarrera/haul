@@ -25,6 +25,10 @@ never break.
 - **A check for deleted rows that fails is told.** An alert says so once, and once
   more when a check works again. `haul status` shows it under `deletes_failing`, and
   `haul history --kind deletes` lists the ones that failed.
+- **Older rows without a column are said to be.** When an incremental Postgres stream
+  starts to land a column, only new and changed rows get it, and nothing said so.
+  `haul plan` says it under `part_filled`, with the way to fill the others, and the
+  run that adds the column warns once. See `docs/columns.md`.
 
 ### Changed
 

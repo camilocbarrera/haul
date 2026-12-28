@@ -435,7 +435,7 @@ fn stream_state(cursor: i64) -> StreamState {
         runs: 1,
         last_attempt_at: Some(Utc::now()),
         last_error: None,
-        landed_in: None,
+        ..Default::default()
     }
 }
 

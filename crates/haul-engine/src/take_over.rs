@@ -103,6 +103,7 @@ impl Plan {
                 let existing = destination.existing(&table.namespace, &table.name)?;
                 let written = existing.as_ref().is_some_and(|t| t.written_by.is_some());
                 stream.starts_over |= landed && !written;
+                stream.landed_columns = existing.as_ref().map(|t| t.columns.keys().cloned().collect());
                 if stream.starts_over {
                     let other = saved.landed_in.as_deref().unwrap_or("another table");
                     stream.warnings.push(format!(
@@ -123,12 +124,19 @@ impl Plan {
             if let Some(sharing) = sharing {
                 share(stream, &sharing, whole);
             }
+            // Only a source that always says every column it has can tell a new
+            // one from one it did not mention before.
+            stream.landed_columns = saved
+                .columns
+                .clone()
+                .or(stream.landed_columns.take())
+                .filter(|_| whole && landed && !stream.starts_over);
             let position = if stream.starts_over {
                 StreamState::default()
             } else {
                 saved
             };
-            stream.decide(pipeline, &position);
+            stream.decide(&self.pipeline, pipeline, &position);
         }
         Ok(())
     }
