@@ -441,3 +441,88 @@ async fn streams_side_by_side_share_the_connections() {
     }
     assert_eq!(rows[0], rows[1], "the second read got its turn and every row");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_split_read_sees_the_table_as_it_was_at_one_moment() {
+    let name = format!("haul_moment_{}", std::process::id());
+    let Some((source, admin)) = named(&name).await else {
+        return;
+    };
+    // Two ranges of blocks, and rows enough that the first is not read at once.
+    let rows = 20_000;
+    admin
+        .batch_execute(&format!(
+            "CREATE TABLE {name} (id int PRIMARY KEY, pad text);
+             INSERT INTO {name} SELECT g, repeat('x', 400) FROM generate_series(1, {rows}) g;
+             ANALYZE {name};"
+        ))
+        .await
+        .unwrap();
+    let options = ReadOptions {
+        partitions: 2,
+        streams: 2,
+        batch_rows: 100,
+    };
+    // Another stream holds one of the two connections, so the second range
+    // waits, as it does in a pipeline of many tables.
+    let busy = ReadOptions {
+        partitions: 1,
+        ..options.clone()
+    };
+    let mut other = source.read(whole_table(&source, "requests", busy).await).await.unwrap();
+    other.next().await.unwrap().unwrap();
+    let mut read = source.read(whole_table(&source, &name, options).await).await.unwrap();
+    let mut seen = read.next().await.unwrap().unwrap().batch.num_rows();
+
+    // Every row changes and moves, and the last ones go.
+    admin
+        .batch_execute(&format!(
+            "UPDATE {name} SET pad = pad || 'y'; DELETE FROM {name} WHERE id > {rows} / 2;"
+        ))
+        .await
+        .unwrap();
+    drop(other);
+    while let Some(item) = read.next().await {
+        seen += item.unwrap().batch.num_rows();
+    }
+    admin.batch_execute(&format!("DROP TABLE {name}")).await.unwrap();
+    assert_eq!(seen, rows, "each row once, as it was when the read began");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_holds_while_tables_come_and_go() {
+    let name = format!("haul_brief_{}", std::process::id());
+    let Some((source, admin)) = named(&name).await else {
+        return;
+    };
+    // Dropped and made again all the while, as a tool that rebuilds its tables
+    // does. Every one of them has a key and forty columns.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let rebuilding = {
+        let name = name.clone();
+        tokio::spawn(async move {
+            let columns: String = (1..40).map(|i| format!(", c{i} int")).collect();
+            let make: String = (0..20)
+                .map(|i| format!("CREATE TABLE {name}_{i} (id int PRIMARY KEY{columns});"))
+                .collect();
+            while std::time::Instant::now() < until {
+                admin.batch_execute(&make).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                for i in 0..20 {
+                    admin.batch_execute(&format!("DROP TABLE {name}_{i}")).await.unwrap();
+                }
+            }
+        })
+    };
+    let mut seen = 0;
+    while std::time::Instant::now() < until {
+        let catalog = source.discover().await.unwrap();
+        for table in catalog.tables.iter().filter(|t| t.name.starts_with(&name)) {
+            seen += 1;
+            assert_eq!(table.primary_key, ["id"], "{}", table.name);
+            assert_eq!(table.columns.len(), 40, "{}", table.name);
+        }
+    }
+    rebuilding.await.unwrap();
+    assert!(seen > 0, "no table was there at the time");
+}
