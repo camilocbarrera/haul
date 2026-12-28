@@ -11,6 +11,10 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 
 use crate::error::{HaulError, Result};
 
+#[expect(
+    deprecated,
+    reason = "rustls wants post-quantum key exchange, which ring does not have; its other provider is the aws-lc C build"
+)]
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
