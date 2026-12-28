@@ -74,12 +74,17 @@ pub fn of_models(report: &ModelsReport) -> Vec<RunRecord> {
             let mode = match model.materialized {
                 Materialization::Table => "table",
                 Materialization::View => "view",
+                // As a sync says it: a build either added to what was there or
+                // started over.
+                Materialization::Incremental if model.status == "ok" && model.rows_loaded.is_none() => "full refresh",
+                Materialization::Incremental => "incremental",
             };
             RunRecord {
                 schema: Some(report.schema.clone()),
                 table: Some(model.name.clone()),
                 mode: Some(mode.to_string()),
                 duration_ms: u64::try_from(model.duration_ms).ok(),
+                rows_read: model.rows_loaded,
                 rows_written: model.rows,
                 ..RunRecord::new(&run_id, "model", model.status, model.started_at)
             }

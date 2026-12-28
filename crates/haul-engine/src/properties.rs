@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use haul_core::error::{HaulError, Result};
 use haul_core::yaml;
 use serde::{Deserialize, Deserializer};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// One properties file.
 #[derive(Debug, Default, Deserialize)]
@@ -48,6 +48,9 @@ pub struct TableProperties {
     /// Its columns.
     #[serde(default, deserialize_with = "or_default")]
     pub columns: Vec<ColumnProperties>,
+    /// How a model is built, as its own `config()` call would say it.
+    #[serde(default, deserialize_with = "or_default")]
+    pub config: Map<String, Value>,
 }
 
 /// One column of a model or source table.

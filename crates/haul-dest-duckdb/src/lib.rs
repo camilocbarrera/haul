@@ -12,6 +12,7 @@
 
 mod catalog;
 mod history;
+mod incremental;
 mod reader;
 mod state;
 mod types;
@@ -22,7 +23,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use duckdb::{Config, Connection};
-use haul_core::destination::{Destination, Materialized, ModelSpec, ModelTarget, StreamTarget, StreamWriter};
+use haul_core::destination::{
+    Destination, Materialized, ModelLoad, ModelSpec, ModelTarget, Strategy, StreamTarget, StreamWriter,
+};
 use haul_core::error::{HaulError, Result};
 use haul_core::history::RunHistory;
 use haul_core::metadata::ColumnMeta;
@@ -553,6 +556,35 @@ pub(crate) fn existing_relation(
     Ok(relation)
 }
 
+/// Adds a build's rows to a model's table in one transaction: runs the query
+/// into a stage first, because it can read the table it adds to. `after` ends
+/// the transaction. Returns the rows it brought, the keys on more than one of
+/// them, and how many have no key.
+fn add_rows(
+    conn: &Connection,
+    warehouse: &str,
+    stage: &str,
+    body: &str,
+    addition: &incremental::Addition,
+    after: &[String],
+) -> std::result::Result<(u64, u64, u64), duckdb::Error> {
+    conn.execute_batch(&format!(
+        "BEGIN TRANSACTION;\nCREATE SCHEMA IF NOT EXISTS {}.{};\nCREATE TABLE {stage} AS\n{body};",
+        quote(warehouse),
+        quote(STAGING_SCHEMA)
+    ))?;
+    let loaded: u64 = conn.query_row(&format!("SELECT count(*) FROM {stage}"), [], |r| r.get(0))?;
+    let (repeated, empty) = match &addition.key_check {
+        Some(check) => conn.query_row(check, [], |r| Ok((r.get(0)?, r.get(1)?)))?,
+        None => (0, 0),
+    };
+    let mut script = addition.statements.clone();
+    script.push(format!("DROP TABLE {stage};"));
+    script.extend(after.iter().cloned());
+    conn.execute_batch(&script.join("\n"))?;
+    Ok((loaded, repeated, empty))
+}
+
 fn in_memory(config: Config) -> Result<Connection> {
     Connection::open_in_memory_with_flags(config)
         .map_err(|e| HaulError::internal(format!("cannot open an in-memory duckdb: {e}")).with_source(e))
@@ -612,12 +644,27 @@ impl ModelTarget for DuckDbDestination {
         let warehouse = &self.layout.warehouse;
         let conn = self.warehouse_connection()?;
         let target = Layout::name(warehouse, schema, name);
-        let body = model.sql.trim().trim_end_matches(';').trim_end();
         let fail = |e: duckdb::Error| {
             HaulError::validation(format!("model {schema}.{name} failed: {e}"))
                 .with_fix("Run the model's SELECT on its own against the warehouse to find the problem; read synced tables with {{ source('name', 'table') }} and other models with {{ ref('name') }}.")
                 .with_source(e)
         };
+        let existing = existing_relation(&conn, warehouse, schema, name).map_err(fail)?;
+        // Added to when it is a table already; a view, or nothing, is filled.
+        let adding = match (model.load, &existing) {
+            (
+                ModelLoad::Incremental {
+                    sql,
+                    how,
+                    refresh: false,
+                },
+                Some(relation),
+            ) if !relation.is_view => Some((sql, how, relation)),
+            _ => None,
+        };
+        let view = matches!(model.load, ModelLoad::View);
+        let body = adding.map_or(model.sql, |(sql, ..)| sql);
+        let body = body.trim().trim_end_matches(';').trim_end();
         conn.execute_batch(&format!(
             "CREATE SCHEMA IF NOT EXISTS {}.{}",
             quote(warehouse),
@@ -633,15 +680,34 @@ impl ModelTarget for DuckDbDestination {
                 .map_err(fail)?;
             rows.collect::<std::result::Result<_, _>>().map_err(fail)?
         };
-        let warnings = model
+        let stage = Layout::name(
+            warehouse,
+            STAGING_SCHEMA,
+            &format!("{schema}__{name}__{}", haul_core::run::new_run_id(chrono::Utc::now())),
+        );
+        let addition = adding
+            .map(|(_, how, relation)| {
+                let has: Vec<incremental::Column> = relation
+                    .columns
+                    .iter()
+                    .map(|(n, ty, _)| (n.clone(), ty.clone()))
+                    .collect();
+                incremental::plan(&target, &stage, how, &has, &output).map_err(|e| {
+                    HaulError::validation(format!("model {schema}.{name}: {}", e.message))
+                        .with_fix(e.fix.unwrap_or_default().replace("<model>", name))
+                })
+            })
+            .transpose()?;
+        // What the table holds afterwards, which is what gets documented.
+        let output = addition.as_ref().map_or(output, |a| a.columns.clone());
+        let mut warnings: Vec<String> = model
             .columns
             .keys()
             .filter(|c| !output.iter().any(|(n, _)| n == *c))
             .map(|c| format!("column {c} is documented but the model does not return it"))
             .collect();
 
-        let existing = existing_relation(&conn, warehouse, schema, name).map_err(fail)?;
-        let same_table = !model.view
+        let same_table = !view
             && existing.as_ref().is_some_and(|r| {
                 !r.is_view
                     && r.columns.len() == output.len()
@@ -651,11 +717,11 @@ impl ModelTarget for DuckDbDestination {
                         .all(|((name, ty, _), (out_name, out_ty))| name == out_name && ty == out_ty)
             });
         // Replacing an object drops its comments; reloading a table in place keeps them.
-        let kept = match (&existing, same_table) {
+        let kept = match (&existing, same_table || addition.is_some()) {
             (Some(relation), true) => relation.comments(),
             _ => HashMap::new(),
         };
-        let keyword = if model.view { "VIEW" } else { "TABLE" };
+        let keyword = if view { "VIEW" } else { "TABLE" };
         let mut comments: Vec<String> = Vec::new();
         if let Some(description) = model.description
             && kept.get(&None).map(String::as_str) != Some(description)
@@ -673,6 +739,10 @@ impl ModelTarget for DuckDbDestination {
                 ));
             }
         }
+        let key: &[String] = match model.load {
+            ModelLoad::Incremental { how, .. } if how.strategy != Strategy::Append => &how.unique_key,
+            _ => &[],
+        };
         let entry = catalog::TableEntry {
             schema: schema.to_string(),
             name: name.to_string(),
@@ -681,7 +751,7 @@ impl ModelTarget for DuckDbDestination {
             source: None,
             source_table: None,
             description: model.description.map(str::to_string),
-            primary_key: vec![],
+            primary_key: key.to_vec(),
             append_only: false,
             reads: model.reads.to_vec(),
             columns: output
@@ -696,7 +766,7 @@ impl ModelTarget for DuckDbDestination {
                         description: model.columns.get(column).cloned(),
                         ..Default::default()
                     },
-                    is_primary_key: false,
+                    is_primary_key: key.iter().any(|k| k.eq_ignore_ascii_case(column)),
                     is_system: false,
                 })
                 .collect(),
@@ -705,35 +775,52 @@ impl ModelTarget for DuckDbDestination {
 
         // A model that switched between table and view drops the old object first.
         if let Some(relation) = &existing
-            && relation.is_view != model.view
+            && relation.is_view != view
         {
             let old = if relation.is_view { "VIEW" } else { "TABLE" };
             conn.execute_batch(&format!("DROP {old} IF EXISTS {target}"))
                 .map_err(fail)?;
         }
-        let build = if model.view {
-            format!("CREATE OR REPLACE VIEW {target} AS\n{body};")
-        } else if same_table {
-            format!("DELETE FROM {target};\nINSERT INTO {target}\n{body};")
-        } else {
-            format!("CREATE OR REPLACE TABLE {target} AS\n{body};")
-        };
-        let mut script = vec!["BEGIN TRANSACTION;".to_string(), build];
-        script.extend(comments);
+        let mut after = comments;
         if let Some((_, _, sql)) = &catalog_update {
-            script.push(sql.clone());
+            after.push(sql.clone());
         }
-        script.push(self.catalog.built_statement(schema, name));
-        script.push("COMMIT;".to_string());
-        if let Err(e) = conn.execute_batch(&script.join("\n")) {
-            let _ = conn.execute_batch("ROLLBACK");
-            return Err(fail(e));
-        }
+        after.push(self.catalog.built_statement(schema, name));
+        after.push("COMMIT;".to_string());
+        let rows_loaded = match &addition {
+            Some(addition) => {
+                let added = add_rows(&conn, warehouse, &stage, body, addition, &after);
+                let (loaded, repeated, empty) = added.map_err(|e| {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    fail(e)
+                })?;
+                warnings.extend(addition.warnings.iter().cloned());
+                if let ModelLoad::Incremental { how, .. } = model.load {
+                    warnings.extend(incremental::key_warnings(how, repeated, empty));
+                }
+                Some(loaded)
+            }
+            None => {
+                let build = if view {
+                    format!("CREATE OR REPLACE VIEW {target} AS\n{body};")
+                } else if same_table {
+                    format!("DELETE FROM {target};\nINSERT INTO {target}\n{body};")
+                } else {
+                    format!("CREATE OR REPLACE TABLE {target} AS\n{body};")
+                };
+                let script = format!("BEGIN TRANSACTION;\n{build}\n{}", after.join("\n"));
+                if let Err(e) = conn.execute_batch(&script) {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    return Err(fail(e));
+                }
+                None
+            }
+        };
         if let Some((key, fingerprint, _)) = catalog_update {
             self.catalog.remember(vec![(key, fingerprint)]);
         }
 
-        let rows = if model.view {
+        let rows = if view {
             None
         } else {
             let count: u64 = conn
@@ -741,7 +828,11 @@ impl ModelTarget for DuckDbDestination {
                 .map_err(fail)?;
             Some(count)
         };
-        Ok(Materialized { rows, warnings })
+        Ok(Materialized {
+            rows,
+            rows_loaded,
+            warnings,
+        })
     }
 
     fn count_rows(&self, query: &str) -> Result<u64> {

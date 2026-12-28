@@ -9,6 +9,15 @@ never break.
 
 ### Added
 
+- **Incremental models**, in dbt's syntax and with its results:
+  `{{ config(materialized='incremental', unique_key='id') }}`,
+  `{% if is_incremental() %}` and `{{ this }}`, with `delete+insert`, `merge` and
+  `append`, and `on_schema_change`. `haul build --full-refresh` starts over. See
+  `docs/models.md`.
+- Models read their settings from a `config()` call, or from `config:` in a
+  `.yml` file. One haul does not have is an error.
+- `haul test` checks the `unique_key` of an incremental model.
+- `haul build` prints a model's warnings. They were only in the JSON.
 - **Alerts.** `alerts: { url: ${secret:HAUL_ALERTS_URL} }` posts to Slack,
   Discord or any webhook when a sync, a model or a data test breaks, and once
   more when it works again. `haul alerts test` sends one now. See
@@ -43,6 +52,8 @@ never break.
 
 ### Fixed
 
+- A soft delete updates `_haul_synced`, as any other write does. A query for the
+  rows written since a moment missed the deleted ones.
 - `haul sync <pipeline> --stream <name>` with a name the pipeline does not have
   synced nothing and answered `ok: true`. It exits 3 and names the closest one.
 - A section of haul.yaml one typo away from a real one, such as `model:`, was

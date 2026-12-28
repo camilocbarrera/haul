@@ -8,6 +8,7 @@
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -97,6 +98,8 @@ pub struct StreamTarget<'a> {
     pub stream: &'a str,
     /// Identifies this run. Staging tables are named with it.
     pub run_id: &'a str,
+    /// The synced time of every row this run writes, soft deletes included.
+    pub synced_at: DateTime<Utc>,
     /// The write mode every table of the stream is applied under.
     pub mode: WriteMode,
     /// The root table, then its child tables.
@@ -130,6 +133,73 @@ pub trait StreamWriter: Send {
     fn commit(self: Box<Self>, state: Option<StateUpdate<'_>>) -> Result<Vec<WriteSummary>>;
 }
 
+/// What a model lands as.
+#[derive(Debug, Clone, Copy)]
+pub enum ModelLoad<'a> {
+    /// A table, replaced by every build.
+    Table,
+    /// A view.
+    View,
+    /// A table each build adds to. The first one fills it, like any table.
+    Incremental {
+        /// The SELECT for a table that is there already, which can read it.
+        sql: &'a str,
+        /// How its rows go in.
+        how: &'a Incremental,
+        /// Replace the table this once, as if it were not there.
+        refresh: bool,
+    },
+}
+
+/// How a build adds to an incremental model. The names and defaults are those
+/// of dbt on DuckDB.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Incremental {
+    /// Columns that say two rows are the same. Without any, every row is added.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unique_key: Vec<String>,
+    /// What happens to a row that is there already.
+    pub strategy: Strategy,
+    /// What happens when the query returns other columns than the table has.
+    pub on_schema_change: OnSchemaChange,
+    /// Under `merge`, the only columns an update writes. Every one when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub merge_update_columns: Vec<String>,
+    /// Under `merge`, columns an update leaves as they are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub merge_exclude_columns: Vec<String>,
+}
+
+/// What an incremental build does with a row whose key is in the table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub enum Strategy {
+    /// Adds the new one beside it.
+    #[serde(rename = "append")]
+    Append,
+    /// Takes the old one out and puts the new one in.
+    #[default]
+    #[serde(rename = "delete+insert")]
+    DeleteInsert,
+    /// Updates it in place.
+    #[serde(rename = "merge")]
+    Merge,
+}
+
+/// What an incremental build does when its columns are not the table's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnSchemaChange {
+    /// Leaves new columns out.
+    #[default]
+    Ignore,
+    /// Adds new columns, and keeps the ones that are gone.
+    AppendNewColumns,
+    /// Adds, drops and retypes until they are the same.
+    SyncAllColumns,
+    /// Stops.
+    Fail,
+}
+
 /// A SQL model to build, with its documentation.
 #[derive(Debug, Clone, Copy)]
 pub struct ModelSpec<'a> {
@@ -139,8 +209,8 @@ pub struct ModelSpec<'a> {
     pub name: &'a str,
     /// One SELECT in the destination's dialect, references already compiled.
     pub sql: &'a str,
-    /// Build a view instead of a table.
-    pub view: bool,
+    /// What to build, and how.
+    pub load: ModelLoad<'a>,
     /// What the model holds, written as the table or view comment.
     pub description: Option<&'a str>,
     /// Descriptions of output columns, by column name.
@@ -154,6 +224,8 @@ pub struct ModelSpec<'a> {
 pub struct Materialized {
     /// Row count, for tables.
     pub rows: Option<u64>,
+    /// Rows the query brought, when they were added to a table that was there.
+    pub rows_loaded: Option<u64>,
     /// Problems that did not stop the build, such as a documented column the
     /// model does not return.
     pub warnings: Vec<String>,

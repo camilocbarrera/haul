@@ -458,6 +458,7 @@ impl StreamRun<'_> {
             source_description: self.run.plan.source_description.as_deref(),
             stream: &self.stream.stream,
             run_id: self.run.run_id,
+            synced_at: self.run.started_at,
             mode: self.decision.write,
             tables: &tables,
         };

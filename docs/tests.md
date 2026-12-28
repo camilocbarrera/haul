@@ -14,11 +14,11 @@ It exits 1 when a test fails or cannot run, so a schedule or CI stops on it.
 
 ## What you get without writing anything
 
-haul knows things about the tables it syncs, and checks them:
+haul knows things about the tables it syncs and builds, and checks them:
 
 | It knows | It checks | When broken |
 |---|---|---|
-| the primary key | `unique` over the key, `not_null` on each of its columns | fails |
+| the primary key, or an incremental model's `unique_key` | `unique` over the key, `not_null` on each of its columns | fails |
 | the values a column may hold (`values`) | `accepted_values` | warns |
 | the column it refers to (`references`) | `relationships`, when both tables are synced | warns |
 

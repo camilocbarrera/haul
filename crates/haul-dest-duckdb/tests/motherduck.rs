@@ -13,7 +13,10 @@ use arrow::record_batch::RecordBatch;
 use chrono::Utc;
 use haul_core::ErrorCode;
 use haul_core::batch::stamp_system_columns;
-use haul_core::destination::{Destination, DestinationTable, ModelSpec, StateUpdate, StreamTarget, StreamWriter};
+use haul_core::destination::{
+    Destination, DestinationTable, Incremental, ModelLoad, ModelSpec, OnSchemaChange, StateUpdate, Strategy,
+    StreamTarget, StreamWriter,
+};
 use haul_core::schema::Column;
 use haul_core::state::{CursorValue, StreamState};
 use haul_core::sync::WriteMode;
@@ -81,6 +84,7 @@ fn open_stream(
         source_description: None,
         stream: "public.accounts",
         run_id,
+        synced_at: Utc::now(),
         mode,
         tables,
     })
@@ -183,13 +187,46 @@ fn motherduck_round_trip() {
             schema: "analytics",
             name: "tiered",
             sql: "select count(*) as accounts, count(tier) as tiered from app_public.accounts",
-            view: false,
+            load: ModelLoad::Table,
             description: Some("Tier coverage."),
             columns: &documented,
             reads: &[],
         })
         .unwrap();
     assert_eq!(built.rows, Some(1));
+
+    // An incremental model, filled once and then added to with a new column.
+    for strategy in [Strategy::DeleteInsert, Strategy::Merge] {
+        let how = Incremental {
+            unique_key: vec!["id".into()],
+            strategy,
+            on_schema_change: OnSchemaChange::AppendNewColumns,
+            ..Default::default()
+        };
+        let name = if strategy == Strategy::Merge {
+            "merged"
+        } else {
+            "replaced"
+        };
+        let build = || {
+            let spec = ModelSpec {
+                schema: "analytics",
+                name,
+                sql: "select id, name from app_public.accounts where id < 10",
+                load: ModelLoad::Incremental {
+                    sql: "select id, name, tier from app_public.accounts where tier is not null",
+                    how: &how,
+                    refresh: false,
+                },
+                description: None,
+                columns: &documented,
+                reads: &[],
+            };
+            dest.model_target().unwrap().materialize(&spec).unwrap()
+        };
+        assert_eq!((build().rows, build().rows_loaded), (Some(10), Some(2)), "{strategy:?}");
+        assert_eq!(build().rows, Some(11), "{strategy:?}");
+    }
     let described = dest.describe().unwrap();
     let accounts = described.iter().find(|t| t.name == "accounts").unwrap();
     assert_eq!(accounts.rows, 20_001);

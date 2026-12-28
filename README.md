@@ -53,6 +53,9 @@ minutes, models rebuilt as part of the run.
 **Builds models**
 - **SQL files** with `source()` and `ref()`, rebuilt after the syncs they read
   and selected the way dbt selects them ([docs](docs/models.md)).
+- **Incremental models** in dbt's syntax, with the same results: a build adds
+  what is new instead of starting over
+  ([docs](docs/models.md#incremental-models)).
 
 **Tests data**
 - **Keys, documented values and references** are checked with nothing to write,
