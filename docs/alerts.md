@@ -58,6 +58,11 @@ alerts:
 | `change` (default) | when something breaks, and when it works again |
 | `every` | the same, and every run where something is still failing |
 
+A check for deleted rows that fails is told on its own, as
+`app_to_warehouse / public.users, deletes`. The new rows landed and the run is
+`ok`, but rows deleted at the source still count until a check works. See
+[sync-modes.md](sync-modes.md#rows-deleted-at-the-source).
+
 What was skipped says nothing: a model skipped because one before it failed
 neither broke nor was fixed. A data test with `severity: warn` never alerts.
 

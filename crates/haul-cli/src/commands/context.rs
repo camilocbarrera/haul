@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::Path;
 
 use haul_core::config::HaulConfig;
-use haul_core::context::{self, Review, Severity, TableContext, TableKind, WarehouseContext};
+use haul_core::context::{self, Review, Severity, StreamRun, TableContext, TableKind, WarehouseContext};
 use haul_core::destination::ContextSource;
 use haul_core::error::{HaulError, Result, exit};
 use haul_core::history::{RunFilter, RunRecord};
@@ -106,8 +106,9 @@ pub(crate) fn search(
     Ok(exit::OK)
 }
 
-/// One pipeline in the status view: what it lands here, when it last did, and
-/// the streams whose last run failed.
+/// One pipeline in the status view: what it lands here, when it last did, the
+/// streams whose last run failed, and the ones that landed without knowing which
+/// rows were deleted.
 #[derive(Serialize)]
 struct PipelineStatus {
     pipeline: String,
@@ -118,6 +119,10 @@ struct PipelineStatus {
     last_synced_at: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     failing: Vec<StreamFailure>,
+    /// Streams whose last check for deleted rows failed. Their rows landed, and
+    /// ones deleted at the source since still count.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    deletes_failing: Vec<StreamFailure>,
     /// Why the last run failed before it read any stream.
     #[serde(skip_serializing_if = "Option::is_none")]
     failed_to_start: Option<StartFailure>,
@@ -156,8 +161,8 @@ struct ModelStatus {
 
 /// Everything a project's warehouse holds right now: what each pipeline landed
 /// and when, and the models built on top. One screen, one JSON document.
-/// How many failures `status` looks back through for pipelines that could not
-/// start. Only the newest of each pipeline counts.
+/// How many failures `status` looks back through, for pipelines that could not
+/// start, where only the newest of each counts, and for checks for deleted rows.
 const RECENT_FAILURES: usize = 200;
 
 /// A pipeline's last run when it failed before reaching a stream. No stream
@@ -204,6 +209,7 @@ pub(crate) fn history(output: &Output, config_path: &Path, target: &ContextTarge
                     r.pipeline.clone().unwrap_or_else(|| format!("{}s", r.kind)),
                     match (&r.test, &r.schema, &r.table) {
                         (Some(test), _, _) => test.clone(),
+                        (None, Some(schema), Some(name)) if r.kind == "deletes" => format!("{schema}.{name}, deletes"),
                         (None, Some(schema), Some(name)) => format!("{schema}.{name}"),
                         (None, None, Some(name)) => name.clone(),
                         _ => "did not start".into(),
@@ -229,14 +235,18 @@ pub(crate) fn history(output: &Output, config_path: &Path, target: &ContextTarge
 pub(crate) fn status(output: &Output, config_path: &Path, target: &ContextTarget) -> Result<u8> {
     let opened = open(config_path, target)?;
     let context = load_context(&opened)?;
-    let failures = tokio::task::block_in_place(|| {
-        opened.source.runs(&RunFilter {
+    let recent = |kind: &str| {
+        let filter = RunFilter {
             pipeline: None,
             failed: true,
-            kind: Some("sync".into()),
+            kind: Some(kind.into()),
+            standing: true,
             limit: RECENT_FAILURES,
-        })
-    })?;
+        };
+        tokio::task::block_in_place(|| opened.source.runs(&filter))
+    };
+    let failures = recent("sync")?;
+    let unchecked = recent("deletes")?;
 
     let mut pipelines: Vec<PipelineStatus> = Vec::new();
     let mut add = |name: &str, schedule: Option<String>| {
@@ -269,6 +279,20 @@ pub(crate) fn status(output: &Output, config_path: &Path, target: &ContextTarget
                     stream: r.stream.clone(),
                     last_attempt_at: r.last_attempt_at.clone(),
                     error: r.error.clone().unwrap_or_default(),
+                })
+                .collect(),
+            deletes_failing: unchecked
+                .iter()
+                .filter(|r| r.pipeline.as_deref() == Some(name))
+                .filter_map(|r| {
+                    // `haul state reset` forgets a stream; history never does.
+                    let stream = r.stream.clone()?;
+                    let known = |s: &StreamRun| s.pipeline == name && s.stream == stream;
+                    context.runs.iter().any(known).then_some(StreamFailure {
+                        stream,
+                        last_attempt_at: Some(r.started_at.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                        error: r.error.clone().unwrap_or_default(),
+                    })
                 })
                 .collect(),
             failed_to_start: start_failure(name, &failures, &context),
@@ -326,6 +350,7 @@ pub(crate) fn status(output: &Output, config_path: &Path, target: &ContextTarget
                     p.schedule.clone().unwrap_or_else(|| "-".into()),
                     match p.failing.len() {
                         _ if p.failed_to_start.is_some() => "did not start".to_string(),
+                        0 if !p.deletes_failing.is_empty() => "ok, deletes not checked".to_string(),
                         0 => "ok".to_string(),
                         n => format!("{n} failing"),
                     },
@@ -367,6 +392,16 @@ pub(crate) fn status(output: &Output, config_path: &Path, target: &ContextTarget
             for failure in &pipeline.failing {
                 text.push_str(&format!(
                     "\n\n{} / {} failed: {}\n  last tried {}\n  fix: haul sync {}",
+                    pipeline.pipeline,
+                    failure.stream,
+                    failure.error,
+                    failure.last_attempt_at.as_deref().unwrap_or("at an unknown time"),
+                    pipeline.pipeline,
+                ));
+            }
+            for failure in &pipeline.deletes_failing {
+                text.push_str(&format!(
+                    "\n\n{} / {}: {}\n  last tried {}\n  fix: haul sync {}. If a timeout stops it every time, give haul's database user a longer statement_timeout",
                     pipeline.pipeline,
                     failure.stream,
                     failure.error,

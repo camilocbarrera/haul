@@ -12,7 +12,11 @@ use crate::data_tests::TestsReport;
 use crate::models::{Materialization, ModelsReport};
 use crate::run::{RunReport, StreamResult};
 
-/// One record per table a sync wrote, and one per stream that failed.
+/// The `kind` of a check for deleted rows.
+const DELETES: &str = "deletes";
+
+/// One record per table a sync wrote, one per stream that failed, and one per
+/// check for deleted rows.
 pub fn of_sync(report: &RunReport) -> Vec<RunRecord> {
     report.streams.iter().flat_map(|s| of_stream(report, s)).collect()
 }
@@ -40,21 +44,32 @@ fn of_stream(report: &RunReport, stream: &StreamResult) -> Vec<RunRecord> {
         };
         return vec![failed.with_error(stream.error.as_ref())];
     }
-    stream
-        .tables
-        .iter()
-        .enumerate()
-        .map(|(i, table)| {
-            let root = i == 0;
-            RunRecord {
-                duration_ms: duration_ms.filter(|_| root),
-                rows_read: root.then_some(stream.rows_read),
-                rows_written: Some(table.rows_written),
-                rows_soft_deleted: Some(table.rows_soft_deleted),
-                ..record(&table.destination)
-            }
-        })
-        .collect()
+    let landed = stream.tables.iter().enumerate().map(|(i, table)| {
+        let root = i == 0;
+        RunRecord {
+            duration_ms: duration_ms.filter(|_| root),
+            rows_read: root.then_some(stream.rows_read),
+            rows_written: Some(table.rows_written),
+            rows_soft_deleted: Some(table.rows_soft_deleted),
+            ..record(&table.destination)
+        }
+    });
+    // The rows landed whether or not the check worked, so it ends on its own. It
+    // starts with its stream: a later landing is then one that came after it.
+    let status = match &stream.deletes_error {
+        Some(_) => Some("failed"),
+        None => stream.deletes_checked.then_some("ok"),
+    };
+    let check = status.map(|status| {
+        RunRecord {
+            kind: DELETES.into(),
+            status: status.into(),
+            mode: None,
+            ..record(&stream.destination)
+        }
+        .with_error(stream.deletes_error.as_ref())
+    });
+    landed.chain(check).collect()
 }
 
 /// One record per model a build covered, under a run id of their own. A set
@@ -142,12 +157,18 @@ pub fn stopped(kind: &str, error: &HaulError) -> RunRecord {
     RunRecord::new(&new_run_id(started_at), kind, "failed", started_at).with_error(Some(error))
 }
 
-/// Appends records to the destination's history, when it keeps one.
+/// Appends records to the destination's history, when it keeps one. A check for
+/// deleted rows that worked is not kept: the sync next to it says as much.
 pub fn record(destination: &dyn Destination, records: &[RunRecord]) {
-    let Some(history) = destination.history().filter(|_| !records.is_empty()) else {
+    let kept: Vec<RunRecord> = records
+        .iter()
+        .filter(|r| r.kind != DELETES || r.status != "ok")
+        .cloned()
+        .collect();
+    let Some(history) = destination.history().filter(|_| !kept.is_empty()) else {
         return;
     };
-    if let Err(error) = tokio::task::block_in_place(|| history.record(records)) {
+    if let Err(error) = tokio::task::block_in_place(|| history.record(&kept)) {
         tracing::warn!(error = %error, "cannot record the run history");
     }
 }

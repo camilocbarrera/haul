@@ -20,7 +20,7 @@ use haul_core::history::{RunFilter, RunRecord};
 use haul_core::state::StreamState;
 use serde_json::Value;
 
-use crate::history::{RUN_COLUMNS, RUNS_TABLE, run_record};
+use crate::history::{RUN_COLUMNS, RUNS_TABLE, run_record, standing};
 use crate::{STAGING_SCHEMA, STATE_SCHEMA, diff, literal, motherduck_connection, quote};
 
 /// How haul writes a timestamp everywhere a person or an agent reads one.
@@ -375,15 +375,18 @@ impl ContextSource for WarehouseReader {
         if filter.failed {
             conditions.push("status <> 'ok'".to_string());
         }
+        let table = self.catalog_table(RUNS_TABLE);
+        if filter.standing {
+            conditions.push(standing(&table));
+        }
         match &filter.kind {
             Some(kind) => conditions.push(format!("kind = {}", literal(kind))),
             None => conditions.push("NOT (kind = 'test' AND status = 'ok')".to_string()),
         }
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT {RUN_COLUMNS}, {tests} FROM {} WHERE {} \
-                 ORDER BY started_at DESC, run_id DESC, schema_name, table_name LIMIT {}",
-                self.catalog_table(RUNS_TABLE),
+                "SELECT {RUN_COLUMNS}, {tests} FROM {table} AS runs WHERE {} \
+                 ORDER BY started_at DESC, run_id DESC, schema_name, table_name, kind DESC LIMIT {}",
                 conditions.join(" AND "),
                 filter.limit
             ))

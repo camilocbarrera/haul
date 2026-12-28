@@ -111,6 +111,70 @@ fn tests_that_passed_are_kept_and_listed_when_asked_for() {
     );
 }
 
+/// A check for deleted rows that failed, in the run that landed at `second`.
+fn unchecked(stream: &str, second: u32) -> RunRecord {
+    RunRecord {
+        pipeline: Some("app".into()),
+        stream: Some(stream.into()),
+        schema: Some("app_public".into()),
+        table: Some("users".into()),
+        ..RunRecord::new("run_a", "deletes", "failed", at(second))
+    }
+    .with_error(Some(&HaulError::extract("statement timeout")))
+}
+
+#[test]
+fn a_failed_check_for_deleted_rows_stands_until_its_stream_lands_again() {
+    let users = "public.users";
+    let down = |second| RunRecord {
+        status: "failed".into(),
+        ..landed(second)
+    };
+    let elsewhere = |second| RunRecord {
+        stream: Some("public.orgs".into()),
+        ..landed(second)
+    };
+    let layouts: [fn(&str) -> haul_core::Result<DuckDbDestination>; 2] =
+        [DuckDbDestination::open, DuckDbDestination::open_attached];
+    for open in layouts {
+        // What happened, and the second the check that still stands began.
+        let cases = [
+            (vec![landed(1), unchecked(users, 1)], Some(1)),
+            (vec![landed(1), unchecked(users, 1), landed(2)], None),
+            // A failed run says nothing about the check, before or after it.
+            (vec![landed(1), unchecked(users, 1), down(2)], Some(1)),
+            (vec![landed(1), unchecked(users, 1), landed(2), down(3)], None),
+            (
+                vec![landed(1), unchecked(users, 1), landed(2), unchecked(users, 2)],
+                Some(2),
+            ),
+            (vec![landed(1), unchecked(users, 1), elsewhere(2)], Some(1)),
+        ];
+        for (happened, stands) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("w.duckdb");
+            let path = path.to_str().unwrap();
+            let expected: Vec<RunRecord> = stands.map(|second| unchecked(users, second)).into_iter().collect();
+            {
+                let destination = open(path).unwrap();
+                let history = destination.history().unwrap();
+                history.record(&happened).unwrap();
+                let mut last = history.latest(at(50)).unwrap();
+                last.retain(|r| r.kind == "deletes");
+                assert_eq!(last, expected, "{happened:?}");
+            }
+            let standing = RunFilter {
+                kind: Some("deletes".into()),
+                failed: true,
+                standing: true,
+                ..everything(10)
+            };
+            let reader = WarehouseReader::open(path).unwrap();
+            assert_eq!(reader.runs(&standing).unwrap(), expected, "{happened:?}");
+        }
+    }
+}
+
 #[test]
 fn history_from_before_data_tests_reads_and_then_takes_them() {
     let dir = tempfile::tempdir().unwrap();

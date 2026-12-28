@@ -10,7 +10,9 @@ use arrow::array::{AsArray, Int64Array};
 use arrow::datatypes::{Int64Type, Schema};
 use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
+use chrono::Utc;
 use futures::stream;
+use haul_core::alert::News;
 use haul_core::config::{PipelineConfig, ReadOptions};
 use haul_core::destination::Destination;
 use haul_core::error::{HaulError, Result};
@@ -20,7 +22,7 @@ use haul_core::source::{BatchStream, CheckReport, KeyStream, ReadRequest, Source
 use haul_core::state::{CursorValue, StateStore, StreamState};
 use haul_core::types::{self, CanonicalType, CursorKind};
 use haul_dest_duckdb::DuckDbDestination;
-use haul_engine::{Plan, RunOptions, StreamResult, plan, run, state_backend};
+use haul_engine::{Plan, RunOptions, RunReport, StreamResult, history, plan, run, state_backend};
 
 /// How a list of keys goes wrong.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -190,13 +192,17 @@ impl Warehouse {
         .0
     }
 
-    async fn run(&self, source: &Database, pipeline: &str, settings: &str, options: RunOptions) -> StreamResult {
+    async fn report(&self, source: &Database, pipeline: &str, settings: &str, options: RunOptions) -> RunReport {
         let dest = DuckDbDestination::open_attached(&self.path()).unwrap();
         let (plan, config) = self.planned(&dest, source, pipeline, settings);
         let files = StateStore::new(self.dir.path().join("state"));
-        let mut report = run(&plan, &config, source, &dest, &files, &options).await.unwrap();
-        assert!(report.ok, "{report:?}");
-        report.streams.remove(0)
+        let report = run(&plan, &config, source, &dest, &files, &options).await.unwrap();
+        assert!(report.ok, "a check never fails a run: {report:?}");
+        report
+    }
+
+    async fn run(&self, source: &Database, pipeline: &str, settings: &str, options: RunOptions) -> StreamResult {
+        self.report(source, pipeline, settings, options).await.streams.remove(0)
     }
 
     async fn sync(&self, source: &Database, settings: &str) -> StreamResult {
@@ -285,6 +291,47 @@ async fn a_list_that_is_not_whole_marks_nothing_and_new_rows_still_land() {
         *source.trouble.lock().unwrap() = None;
         assert_eq!(warehouse.sync(&source, INCREMENTAL).await.rows_soft_deleted, 1);
         assert_eq!(warehouse.rows(), "1:10 -2:20 3:30 4:40 5:50");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_that_fails_is_told_once_and_so_is_its_end() {
+    let warehouse = Warehouse::new();
+    let source = Database::with(&[(1, 10), (2, 20), (3, 30), (4, 40)]);
+    let never = INCREMENTAL.replace("cursor: version", "cursor: version, detect_deletes: never");
+    let (works, refused) = (None, Some(Trouble::Refused));
+    // Each run, and how many checks broke, still fail, and work again in it.
+    for (run, (trouble, settings, expected)) in [
+        (works, INCREMENTAL, [0, 0, 0]),
+        (refused, INCREMENTAL, [1, 0, 0]),
+        (refused, INCREMENTAL, [0, 1, 0]),
+        (works, INCREMENTAL, [0, 0, 1]),
+        (works, INCREMENTAL, [0, 0, 0]),
+        (refused, INCREMENTAL, [1, 0, 0]),
+        // Nobody looked, so it neither works nor fails, and is over.
+        (refused, never.as_str(), [0, 0, 0]),
+        (refused, INCREMENTAL, [1, 0, 0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        *source.trouble.lock().unwrap() = trouble;
+        let last = |before| {
+            let open = DuckDbDestination::open(&warehouse.path()).unwrap();
+            open.history().unwrap().latest(before).unwrap()
+        };
+        let before = last(Utc::now());
+        let report = warehouse.report(&source, "p", settings, RunOptions::default()).await;
+        let now = history::of_sync(&report);
+        let news = News::new(&before, &now);
+        let told = [news.broke.len(), news.still_failing.len(), news.fixed.len()];
+        assert_eq!(told, expected, "run {run}: {before:?} then {now:?}");
+        assert!(
+            last(Utc::now())
+                .iter()
+                .all(|r| r.kind != "deletes" || r.status == "failed"),
+            "one that worked is not kept"
+        );
     }
 }
 
