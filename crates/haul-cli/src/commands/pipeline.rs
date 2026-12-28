@@ -533,6 +533,24 @@ fn emit_plan(output: &Output, plan: &haul_engine::Plan) {
             }
         }
         for s in &plan.streams {
+            if let Some(late) = &s.part_filled {
+                let columns: Vec<String> = late
+                    .columns
+                    .iter()
+                    .map(|c| match c.since {
+                        Some(at) => format!("{} (landing since {})", c.column, at.format("%Y-%m-%dT%H:%M:%SZ")),
+                        None => format!("{} (landing from the next run)", c.column),
+                    })
+                    .collect();
+                text.push_str(&format!(
+                    "\n{} not in rows that landed before and have not changed: {}\n  {}",
+                    s.stream,
+                    columns.join(", "),
+                    late.fix
+                ));
+            }
+        }
+        for s in &plan.streams {
             if let Some(found) = &s.takes_over {
                 text.push_str(&take_over(s, found));
             }

@@ -94,12 +94,44 @@ pub struct StreamState {
     /// table it means nothing. None in state older versions saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_in: Option<String>,
+    /// The columns the last run landed, in destination names. None when the
+    /// source cannot say it has no others, and in state older versions saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<String>>,
+    /// Columns that began to land after rows did, and when. A row that has not
+    /// changed since may be without them. A full read that rewrites every row
+    /// empties this.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub part_filled: BTreeMap<String, DateTime<Utc>>,
 }
 
 impl StreamState {
     /// Whether the position was saved for another table than this one.
     pub fn is_for_another(&self, table: &str) -> bool {
         self.landed_in.as_deref().is_some_and(|landed| landed != table)
+    }
+
+    /// `part_filled` after a run at `at` that lands `columns` and reads only new
+    /// and changed rows. `known` is what landed before it; without that, no
+    /// column can be called new.
+    pub fn part_filled_after(
+        &self,
+        known: Option<&[String]>,
+        columns: &[String],
+        at: DateTime<Utc>,
+    ) -> BTreeMap<String, DateTime<Utc>> {
+        columns
+            .iter()
+            .filter_map(|column| {
+                let new = known.is_some_and(|known| !known.contains(column));
+                let since = if new {
+                    Some(at)
+                } else {
+                    self.part_filled.get(column).copied()
+                };
+                Some((column.clone(), since?))
+            })
+            .collect()
     }
 
     /// What to save when a run fails: everything the last good run left, plus
@@ -294,7 +326,7 @@ mod tests {
             runs: 1,
             last_attempt_at: Some(Utc::now()),
             last_error: None,
-            landed_in: None,
+            ..Default::default()
         };
         state.set_stream("public.requests", landed.clone());
         store.save("p", &state).unwrap();
@@ -317,6 +349,38 @@ mod tests {
         store.reset("p", None).unwrap();
         assert!(!store.path("p").exists());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_column_is_part_filled_from_when_it_began_to_land() {
+        let at = |minute: i64| DateTime::UNIX_EPOCH + chrono::TimeDelta::minutes(minute);
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let state = StreamState {
+            part_filled: [("views".to_string(), at(1))].into(),
+            ..Default::default()
+        };
+        let known = names(&["id", "views"]);
+        let after = |known: Option<&[String]>, columns: &[&str]| {
+            let after = state.part_filled_after(known, &names(columns), at(9));
+            after.into_iter().map(|(c, t)| (c, t == at(1))).collect::<Vec<_>>()
+        };
+        let views = ("views".to_string(), true);
+        assert_eq!(after(Some(&known), &["id", "views"]), std::slice::from_ref(&views));
+        assert_eq!(
+            after(Some(&known), &["id", "views", "likes"]),
+            [("likes".to_string(), false), views.clone()]
+        );
+        // Left out for a while and listed again: it starts again too.
+        assert_eq!(after(Some(&known), &["id"]), []);
+        assert_eq!(
+            after(Some(&names(&["id"])), &["id", "views"]),
+            [("views".to_string(), false)]
+        );
+        assert_eq!(
+            after(None, &["id", "views", "likes"]),
+            [views],
+            "nothing to compare with"
+        );
     }
 
     #[test]

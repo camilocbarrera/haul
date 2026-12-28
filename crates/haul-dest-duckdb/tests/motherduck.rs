@@ -139,7 +139,7 @@ fn motherduck_round_trip() {
         runs: 1,
         last_attempt_at: Some(Utc::now()),
         last_error: None,
-        landed_in: None,
+        ..Default::default()
     };
     let summary = writer
         .commit(Some(StateUpdate {
