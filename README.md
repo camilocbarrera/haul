@@ -1,50 +1,77 @@
 <p align="center">
-  <img src=".github/assets/banner.jpg" alt="haul" width="100%">
+  <img src=".github/assets/banner.jpg" alt="haul: data movement your agents can run" width="100%">
 </p>
 
-Agent-first data movement. One Rust binary that discovers a source, syncs it
-into a warehouse and builds SQL models on top.
+haul moves data from databases, APIs and files into your warehouse, and builds
+SQL models on top. It is one Rust binary, made for agents to run as much as
+people: it learns a source's schema by itself, answers in JSON, and every error
+says how to fix it.
 
-## What works
+[Try it](#try-it-in-a-minute) · [Install](#install) · [Docs](docs/) · [Changelog](CHANGELOG.md)
 
-- **Postgres**, any schema: parallel initial loads, cursor incremental.
-- **REST APIs from YAML manifests**, tested offline with record/replay. Clerk,
-  Autumn and PokéAPI ship inside the binary: `connector: clerk`, no file to copy.
-- **CSV files**, as a path of files whose columns and types come from the files
-  themselves (`docs/files.md`).
-- **DuckDB and MotherDuck** destinations whose tables evolve as sources change;
-  existing databases work as is.
-- **Merge, replace and append**, with soft deletes; each stream's tables and
-  cursor commit in one transaction, and state lives in the warehouse.
-- **SQL models** with `source()` and `ref()`, rebuilt after the syncs they read,
-  selected the way dbt selects them (`-s +org_overview`, `source:clerk+`).
-- **Schedules** written on the pipeline (`schedule: hourly`). Pipelines sharing
-  a cadence run as one group, and `haul schedule list` tells a host what timers
-  to register (`docs/schedules.md`).
-- **Column selection in haul.yaml**: a stream lists what lands (`select`,
-  `exclude`) and what lands as a salted hash (`hash`), so keeping a column out
-  needs no view at the source, and `pii: strict` stops personal data nobody
-  decided about at the plan (`docs/columns.md`).
-- **Metadata**: descriptions and semantics from Postgres comments, OpenAPI specs,
-  docs files, haul.yaml and models, as warehouse comments and `_haul` catalog
-  tables.
-- **Context for agents**: `haul search`, `describe` and `check` answer
-  what a table means, where it comes from and whether a query reads it well,
-  from any repo with a read-only token, as commands or as MCP tools
-  (`haul mcp`).
-- **Run history**: `haul history` says what every run did, from a plain table in
-  your warehouse (`_haul.runs`).
-- **Lineage you can show**: `haul lineage` is one graph of sources, tables and
-  models with what is failing or stale: JSON for an agent, a flowchart a pull
-  request draws (`--out lineage.md`), or a page to open (`--out lineage.html`,
-  one file, no network). See `docs/lineage.md`.
-- **Releases** for macOS and Linux, each carrying its DuckDB library, man pages
-  and shell completions (`haul completions zsh`), so a project runs haul from a
-  pinned version (`docs/install.md`).
-- **A CLI contract agents can rely on**: JSON whenever stdout is not a
-  terminal, errors that carry a fix, stable exit codes, and credentials that
-  never reach output (`docs/cli-contract.md`).
-- **`_haul_*` system columns**, or the `fivetran` preset for migrations.
+## See what feeds what
+
+[![The lineage page: sources on the left, the tables they land, the models built on them, with one source failing](.github/assets/lineage.jpg)](docs/lineage.md)
+
+`haul lineage --out lineage.html` writes this page: every source, table and
+model, what is failing or stale, and everything it reaches. It is one file that
+loads nothing from the network. `--out lineage.md` writes the same graph as a
+flowchart GitHub draws in a pull request, and with no `--out` an agent gets it
+as JSON.
+
+## Try it in a minute
+
+No credentials needed. The example syncs an open API and two CSV files, then
+builds models that join them.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/camilocbarrera/haul/main/scripts/install.sh | bash
+git clone https://github.com/camilocbarrera/haul && cd haul/examples
+
+haul sync --all --limit 60              # two CSV files and a slice of PokéAPI
+haul build                              # materialize the SQL models
+haul status                             # what landed, what is stale
+haul lineage --out lineage.html         # the whole picture, as a page to open
+```
+
+Drop `--limit` for the whole catalog: 1,351 Pokémon in about two and a half
+minutes, models rebuilt as part of the run.
+
+## What it does
+
+**Moves data**
+- **Postgres**, any schema: parallel initial loads, then only what changed.
+- **REST APIs from YAML manifests**, tested offline. Clerk, Autumn and PokéAPI
+  ship inside the binary: `connector: clerk`, no file to copy
+  ([docs](docs/manifest.md)).
+- **CSV files**, a folder at a time, with types read from the values
+  ([docs](docs/files.md)).
+- Into **DuckDB and MotherDuck**, with merge, replace, append and soft deletes.
+  Rows and cursor commit in one transaction, and tables evolve as sources
+  change ([docs](docs/destinations.md)).
+
+**Builds models**
+- **SQL files** with `source()` and `ref()`, rebuilt after the syncs they read
+  and selected the way dbt selects them ([docs](docs/models.md)).
+
+**Keeps personal data out**
+- **Column selection** in haul.yaml: what lands, what lands hashed, and
+  `pii: strict` to stop anything nobody decided on ([docs](docs/columns.md)).
+
+**Tells you what is going on**
+- **Status and history**: what is fresh, stale or failing now, and what every
+  past run did, from a plain table in your warehouse ([docs](docs/context.md)).
+- **Context for agents**: `search`, `describe` and `check` say what a table
+  means and whether a query reads it well, as commands or
+  [MCP tools](docs/mcp.md).
+- **Schedules** written on the pipeline, for any host's timer to run
+  ([docs](docs/schedules.md)).
+
+**Lets you leave**
+- Your data, history and sync positions are plain tables in your own warehouse,
+  readable without haul. Coming from Fivetran, the `fivetran` preset keeps the
+  `_fivetran_synced` and `_fivetran_deleted` column names
+  ([docs](docs/system-columns-and-naming.md)).
 
 ## Install
 
@@ -55,26 +82,9 @@ curl -fsSL https://raw.githubusercontent.com/camilocbarrera/haul/main/scripts/in
 The latest release, for macOS arm64 or Linux x64. It checks the download
 against its sha256, unpacks the binary and its DuckDB library into `~/.haul`
 and links `~/.local/bin/haul`. Pinning a version and everything else:
-`docs/install.md`.
+[docs/install.md](docs/install.md).
 
-## Try it in a minute
-
-No credentials needed. The example project syncs an open API and two CSV
-files, then builds models that join them.
-
-```sh
-cd examples
-haul sync --all --limit 60              # two CSV files and a slice of PokéAPI
-haul build                              # materialize the SQL models
-haul status                             # what landed, what is stale
-haul describe analytics.trainer_picks   # what it means, and where each column came from
-haul lineage --out lineage.html         # the whole picture, as a page to open
-```
-
-Drop `--limit` for the whole catalog: 1,351 Pokémon in about two and a half
-minutes, models rebuilt as part of the run.
-
-## Quickstart
+## Start a project
 
 ```sh
 haul init --connector clerk     # haul.yaml, .env.example, .gitignore
@@ -82,17 +92,13 @@ cp .env.example .env            # fill in the credentials, never commit them
 haul doctor                     # every source and destination
 haul sync app_to_local          # move data
 haul build                      # materialize the SQL models
-haul status                     # what landed, what is stale
 ```
 
-Once pipelines carry a `schedule:`, one command runs a whole cadence:
-
-```sh
-haul schedule list              # what runs when, and which models follow
-haul sync --schedule hourly     # those pipelines, then their models
-```
-
-`haul connector list` shows the connectors that need no file.
+`haul connector list` shows the connectors that need no file. Once pipelines
+carry a `schedule:`, `haul sync --schedule hourly` runs a whole cadence, then
+its models. Every command answers in JSON when its output is not a terminal,
+with exit codes that never change meaning
+([docs/cli-contract.md](docs/cli-contract.md)).
 
 ## From source
 
@@ -102,6 +108,5 @@ cargo build --release
 export PATH="$PWD/target/release:$PATH"
 ```
 
-Docs are in `docs/`. Working on haul: `AGENTS.md` and `CONTRIBUTING.md`
-(`scripts/check.sh` runs what CI runs). Changes: `CHANGELOG.md`. Security:
-`SECURITY.md`.
+Working on haul: `AGENTS.md` and `CONTRIBUTING.md` (`scripts/check.sh` runs what
+CI runs). Security: `SECURITY.md`. License: Apache 2.0.
