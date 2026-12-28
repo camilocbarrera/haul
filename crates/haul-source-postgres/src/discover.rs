@@ -137,6 +137,7 @@ pub(crate) async fn discover(client: &Client) -> Result<Catalog> {
             t.primary_key = primary_keys.get(&key).cloned().unwrap_or_default();
             t.estimated_rows = (reltuples >= 0).then_some(reltuples);
             t.estimated_bytes = Some(main_bytes);
+            t.lists_keys = true;
             t.description = table_comment.clone();
             t
         });

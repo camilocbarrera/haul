@@ -94,6 +94,13 @@ pub struct StreamPlan {
     /// when it never does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full_refresh_every_seconds: Option<u64>,
+    /// How often rows gone at the source are marked as deleted, in seconds, by
+    /// reading everything or by listing the source's keys. 0 is on every run,
+    /// None is never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deletes_every_seconds: Option<u64>,
+    /// Whether the next run lists every key the source has, to find those rows.
+    pub lists_keys: bool,
     /// The saved cursor an incremental read resumes past. None when this run
     /// reads the whole table: the first run, a full refresh, or a periodic full
     /// refresh that is due.
@@ -310,19 +317,12 @@ fn plan_stream(
         stream_state = StreamState::default();
     }
 
-    // The decision a run made now would take, so the plan shows the same read:
-    // a first run or a due periodic refresh reads the whole table, from no
-    // cursor. Full reads of heap tables are split into block ranges; the count
-    // only depends on size, so sources without size estimates read in one piece.
-    let decision = sync::decide_run(&resolution, &stream_state, Utc::now(), false);
-    let partitions = partitions(&table, ctx.pipeline, decision.full_read);
-
     let mut warnings = resolution.warnings.clone();
     if table.kind == TableKind::View {
         warnings.push("views are read with a single scan and have no primary key".into());
     }
 
-    Ok(StreamPlan {
+    let mut plan = StreamPlan {
         stream: table.qualified_name(),
         description: root.description.clone(),
         documented_columns: root.documented_columns,
@@ -332,8 +332,10 @@ fn plan_stream(
         write: resolution.write,
         reason: resolution.reason.clone(),
         full_refresh_every_seconds: resolution.full_refresh_every_seconds,
-        cursor_from: if decision.full_read { None } else { stream_state.cursor },
-        partitions,
+        deletes_every_seconds: None,
+        lists_keys: false,
+        cursor_from: None,
+        partitions: 1,
         estimated_rows: table.estimated_rows,
         columns: table.columns.len(),
         excluded: root.excluded.clone(),
@@ -345,11 +347,28 @@ fn plan_stream(
         takes_over: None,
         resolution,
         root,
-    })
+    };
+    plan.decide(ctx.pipeline, &stream_state);
+    Ok(plan)
+}
+
+impl StreamPlan {
+    /// Takes the decision a run made now would take, so the plan shows the same
+    /// read: a first run or a due periodic refresh reads the whole table, from
+    /// no cursor. Full reads of heap tables are split into block ranges; the
+    /// count only depends on size, so sources without size estimates read in
+    /// one piece.
+    pub(crate) fn decide(&mut self, pipeline: &PipelineConfig, state: &StreamState) {
+        let decision = sync::decide_run(&self.resolution, state, Utc::now(), false);
+        self.partitions = partitions(&self.root.table, pipeline, decision.full_read);
+        self.cursor_from = state.cursor.clone().filter(|_| !decision.full_read);
+        self.deletes_every_seconds = self.resolution.deletes_every_seconds();
+        self.lists_keys = decision.lists_keys;
+    }
 }
 
 /// How many block ranges a read of the table is split into.
-pub(crate) fn partitions(table: &TableSchema, pipeline: &PipelineConfig, full_read: bool) -> usize {
+fn partitions(table: &TableSchema, pipeline: &PipelineConfig, full_read: bool) -> usize {
     match table.estimated_bytes {
         Some(bytes) if full_read && table.kind == TableKind::Table => {
             let blocks = haul_source_postgres::partition::blocks_for_bytes(bytes);

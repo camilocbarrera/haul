@@ -175,7 +175,7 @@ async fn only_a_read_that_returns_every_row_marks_the_others() {
         rows: left.to_vec(),
         whole: false,
     };
-    let on_purpose = PRESET.replace("cursor: version", "cursor: version, write: merge");
+    let on_purpose = PRESET.replace("cursor: version", "cursor: version, detect_deletes: never");
     for (source, settings) in [(api, PRESET), (database(&left), on_purpose.as_str())] {
         let warehouse = Warehouse::with(FIVETRAN);
         let report = warehouse.sync(&source, "p", settings).await;
@@ -194,7 +194,7 @@ async fn a_reset_catches_deletes_and_a_shared_table_is_left_to_both() {
     let region = database(&[(10, 1)]);
     let (plan, _) = warehouse.planned(&region, "other", PRESET).await;
     let warned = |plan: &Plan, what: &str| plan.streams[0].warnings.iter().any(|w| w.contains(what));
-    assert!(warned(&plan, "not marked as deleted"), "{plan:?}");
+    assert!(warned(&plan, "are not looked for"), "{plan:?}");
     for whole in [
         "mode: full_refresh",
         "mode: incremental, cursor: version, full_refresh_every: 7d",

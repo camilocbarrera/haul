@@ -51,6 +51,16 @@ pub fn parse(text: &str) -> Result<Duration> {
     Ok(total)
 }
 
+/// Whole seconds the way config writes them, in the largest unit that fits.
+pub fn text(seconds: u64) -> String {
+    for (size, unit) in [(86_400, "d"), (3600, "h"), (60, "m")] {
+        if seconds >= size && seconds.is_multiple_of(size) && !(unit == "d" && seconds == size) {
+            return format!("{}{unit}", seconds / size);
+        }
+    }
+    format!("{seconds}s")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,6 +89,13 @@ mod tests {
         for bad in ["", "h", "10", "10x", "1.5h"] {
             let err = parse(bad).unwrap_err();
             assert!(err.fix.is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn seconds_read_back_as_they_were_written() {
+        for written in ["30s", "5m", "90m", "24h", "36h", "7d"] {
+            assert_eq!(text(parse(written).unwrap().as_secs()), written);
         }
     }
 }

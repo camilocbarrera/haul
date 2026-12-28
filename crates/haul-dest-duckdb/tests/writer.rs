@@ -200,6 +200,9 @@ in_both_layouts!(
     documentation_lands_as_comments_and_catalog_rows,
     context_reads_documentation_lineage_and_freshness,
     columns_only_the_table_has_keep_their_values,
+    a_whole_list_of_keys_marks_the_rows_that_are_gone,
+    keys_match_in_the_types_they_land_in,
+    a_long_list_is_matched_in_parts,
 );
 
 fn merge_upserts_by_primary_key(staging: Staging) {
@@ -427,6 +430,7 @@ fn stream_state(cursor: i64) -> StreamState {
         cursor: Some(CursorValue::Integer(cursor)),
         last_run_at: Some(Utc::now()),
         last_full_refresh_at: None,
+        deletes_checked_at: None,
         rows_moved_total: 3,
         runs: 1,
         last_attempt_at: Some(Utc::now()),
@@ -945,4 +949,148 @@ fn columns_only_the_table_has_keep_their_values(staging: Staging) {
     f.table.keeps_all_but = None;
     f.write(&f.open(), WriteMode::Merge, &[2]);
     assert_eq!(f.text(&format!("{row}2")), "2|none");
+}
+
+/// The key columns of a stamped batch, as a source lists them.
+fn keys_of(f: &Fixture, ids: &[i64]) -> RecordBatch {
+    f.batch(ids).project(&[0]).unwrap()
+}
+
+fn a_whole_list_of_keys_marks_the_rows_that_are_gone(staging: Staging) {
+    let f = Fixture::new("listed", true, staging);
+    f.write(&f.open(), WriteMode::Merge, &[1, 2, 3]);
+    let live = "select string_agg(id, ',' order by id) from platform_public.events where not _haul_deleted";
+    let list = |rows: &[i64], keys: &[i64]| {
+        let dest = f.open();
+        let mut writer = open_stream(
+            &dest,
+            std::slice::from_ref(&f.table),
+            WriteMode::Merge,
+            "20260101000000_aa",
+        );
+        if !rows.is_empty() {
+            writer.write(0, &f.batch(rows)).unwrap();
+        }
+        writer.write_keys(&keys_of(&f, keys)).unwrap();
+        let missing = writer.compare_keys();
+        let next = |w: &mut Box<dyn StreamWriter>| w.next_missing_keys(2).unwrap().map(|b| b.num_rows());
+        let handed = (next(&mut writer), next(&mut writer), next(&mut writer));
+        (missing, handed, writer.commit(None).unwrap().remove(0))
+    };
+
+    // 4 is staged by this run; 7, 8 and 9 are nowhere yet.
+    let (missing, handed, summary) = list(&[4], &[1, 3, 4, 7, 8, 9]);
+    assert_eq!((missing.unwrap(), handed), (3, (Some(2), Some(1), None)));
+    assert_eq!((summary.rows_written, summary.rows_soft_deleted), (1, 1));
+    assert_eq!(f.text(live), "1,3,4");
+
+    // A row that was read and is not in the list: nothing is believed.
+    let (refused, _, summary) = list(&[5], &[1]);
+    assert!(refused.unwrap_err().message.contains("did not list"));
+    assert_eq!((summary.rows_written, summary.rows_soft_deleted), (1, 0));
+    assert_eq!(f.text(live), "1,3,4,5");
+
+    // A list nobody said was whole.
+    let dest = f.open();
+    let mut writer = open_stream(&dest, std::slice::from_ref(&f.table), WriteMode::Merge, "run9");
+    writer.write_keys(&keys_of(&f, &[1])).unwrap();
+    assert_eq!(writer.commit(None).unwrap()[0].rows_soft_deleted, 0);
+    let mut writer = open_stream(&dest, std::slice::from_ref(&f.table), WriteMode::Merge, "run10");
+    assert!(
+        writer.compare_keys().is_err(),
+        "a source that said nothing did not say it is empty"
+    );
+    drop(writer);
+    drop(dest);
+
+    let (_, _, summary) = list(&[], &[]);
+    assert_eq!(summary.rows_soft_deleted, 4, "an empty list is a list");
+    assert_eq!(
+        f.query("select count(*) from information_schema.tables where table_schema = 'haul_stage'"),
+        0
+    );
+}
+
+fn keys_match_in_the_types_they_land_in(staging: Staging) {
+    // A key of a decimal and a nullable text, whose staged form is not the one
+    // it lands in.
+    let mut f = Fixture::new("typed-keys", true, staging);
+    let amount = CanonicalType::BigDecimal {
+        precision: Some(10),
+        scale: Some(2),
+    };
+    let fields = vec![
+        haul_core::types::field("amount", &amount, true),
+        haul_core::types::field("code", &CanonicalType::String, true),
+    ];
+    let mut columns = f.table.columns.clone();
+    for (column, field) in columns.iter_mut().zip(&fields) {
+        column.name = field.name().clone();
+        column.canonical = haul_core::types::canonical_of(field);
+    }
+    f.table.columns = columns;
+    f.table.primary_key = vec!["amount".into(), "code".into()];
+    let mut planned = fields.clone();
+    planned.extend(f.sys.arrow_fields(false));
+    f.table.arrow_schema = Arc::new(Schema::new(planned));
+    let rows = |rows: &[(&str, Option<&str>)]| {
+        let amounts = StringArray::from_iter_values(rows.iter().map(|r| r.0));
+        let codes = StringArray::from_iter(rows.iter().map(|r| r.1));
+        RecordBatch::try_new(
+            Arc::new(Schema::new(fields.clone())),
+            vec![Arc::new(amounts), Arc::new(codes)],
+        )
+        .unwrap()
+    };
+    let all = rows(&[("1.50", Some("a")), ("2", None), ("3.10", Some("c"))]);
+    let dest = f.open();
+    let mut writer = open_stream(&dest, std::slice::from_ref(&f.table), WriteMode::Merge, "run1");
+    writer
+        .write(
+            0,
+            &stamp_system_columns(&all, &f.sys, Utc::now(), false, false).unwrap(),
+        )
+        .unwrap();
+    writer.commit(None).unwrap();
+
+    let mut writer = open_stream(&dest, std::slice::from_ref(&f.table), WriteMode::Merge, "run2");
+    writer.write_keys(&rows(&[("1.5", Some("a")), ("2.00", None)])).unwrap();
+    assert_eq!(
+        writer.compare_keys().unwrap(),
+        0,
+        "2 and 2.00 are one key, and so are two nulls"
+    );
+    assert_eq!(writer.commit(None).unwrap()[0].rows_soft_deleted, 1);
+    drop(dest);
+    assert_eq!(
+        f.text("select code from platform_public.events where _haul_deleted"),
+        "c"
+    );
+}
+
+fn a_long_list_is_matched_in_parts(staging: Staging) {
+    let f = Fixture::new("parts", true, staging);
+    let all: Vec<i64> = (1..=1_100_000).collect();
+    let dest = f.open();
+    let mut writer = open_stream(&dest, std::slice::from_ref(&f.table), WriteMode::Merge, "run1");
+    writer.write(0, &f.batch(&all)).unwrap();
+    writer.commit(None).unwrap();
+
+    // Every thousandth is gone, and 50 are not here yet.
+    let mut keys: Vec<i64> = all.iter().copied().filter(|id| id % 1000 != 0).collect();
+    keys.extend(2_000_001..=2_000_050);
+    let mut writer = open_stream(&dest, std::slice::from_ref(&f.table), WriteMode::Merge, "run2");
+    writer.write_keys(&keys_of(&f, &keys)).unwrap();
+    assert_eq!(writer.compare_keys().unwrap(), 50);
+    let mut handed = 0;
+    while let Some(batch) = writer.next_missing_keys(20).unwrap() {
+        handed += batch.num_rows();
+    }
+    assert_eq!(handed, 50, "each is handed out once");
+    assert_eq!(writer.commit(None).unwrap()[0].rows_soft_deleted, 1100);
+    drop(dest);
+    assert_eq!(
+        f.query("select count(*) from platform_public.events where _haul_deleted and id % 1000 = 0"),
+        1100
+    );
 }

@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HaulError, Result};
-use crate::schema::TableSchema;
+use crate::schema::{TableKind, TableSchema};
 use crate::state::StreamState;
 use crate::types::CursorKind;
 
@@ -50,6 +50,76 @@ pub enum WriteMode {
     Replace,
     /// Insert only.
     Append,
+}
+
+/// How often a cursor stream looks for rows that are gone at the source, by
+/// listing the key of every row there. Written `always`, `never`, or a duration
+/// such as `24h`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectDeletes {
+    /// Rows are never marked as deleted, by a full read either.
+    Never,
+    /// At least this often, in seconds. 0 is on every run.
+    Every(u64),
+}
+
+impl DetectDeletes {
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "never" => Some(Self::Never),
+            "always" => Some(Self::Every(0)),
+            every => crate::duration::parse(every).ok().map(|d| Self::Every(d.as_secs())),
+        }
+    }
+}
+
+impl std::fmt::Display for DetectDeletes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Never => f.write_str("never"),
+            Self::Every(0) => f.write_str("always"),
+            Self::Every(seconds) => f.write_str(&crate::duration::text(*seconds)),
+        }
+    }
+}
+
+impl Serialize for DetectDeletes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for DetectDeletes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let given = serde_json::Value::deserialize(deserializer)?;
+        given.as_str().and_then(Self::parse).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "`detect_deletes` is always, never or a duration such as 24h, not {given}"
+            ))
+        })
+    }
+}
+
+/// Tables up to this many rows have their keys listed on every run, which asks
+/// little of the source. Larger ones once a day.
+pub const SMALL_TABLE_ROWS: i64 = 100_000;
+/// What stands for a small table when the source has not counted its rows.
+const SMALL_TABLE_BYTES: i64 = 8 * 1024 * 1024;
+const DAY: u64 = 86_400;
+
+/// How often a table's keys are listed when the stream does not say. Not at all
+/// for a view: a row it stops showing may well still exist.
+fn default_key_listing(table: &TableSchema) -> Option<u64> {
+    let small = match table.estimated_rows.filter(|rows| *rows > 0) {
+        Some(rows) => rows <= SMALL_TABLE_ROWS,
+        // A partitioned table has no size of its own to go by.
+        None => table.kind == TableKind::Table && table.estimated_bytes.is_some_and(|b| b <= SMALL_TABLE_BYTES),
+    };
+    match table.kind {
+        TableKind::View => None,
+        _ if small => Some(0),
+        _ => Some(DAY),
+    }
 }
 
 /// A sync mode with `Auto` resolved and the cursor validated against the table.
@@ -112,6 +182,12 @@ pub struct Resolution {
     /// caught without log-based CDC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_refresh_every_seconds: Option<u64>,
+    /// How often a cursor stream lists every key the source has, to find the
+    /// rows that are gone and those the cursor passed by. 0 is on every run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_keys_every_seconds: Option<u64>,
+    /// Whether a row that is gone at the source is ever marked as deleted.
+    pub marks_deleted: bool,
     /// The first read finds rows already in the table and returns every row the
     /// source has, so the ones it does not return are marked as deleted.
     #[serde(skip)]
@@ -128,6 +204,8 @@ pub struct Overrides {
     pub write: Option<WriteMode>,
     /// Periodic full refresh from config; wins over the source's hint. Ignored for full refresh streams.
     pub full_refresh_every_seconds: Option<u64>,
+    /// How rows gone at the source are looked for, from config.
+    pub detect_deletes: Option<DetectDeletes>,
 }
 
 /// Resolve a configured mode against a discovered table.
@@ -139,6 +217,8 @@ pub fn resolve(mode: &SyncMode, overrides: &Overrides, table: &TableSchema) -> R
             write: WriteMode::Replace,
             reason: "configured full_refresh".into(),
             full_refresh_every_seconds: None,
+            list_keys_every_seconds: None,
+            marks_deleted: true,
             replaces_on_load: false,
             warnings: vec![],
         },
@@ -190,7 +270,79 @@ pub fn resolve(mode: &SyncMode, overrides: &Overrides, table: &TableSchema) -> R
         ))
         .with_fix("Set `primary_key: [col, ...]` on the stream, or use `mode: append`."));
     }
+    resolve_deletes(&mut resolution, overrides, table)?;
     Ok(resolution)
+}
+
+/// Settles how rows gone at the source are found. A setting that cannot hold
+/// is an error: whoever wrote it would go on trusting the table.
+fn resolve_deletes(resolution: &mut Resolution, overrides: &Overrides, table: &TableSchema) -> Result<()> {
+    let refuse = |why: String, fix: &str| Err(HaulError::validation(why).with_fix(fix));
+    let name = table.qualified_name();
+    if overrides.detect_deletes == Some(DetectDeletes::Never) {
+        if overrides.write == Some(WriteMode::Replace) {
+            return refuse(
+                format!("{name} has `write: replace`, which marks deleted rows, and `detect_deletes: never`"),
+                "Keep one: `write: merge` with `detect_deletes: never` leaves rows gone at the source as they are.",
+            );
+        }
+        if resolution.write == WriteMode::Replace {
+            resolution.write = WriteMode::Merge;
+        }
+        resolution.marks_deleted = false;
+        return Ok(());
+    }
+    let cursor = matches!(resolution.sync, ResolvedSyncMode::Cursor { .. });
+    match (resolution.write, overrides.detect_deletes) {
+        // Reading everything finds them.
+        (WriteMode::Replace, _) => Ok(()),
+        (WriteMode::Merge, set) if cursor && table.lists_keys => {
+            resolution.list_keys_every_seconds = match set {
+                Some(DetectDeletes::Every(seconds)) => Some(seconds),
+                _ => default_key_listing(table),
+            };
+            Ok(())
+        }
+        (_, None) => Ok(()),
+        (WriteMode::Append, _) => refuse(
+            format!("{name} only appends, so its rows are never marked as deleted"),
+            "Take `detect_deletes` off the stream, or use `mode: incremental`.",
+        ),
+        (WriteMode::Merge, _) if cursor => refuse(
+            format!("this source cannot list the keys {name} has, which `detect_deletes` needs"),
+            "Use `full_refresh_every: 24h`, which reads the whole table to find deleted rows.",
+        ),
+        (WriteMode::Merge, _) => refuse(
+            format!("{name} has `write: merge`, which leaves rows gone at the source as they are"),
+            "Take `write: merge` off the stream: a full refresh then marks them on every run.",
+        ),
+    }
+}
+
+impl Resolution {
+    /// How often rows gone at the source are marked as deleted, in seconds, by
+    /// whichever way comes first. 0 is on every run, None is never.
+    pub fn deletes_every_seconds(&self) -> Option<u64> {
+        if !self.marks_deleted {
+            return None;
+        }
+        match (self.write, &self.sync) {
+            (WriteMode::Append, _) | (WriteMode::Merge, ResolvedSyncMode::FullRefresh) => None,
+            (WriteMode::Replace, ResolvedSyncMode::FullRefresh) => Some(0),
+            _ => [self.list_keys_every_seconds, self.full_refresh_every_seconds]
+                .into_iter()
+                .flatten()
+                .min(),
+        }
+    }
+}
+
+/// Whether something done this often is due again. A twentieth early counts: a
+/// daily run starts some seconds sooner or later each day, and one that starts
+/// sooner must not put it off by another day.
+fn is_due(every_seconds: u64, last: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    let enough = i64::try_from(every_seconds - every_seconds / 20).unwrap_or(i64::MAX);
+    last.is_none_or(|last| (now - last).num_seconds() >= enough)
 }
 
 fn choose_auto(table: &TableSchema) -> Resolution {
@@ -203,6 +355,8 @@ fn choose_auto(table: &TableSchema) -> Resolution {
             write: hinted_write.unwrap_or(WriteMode::Replace),
             reason: "no primary key, so rows are keyed by a surrogate hash".into(),
             full_refresh_every_seconds: None,
+            list_keys_every_seconds: None,
+            marks_deleted: true,
             replaces_on_load: false,
             warnings: vec!["a surrogate id column will be added".into()],
         };
@@ -242,6 +396,8 @@ fn choose_auto(table: &TableSchema) -> Resolution {
                 write: hinted_write.unwrap_or(WriteMode::Merge),
                 reason,
                 full_refresh_every_seconds: full_every,
+                list_keys_every_seconds: None,
+                marks_deleted: true,
                 replaces_on_load: false,
                 warnings,
             }
@@ -254,6 +410,8 @@ fn choose_auto(table: &TableSchema) -> Resolution {
             },
             reason: "auto: no cursor candidate, so the table is re-read every run".into(),
             full_refresh_every_seconds: None,
+            list_keys_every_seconds: None,
+            marks_deleted: true,
             replaces_on_load: false,
             warnings: vec![],
         },
@@ -296,6 +454,8 @@ fn cursor_resolution(
         write,
         reason: reason.into(),
         full_refresh_every_seconds: table.hints.full_refresh_every_seconds,
+        list_keys_every_seconds: None,
+        marks_deleted: true,
         replaces_on_load: false,
         warnings,
     })
@@ -308,6 +468,9 @@ pub struct RunDecision {
     pub full_read: bool,
     /// Write mode for this run. A due full refresh or a preview can change the resolved one.
     pub write: WriteMode,
+    /// List every key the source has along with the new rows, to find the ones
+    /// that are gone.
+    pub lists_keys: bool,
     /// Why, for the run report.
     pub reason: &'static str,
 }
@@ -315,7 +478,8 @@ pub struct RunDecision {
 /// Decides between an incremental read and a full one. A cursor stream reads
 /// everything on its first run and whenever its periodic full refresh is due;
 /// a due full refresh writes with `replace` so rows gone at the source are
-/// soft-deleted. Previews never replace, because they read a slice.
+/// soft-deleted. In between, an incremental read lists the source's keys when
+/// that is due. Previews do neither, because they read a slice.
 pub fn decide_run(resolution: &Resolution, state: &StreamState, now: DateTime<Utc>, preview: bool) -> RunDecision {
     let guard = |write: WriteMode| {
         if preview && write == WriteMode::Replace {
@@ -328,40 +492,49 @@ pub fn decide_run(resolution: &Resolution, state: &StreamState, now: DateTime<Ut
         ResolvedSyncMode::FullRefresh => RunDecision {
             full_read: true,
             write: guard(resolution.write),
+            lists_keys: false,
             reason: "full refresh",
         },
         ResolvedSyncMode::Cursor { .. } => {
-            let due = resolution.full_refresh_every_seconds.is_some_and(|every| {
-                state
-                    .last_full_refresh_at
-                    .is_none_or(|last| (now - last).num_seconds() >= i64::try_from(every).unwrap_or(i64::MAX))
-            });
+            let due = resolution
+                .full_refresh_every_seconds
+                .is_some_and(|every| is_due(every, state.last_full_refresh_at, now));
             // A full read soft-deletes what it did not see, unless rows are
-            // only ever appended.
+            // only ever appended, or never marked.
             let full_write = match resolution.write {
                 WriteMode::Append => WriteMode::Append,
-                _ => WriteMode::Replace,
+                _ if resolution.marks_deleted => WriteMode::Replace,
+                write => write,
             };
             if state.cursor.is_none() {
+                // Rows landed before and none had a cursor value yet, so this
+                // is not the first load, and is as good as a list of keys.
+                let again = state.last_run_at.is_some() && resolution.list_keys_every_seconds.is_some();
                 RunDecision {
                     full_read: true,
-                    write: guard(if due || resolution.replaces_on_load {
+                    write: guard(if due || resolution.replaces_on_load || again {
                         full_write
                     } else {
                         resolution.write
                     }),
+                    lists_keys: false,
                     reason: "initial load",
                 }
             } else if due {
                 RunDecision {
                     full_read: true,
                     write: guard(full_write),
+                    lists_keys: false,
                     reason: "periodic full refresh",
                 }
             } else {
                 RunDecision {
                     full_read: false,
                     write: guard(resolution.write),
+                    lists_keys: !preview
+                        && resolution
+                            .list_keys_every_seconds
+                            .is_some_and(|every| is_due(every, state.deletes_checked_at, now)),
                     reason: "incremental",
                 }
             }
@@ -503,6 +676,8 @@ mod tests {
             write: WriteMode::Merge,
             reason: String::new(),
             full_refresh_every_seconds: seconds,
+            list_keys_every_seconds: None,
+            marks_deleted: true,
             replaces_on_load: false,
             warnings: vec![],
         }
@@ -552,5 +727,114 @@ mod tests {
         assert!(due.full_read);
         assert_eq!(due.write, WriteMode::Replace);
         assert_eq!(decide_run(&r, &stale, now, true).write, WriteMode::Merge);
+    }
+
+    fn listed(rows: Option<i64>, bytes: i64, kind: TableKind) -> TableSchema {
+        let mut t = table(&["id"], &[("updated_at", CursorKind::Timestamp, true)]);
+        (t.estimated_rows, t.estimated_bytes, t.kind, t.lists_keys) = (rows, Some(bytes), kind, true);
+        t
+    }
+
+    fn detect(detect_deletes: DetectDeletes, write: Option<WriteMode>) -> Overrides {
+        Overrides {
+            write,
+            detect_deletes: Some(detect_deletes),
+            ..Overrides::default()
+        }
+    }
+
+    #[test]
+    fn keys_are_listed_on_every_run_of_a_small_table_and_daily_for_a_large_one() {
+        let every = |t: &TableSchema| resolve(&SyncMode::Auto, &none(), t).unwrap().deletes_every_seconds();
+        let (table, parts, view) = (TableKind::Table, TableKind::Partitioned, TableKind::View);
+        assert_eq!(every(&listed(Some(100_000), 0, table)), Some(0));
+        assert_eq!(every(&listed(Some(100_001), 0, table)), Some(DAY));
+        assert_eq!(every(&listed(None, 8192, table)), Some(0), "never counted, and small");
+        assert_eq!(
+            every(&listed(Some(0), 1 << 30, table)),
+            Some(DAY),
+            "0 is Postgres 13 for unknown"
+        );
+        assert_eq!(every(&listed(None, 0, parts)), Some(DAY), "its parts hold the rows");
+        assert_eq!(every(&listed(Some(5), 0, view)), None);
+        let mut other = listed(Some(5), 0, table);
+        other.lists_keys = false;
+        assert_eq!(every(&other), None);
+    }
+
+    #[test]
+    fn detect_deletes_wins_and_never_holds_for_full_reads_too() {
+        let t = listed(Some(5), 0, TableKind::Table);
+        let hourly = resolve(&SyncMode::Auto, &detect(DetectDeletes::Every(3600), None), &t).unwrap();
+        assert_eq!(hourly.list_keys_every_seconds, Some(3600));
+
+        let mut never = detect(DetectDeletes::Never, None);
+        never.full_refresh_every_seconds = Some(60);
+        let never = resolve(&SyncMode::Auto, &never, &t).unwrap();
+        assert_eq!(never.deletes_every_seconds(), None);
+        let due = decide_run(&never, &StreamState::default(), Utc::now(), false);
+        assert_eq!(
+            (due.full_read, due.write),
+            (true, WriteMode::Merge),
+            "reads it all and marks nothing"
+        );
+        let whole = resolve(&SyncMode::FullRefresh, &detect(DetectDeletes::Never, None), &t).unwrap();
+        assert_eq!(whole.write, WriteMode::Merge);
+    }
+
+    #[test]
+    fn a_detect_deletes_that_cannot_hold_is_an_error() {
+        let t = listed(Some(5), 0, TableKind::Table);
+        let mut api = t.clone();
+        api.lists_keys = false;
+        let hourly = DetectDeletes::Every(3600);
+        let append = SyncMode::Append {
+            cursor: "updated_at".into(),
+            lookback_seconds: 0,
+        };
+        for (mode, overrides, table, fix) in [
+            (&append, detect(hourly, None), &t, "mode: incremental"),
+            (&SyncMode::Auto, detect(hourly, None), &api, "full_refresh_every"),
+            (
+                &SyncMode::FullRefresh,
+                detect(hourly, Some(WriteMode::Merge)),
+                &t,
+                "write: merge",
+            ),
+            (
+                &SyncMode::Auto,
+                detect(DetectDeletes::Never, Some(WriteMode::Replace)),
+                &t,
+                "Keep one",
+            ),
+        ] {
+            let error = resolve(mode, &overrides, table).unwrap_err();
+            assert!(error.fix.as_deref().unwrap().contains(fix), "{error:?}");
+        }
+        let whole = resolve(&SyncMode::FullRefresh, &detect(hourly, None), &t).unwrap();
+        assert_eq!(whole.deletes_every_seconds(), Some(0), "every run is often enough");
+    }
+
+    #[test]
+    fn a_daily_check_is_not_put_off_by_a_run_that_starts_a_little_early() {
+        let mut r = cursor_resolution_every(None);
+        r.list_keys_every_seconds = Some(DAY);
+        let now = Utc::now();
+        let lists = |ago: Option<i64>, preview| {
+            let state = StreamState {
+                cursor: Some(CursorValue::Integer(1)),
+                deletes_checked_at: ago.map(|seconds| now - chrono::Duration::seconds(seconds)),
+                ..Default::default()
+            };
+            decide_run(&r, &state, now, preview).lists_keys
+        };
+        assert!(lists(None, false), "never checked");
+        assert!(lists(Some(86_390), false));
+        assert!(!lists(Some(3600), false));
+        assert!(!lists(None, true), "a preview marks nothing");
+        assert!(
+            !decide_run(&r, &StreamState::default(), now, false).lists_keys,
+            "a full read needs no list"
+        );
     }
 }

@@ -134,6 +134,7 @@ fn motherduck_round_trip() {
         cursor: Some(CursorValue::Integer(19_999)),
         last_run_at: Some(Utc::now()),
         last_full_refresh_at: Some(Utc::now()),
+        deletes_checked_at: None,
         rows_moved_total: 20_000,
         runs: 1,
         last_attempt_at: Some(Utc::now()),
@@ -172,6 +173,18 @@ fn motherduck_round_trip() {
     let summary = writer.commit(None).unwrap().remove(0);
     assert_eq!(summary.columns_added, vec!["tier"]);
     assert_eq!(summary.rows_written, 2);
+
+    // Every key but 500 of them: the keys are compared here, and only the ones
+    // that are gone go up. 20,001 is at the source and not in the table.
+    let mut writer = open_stream(&dest, tables, WriteMode::Merge, "run3");
+    let listed = Schema::new(vec![Field::new("id", DataType::Int64, false)]);
+    let ids = Int64Array::from_iter_values((500..=20_001).collect::<Vec<i64>>());
+    writer
+        .write_keys(&RecordBatch::try_new(Arc::new(listed), vec![Arc::new(ids)]).unwrap())
+        .unwrap();
+    assert_eq!(writer.compare_keys().unwrap(), 1);
+    assert_eq!(writer.next_missing_keys(10).unwrap().unwrap().num_rows(), 1);
+    assert_eq!(writer.commit(None).unwrap()[0].rows_soft_deleted, 500);
 
     let loaded = dest.state().unwrap().load("app_to_md").unwrap();
     assert_eq!(

@@ -9,14 +9,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use arrow::record_batch::RecordBatch;
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use haul_core::batch::{max_cursor, stamp_system_columns};
 use haul_core::config::{PipelineConfig, resolve_placeholders};
-use haul_core::destination::{Destination, DestinationTable, StateUpdate, StreamTarget};
+use haul_core::destination::{Destination, DestinationTable, StateUpdate, StreamTarget, StreamWriter};
 use haul_core::error::{HaulError, Result};
 use haul_core::mapping::ColumnMapper;
-use haul_core::source::{ReadRequest, Source};
+use haul_core::source::{KeyStream, ReadRequest, Source, SourceBatch};
 use haul_core::state::{CursorValue, PipelineState, StateBackend, StateStore, StreamState};
 use haul_core::sync::{RunDecision, WriteMode, decide_run};
 use serde::Serialize;
@@ -101,6 +102,13 @@ pub struct StreamResult {
     pub rows_written: u64,
     /// Rows soft-deleted across the root and its child tables.
     pub rows_soft_deleted: u64,
+    /// Whether this run knew every key the source has, so each row that is gone
+    /// there is marked as deleted by now.
+    pub deletes_checked: bool,
+    /// Rows the source had and the table did not, found by that check and read
+    /// by key: ones saved with a cursor value the stream was already past.
+    #[serde(skip_serializing_if = "is_none")]
+    pub rows_recovered: u64,
     /// Batches received from the source, root and child tables together.
     pub batches: u64,
     /// The saved cursor this run read past. None when it read everything.
@@ -118,6 +126,10 @@ pub struct StreamResult {
     /// dropped. Nothing from the tries before it landed.
     #[serde(skip_serializing_if = "is_zero")]
     pub retries: usize,
+    /// What went wrong without stopping the stream, such as a check for deleted
+    /// rows the source refused.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// Why the stream failed, with a fix. None unless `status` is `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<HaulError>,
@@ -125,6 +137,10 @@ pub struct StreamResult {
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+
+fn is_none(rows: &u64) -> bool {
+    *rows == 0
 }
 
 /// What one run of a pipeline did, stream by stream; the document `haul sync`
@@ -313,6 +329,8 @@ impl Run<'_> {
             rows_read: 0,
             rows_written: 0,
             rows_soft_deleted: 0,
+            deletes_checked: false,
+            rows_recovered: 0,
             batches: 0,
             cursor_from: if decision.full_read {
                 None
@@ -323,6 +341,7 @@ impl Run<'_> {
             tables: vec![],
             duration_ms: 0,
             retries: 0,
+            warnings: vec![],
             error: None,
         };
         let refused = stream.takes_over.as_ref().and_then(|t| t.refused.as_ref());
@@ -441,6 +460,9 @@ struct TableSink {
     mapper: ColumnMapper,
 }
 
+/// Keys looked up at the source in one query.
+const LOOKED_UP: usize = 50_000;
+
 /// One try at a stream.
 struct StreamRun<'a> {
     run: &'a Run<'a>,
@@ -495,44 +517,48 @@ impl StreamRun<'_> {
             row_limit: self.run.options.limit,
             now: self.run.started_at,
         };
-        let mut batches = self.run.source.read(request).await?;
+        let (mut batches, keys) = if self.decision.lists_keys {
+            let (rows, keys) = self.run.source.read_with_keys(request).await?;
+            (rows, Some(keys))
+        } else {
+            (self.run.source.read(request).await?, None)
+        };
 
         let cursor_column = self.stream.resolution.sync.cursor_column().map(str::to_string);
         let mut cursor_seen: Option<CursorValue> = None;
 
         while let Some(item) = batches.next().await {
             let item = item?;
-            let (sink_index, sink) = index
-                .get(&item.table)
-                .and_then(|&i| Some((i, sinks.get_mut(i)?)))
-                .ok_or_else(|| {
-                    HaulError::internal(format!(
-                        "source produced rows for {} while reading {}",
-                        item.table, self.stream.stream
-                    ))
-                })?;
-            let is_root = sink_index == 0;
-            if is_root {
-                if let Some(column) = &cursor_column
-                    && item.batch.schema().index_of(column).is_ok()
-                    && let Some(value) = max_cursor(&item.batch, column)?
-                {
-                    cursor_seen = Some(match cursor_seen.take() {
-                        Some(current) => current.max(value),
-                        None => value,
-                    });
-                }
-                result.rows_read += item.batch.num_rows() as u64;
+            // Read from the batch as the source sent it, before selection.
+            if item.table == self.stream.root.source
+                && let Some(column) = &cursor_column
+                && item.batch.schema().index_of(column).is_ok()
+                && let Some(value) = max_cursor(&item.batch, column)?
+            {
+                cursor_seen = Some(match cursor_seen.take() {
+                    Some(current) => current.max(value),
+                    None => value,
+                });
             }
-            // Selection runs on source names, after the cursor was read from
-            // the batch as the source sent it.
-            let selected = sink.plan.selection.project(&item.batch, self.run.salt)?;
-            let mapped = sink.mapper.map_batch(&selected)?;
-            let dest: &DestinationTable = &sink.plan.destination_table;
-            let stamped = stamp_system_columns(&mapped, &dest.system, self.run.started_at, false, dest.has_surrogate)?;
-            result.batches += 1;
-            tokio::task::block_in_place(|| writer.write(sink_index, &stamped))?;
+            self.stage(&item, &index, &mut sinks, writer.as_mut(), result)?;
         }
+
+        // The rows are read, and land whether or not the check works: a source
+        // that refuses it, or takes too long, must not hold back what is new.
+        result.deletes_checked = match keys {
+            None => self.read_all_there_is(previous),
+            Some(keys) => match self
+                .find_deletes(keys, &index, &mut sinks, writer.as_mut(), result)
+                .await
+            {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!(stream = %self.stream.stream, error = %e, "the check for deleted rows did not finish");
+                    result.warnings.push(e.message);
+                    false
+                }
+            },
+        };
 
         let cursor_to = match (previous.cursor.clone(), cursor_seen) {
             (Some(prev), Some(seen)) => Some(prev.max(seen)),
@@ -545,6 +571,11 @@ impl StreamRun<'_> {
                 Some(self.run.started_at)
             } else {
                 previous.last_full_refresh_at
+            },
+            deletes_checked_at: if result.deletes_checked {
+                Some(self.run.started_at)
+            } else {
+                previous.deletes_checked_at
             },
             rows_moved_total: previous.rows_moved_total + result.rows_read,
             runs: previous.runs + 1,
@@ -576,5 +607,115 @@ impl StreamRun<'_> {
         }
         result.cursor_to = cursor_to;
         Ok(new_state)
+    }
+
+    /// Gives one batch to the writer, as its table holds it: selected, renamed
+    /// and stamped.
+    fn stage(
+        &self,
+        item: &SourceBatch,
+        index: &HashMap<String, usize>,
+        sinks: &mut [TableSink],
+        writer: &mut dyn StreamWriter,
+        result: &mut StreamResult,
+    ) -> Result<()> {
+        let (sink_index, sink) = index
+            .get(&item.table)
+            .and_then(|&i| Some((i, sinks.get_mut(i)?)))
+            .ok_or_else(|| {
+                HaulError::internal(format!(
+                    "source produced rows for {} while reading {}",
+                    item.table, self.stream.stream
+                ))
+            })?;
+        if sink_index == 0 {
+            result.rows_read += item.batch.num_rows() as u64;
+        }
+        let mapped = self.as_landed(sink, &item.batch)?;
+        let dest: &DestinationTable = &sink.plan.destination_table;
+        let stamped = stamp_system_columns(&mapped, &dest.system, self.run.started_at, false, dest.has_surrogate)?;
+        result.batches += 1;
+        tokio::task::block_in_place(|| writer.write(sink_index, &stamped))
+    }
+
+    /// Whether a run that lists no keys leaves no row unmarked that is gone:
+    /// it marked them itself, or no row was there before its own.
+    fn read_all_there_is(&self, previous: &StreamState) -> bool {
+        let first = previous.last_run_at.is_none() && self.stream.takes_over.as_ref().is_none_or(|t| t.rows == 0);
+        self.decision.full_read
+            && !self.run.options.is_preview()
+            && match self.decision.write {
+                WriteMode::Replace => true,
+                WriteMode::Merge => first && self.stream.resolution.marks_deleted,
+                WriteMode::Append => false,
+            }
+    }
+
+    /// The columns that land, hashed where the stream says so, under the names
+    /// they land with. Selection runs on source names.
+    fn as_landed(&self, sink: &mut TableSink, batch: &RecordBatch) -> Result<RecordBatch> {
+        let selected = sink.plan.selection.project(batch, self.run.salt)?;
+        sink.mapper.map_batch(&selected)
+    }
+
+    /// Compares every key the source has with the table. Rows the source no
+    /// longer has are marked at commit. Rows it has and the table does not were
+    /// saved with a cursor value the stream had already passed, by a transaction
+    /// that took long to commit or a restored backup: they are read now.
+    async fn find_deletes(
+        &self,
+        mut keys: KeyStream,
+        index: &HashMap<String, usize>,
+        sinks: &mut [TableSink],
+        writer: &mut dyn StreamWriter,
+        result: &mut StreamResult,
+    ) -> Result<()> {
+        let unfinished = |what: &str, e: HaulError| {
+            let again = "The next run tries again.";
+            HaulError::extract(format!("{what}: {}. {again}", e.message.trim_end_matches('.')))
+        };
+        let not_looked = |e| unfinished("deleted rows were not looked for, and the rows read landed", e);
+        let mut whole = false;
+        while let Some(batch) = keys.next().await {
+            let batch = batch.map_err(not_looked)?;
+            whole = batch.num_rows() == 0;
+            let root = sinks
+                .first_mut()
+                .ok_or_else(|| HaulError::internal("a stream has no root table"))?;
+            let landed = self.as_landed(root, &batch).map_err(not_looked)?;
+            tokio::task::block_in_place(|| writer.write_keys(&landed)).map_err(not_looked)?;
+        }
+        if !whole {
+            return Err(not_looked(HaulError::internal(
+                "the source's list of keys was cut short",
+            )));
+        }
+        let missing = tokio::task::block_in_place(|| writer.compare_keys()).map_err(not_looked)?;
+        if missing == 0 {
+            return Ok(());
+        }
+        let not_read = |e| unfinished("rows the table does not have yet were found and not read", e);
+        let root = &self.stream.root;
+        if root.table.primary_key.iter().any(|k| root.selection.hashes(k)) {
+            result.warnings.push(format!(
+                "rows at the source that are not in the table: {missing}. Their key is hashed, so they cannot be looked up. A run with `mode: full_refresh` lands them"
+            ));
+            return Ok(());
+        }
+        while let Some(keys) = tokio::task::block_in_place(|| writer.next_missing_keys(LOOKED_UP)).map_err(not_read)? {
+            let options = &self.run.pipeline.read;
+            let mut rows = self
+                .run
+                .source
+                .read_rows(&root.table, keys, options)
+                .await
+                .map_err(not_read)?;
+            while let Some(item) = rows.next().await {
+                let item = item.map_err(not_read)?;
+                result.rows_recovered += item.batch.num_rows() as u64;
+                self.stage(&item, index, sinks, writer, result)?;
+            }
+        }
+        Ok(())
     }
 }

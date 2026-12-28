@@ -488,3 +488,186 @@ async fn a_split_read_sees_the_table_as_it_was_at_one_moment() {
     admin.batch_execute(&format!("DROP TABLE {name}")).await.unwrap();
     assert_eq!(seen, rows, "each row once, as it was when the read began");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_and_keys_are_of_one_moment() {
+    let name = format!("haul_keys_{}", std::process::id());
+    let Some((source, admin)) = named(&name).await else {
+        return;
+    };
+    admin
+        .batch_execute(&format!(
+            "CREATE TABLE {name} (id int PRIMARY KEY, version int NOT NULL);
+             INSERT INTO {name} SELECT g, g FROM generate_series(1, 5000) g;"
+        ))
+        .await
+        .unwrap();
+    let options = ReadOptions {
+        batch_rows: 100,
+        ..Default::default()
+    };
+    let mut request = whole_table(&source, &name, options).await;
+    request.mode = ResolvedSyncMode::Cursor {
+        column: "version".into(),
+        kind: CursorKind::Integer,
+        lookback_seconds: 0,
+    };
+    request.state.cursor = Some(CursorValue::Integer(1000));
+    let (mut rows, mut keys) = source.read_with_keys(request).await.unwrap();
+    let mut read = rows.next().await.unwrap().unwrap().batch.num_rows();
+    // The rows are still being read, so the list of keys has not begun.
+    admin
+        .batch_execute(&format!(
+            "DELETE FROM {name} WHERE id > 10; INSERT INTO {name} VALUES (9000, 9000);"
+        ))
+        .await
+        .unwrap();
+    while let Some(item) = rows.next().await {
+        read += item.unwrap().batch.num_rows();
+    }
+    let mut listed = vec![];
+    while let Some(batch) = keys.next().await {
+        listed.push(batch.unwrap().num_rows());
+    }
+    admin.batch_execute(&format!("DROP TABLE {name}")).await.unwrap();
+    assert_eq!((read, listed.iter().sum::<usize>()), (4000, 5000));
+    assert_eq!(listed.last(), Some(&0), "the end of the list says so");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn any_primary_key_can_be_listed_and_looked_up() {
+    let name = format!("haul_lookup_{}", std::process::id());
+    let Some((source, admin)) = named(&name).await else {
+        return;
+    };
+    // One table per type, and one with a key of them all. Values are picked to
+    // break a careless round trip through text.
+    let types = [
+        ("smallint", "(g - 3)::smallint"),
+        ("bigint", "9007199254740993 + g"),
+        ("numeric(12,4)", "g / 8.0"),
+        ("numeric", "10 ^ -g"),
+        ("double precision", "0.1::float8 + g"),
+        ("real", "0.1::real * g"),
+        ("boolean", "g % 2 = 0"),
+        (
+            "text",
+            "case g when 1 then '' when 2 then 'NULL' when 3 then 'it''s {a,\"b\"}' else E'a\\\\b\\n' || g end",
+        ),
+        ("character(5)", "'a' || g"),
+        ("uuid", "md5(g::text)::uuid"),
+        ("date", "date '0001-01-01' + g * 400000"),
+        ("time", "time '23:59:59.999999' - g * interval '1 microsecond'"),
+        (
+            "timestamp",
+            "timestamp '1969-12-31 23:59:59.999999' - g * interval '1 microsecond'",
+        ),
+        (
+            "timestamptz",
+            "timestamptz '2026-03-29 01:59:59.123456+01' + g * interval '1 hour'",
+        ),
+        ("interval", "g * interval '1 month 1.5 seconds'"),
+        ("money", "(g * 1234.56)::numeric::money"),
+        ("bytea", "decode(lpad(to_hex(g * 255), 6, '0'), 'hex')"),
+        ("jsonb", "jsonb_build_object('b', g, 'a', 'x')"),
+        ("integer[]", "array[g, null, 3]"),
+        ("inet", "'10.0.0.0'::inet + g"),
+        ("int4range", "int4range(g, g + 5)"),
+        (r#""Odd ""type""#, r#"(array['it''s', 'B', 'c d']::"Odd ""type"[])[g]"#),
+    ];
+    admin
+        .batch_execute(r#"DROP TYPE IF EXISTS "Odd ""type"; CREATE TYPE "Odd ""type" AS ENUM ('it''s', 'B', 'c d');"#)
+        .await
+        .unwrap();
+    let mut tables: Vec<(String, String)> = types
+        .iter()
+        .enumerate()
+        .map(|(i, (ty, value))| {
+            let table = format!("{name}_{i}");
+            let rows = if *ty == "boolean" { 2 } else { 3 };
+            let sql = format!(
+                r#"CREATE TABLE {table} ("the ""key" {ty} PRIMARY KEY, n int);
+                   INSERT INTO {table} SELECT {value}, g FROM generate_series(1, {rows}) g;"#
+            );
+            (table, sql)
+        })
+        .collect();
+    let columns: Vec<String> = types
+        .iter()
+        .enumerate()
+        .map(|(i, (ty, _))| format!("k{i} {ty}"))
+        .collect();
+    let names: Vec<String> = (0..types.len()).rev().map(|i| format!("k{i}")).collect();
+    let values: Vec<&str> = types.iter().map(|(_, value)| *value).collect();
+    tables.push((
+        format!("{name}_all"),
+        format!(
+            "CREATE TABLE {name}_all ({}, n int, PRIMARY KEY ({}));
+             INSERT INTO {name}_all SELECT {}, g FROM generate_series(1, 3) g;",
+            columns.join(", "),
+            names.join(", "),
+            values.join(", ")
+        ),
+    ));
+    for (_, sql) in &tables {
+        admin
+            .batch_execute(sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
+
+    let catalog = source.discover().await.unwrap();
+    for (table, _) in &tables {
+        let schema = catalog.find("public", table).unwrap().clone();
+        let kind = schema.columns[0].source_type.clone();
+        let request = ReadRequest {
+            table: schema.clone(),
+            children: vec![],
+            mode: ResolvedSyncMode::FullRefresh,
+            state: StreamState::default(),
+            options: ReadOptions::default(),
+            row_limit: None,
+            now: chrono::Utc::now(),
+        };
+        let (mut rows, mut keys) = source.read_with_keys(request).await.unwrap();
+        let all = rows
+            .next()
+            .await
+            .unwrap()
+            .unwrap_or_else(|e| panic!("{kind}: {e:?}"))
+            .batch;
+        let keys = keys.next().await.unwrap().unwrap();
+        assert_eq!(keys.num_columns(), schema.primary_key.len(), "{kind}");
+        assert_eq!(keys.schema().field(0).name(), &schema.primary_key[0], "{kind}");
+
+        // Every key finds its own row and no other.
+        for i in 0..keys.num_rows() {
+            let mut found = source
+                .read_rows(&schema, keys.slice(i, 1), &ReadOptions::default())
+                .await
+                .unwrap();
+            let row = found
+                .next()
+                .await
+                .unwrap_or_else(|| panic!("{kind}: key {i} was not found"))
+                .unwrap_or_else(|e| panic!("{kind}: {e:?}"));
+            let mut key_columns = vec![];
+            for column in &schema.primary_key {
+                key_columns.push(row.batch.schema().index_of(column).unwrap());
+            }
+            assert_eq!(
+                row.batch.project(&key_columns).unwrap().columns(),
+                keys.slice(i, 1).columns(),
+                "{kind}"
+            );
+        }
+        let mut found = source.read_rows(&schema, keys, &ReadOptions::default()).await.unwrap();
+        assert_eq!(
+            found.next().await.unwrap().unwrap().batch.num_rows(),
+            all.num_rows(),
+            "{kind}"
+        );
+        admin.batch_execute(&format!("DROP TABLE {table}")).await.unwrap();
+    }
+    admin.batch_execute(r#"DROP TYPE "Odd ""type""#).await.unwrap();
+}

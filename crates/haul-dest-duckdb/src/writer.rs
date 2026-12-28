@@ -7,6 +7,8 @@
 //! keys followed by an insert of the newest staged row per key, which is how
 //! warehouses without enforced keys behave and keeps every table alterable.
 
+mod keys;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -21,6 +23,7 @@ use haul_core::sync::WriteMode;
 use haul_core::types::{self, CanonicalType};
 use indexmap::IndexMap;
 
+use self::keys::KeyCheck;
 use crate::catalog::{ColumnEntry, TableEntry, WarehouseCatalog};
 use crate::types::{cast_expression, duckdb_type, staging_type};
 use crate::{Layout, STAGING_SCHEMA, WriteLock, literal, quote, state};
@@ -38,6 +41,8 @@ pub(crate) struct DuckDbStreamWriter {
     source: String,
     source_description: Option<String>,
     tables: Vec<TableStage>,
+    /// The source's keys for the root table, in a run that lists them.
+    keys: Option<KeyCheck>,
 }
 
 impl DuckDbStreamWriter {
@@ -74,7 +79,14 @@ impl DuckDbStreamWriter {
             source: target.source.to_string(),
             source_description: target.source_description.map(str::to_string),
             tables: stages,
+            keys: None,
         })
+    }
+
+    fn root(&self) -> Result<&TableStage> {
+        self.tables
+            .first()
+            .ok_or_else(|| HaulError::internal("a stream has no root table"))
     }
 
     fn exec_batch(&self, sql: &str, what: &str) -> Result<()> {
@@ -96,6 +108,36 @@ impl StreamWriter for DuckDbStreamWriter {
         stage.write(&self.conn, &self.layout, batch)
     }
 
+    fn write_keys(&mut self, batch: &RecordBatch) -> Result<()> {
+        let mut keys = match self.keys.take() {
+            Some(keys) => keys,
+            None => KeyCheck::begin(&self.conn, &self.layout, self.root()?)?,
+        };
+        let written = keys.write(&self.conn, self.root()?, batch);
+        self.keys = Some(keys);
+        written
+    }
+
+    fn compare_keys(&mut self) -> Result<u64> {
+        // A source that has no rows still says so, with an empty batch.
+        let mut keys = self
+            .keys
+            .take()
+            .ok_or_else(|| HaulError::internal("the source ended before it listed any keys"))?;
+        let missing = keys.compare(&self.conn, &self.layout, self.root()?);
+        self.keys = Some(keys);
+        missing
+    }
+
+    fn next_missing_keys(&mut self, limit: usize) -> Result<Option<RecordBatch>> {
+        let Some(mut keys) = self.keys.take() else {
+            return Ok(None);
+        };
+        let next = keys.next_missing(&self.conn, self.root()?, limit);
+        self.keys = Some(keys);
+        next
+    }
+
     fn commit(self: Box<Self>, state: Option<StateUpdate<'_>>) -> Result<Vec<WriteSummary>> {
         let writing = self.writing.clone();
         let _writing = writing.hold();
@@ -105,6 +147,9 @@ impl StreamWriter for DuckDbStreamWriter {
             for table in self.tables.iter().filter(|t| !t.is_noop()) {
                 table.upload(&self.conn, &self.layout)?;
             }
+        }
+        if let Some(keys) = &self.keys {
+            keys.upload(&self.conn, &self.layout, self.root()?)?;
         }
 
         // Documentation that changed rides along in the same transaction.
@@ -132,6 +177,9 @@ impl StreamWriter for DuckDbStreamWriter {
                 } else {
                     table.apply(&self.conn, &self.layout)?
                 });
+            }
+            if let (Some(keys), Some(root)) = (&self.keys, summaries.first_mut()) {
+                root.rows_soft_deleted += keys.mark(&self.conn, &self.layout, self.root()?)?;
             }
             if let Some(update) = &state {
                 state::upsert(&self.conn, &self.state_table, update)?;
@@ -166,6 +214,9 @@ impl Drop for DuckDbStreamWriter {
         let _writing = self.writing.hold();
         for table in &self.tables {
             table.drop_stage(&self.conn, &self.layout);
+        }
+        if let Some(keys) = &self.keys {
+            keys.drop_tables(&self.conn, &self.layout);
         }
     }
 }
@@ -580,18 +631,10 @@ impl TableStage {
                 ),
             )?;
             if self.mode == WriteMode::Replace {
-                let deleted = quote(&self.table.system.deleted);
-                // Marking a row is writing it. A model that asks for the rows
-                // written since it last looked must see this one.
-                let synced = quote(&self.table.system.synced);
-                let now = literal(&self.synced_at.to_rfc3339_opts(SecondsFormat::Micros, false));
-                rows_soft_deleted = self.exec(
+                rows_soft_deleted = self.mark_deleted(
                     conn,
-                    &format!(
-                        "UPDATE {target} t SET {deleted} = true, {synced} = CAST({now} AS TIMESTAMP WITH TIME ZONE) \
-                         WHERE {deleted} IS DISTINCT FROM true \
-                         AND NOT EXISTS (SELECT 1 FROM {stage} s WHERE {key_match})"
-                    ),
+                    layout,
+                    &format!("NOT EXISTS (SELECT 1 FROM {stage} s WHERE {key_match})"),
                 )?;
             }
             inserted
@@ -606,10 +649,28 @@ impl TableStage {
         };
         Ok(WriteSummary {
             rows_written: rows_written as u64,
-            rows_soft_deleted: rows_soft_deleted as u64,
+            rows_soft_deleted,
             columns_added: self.columns_added.clone(),
             columns_widened: self.columns_widened.clone(),
         })
+    }
+
+    /// Marks the live rows `t` of the target that meet a condition. Marking a
+    /// row is writing it: a model that asks for the rows written since it last
+    /// looked must see this one.
+    fn mark_deleted(&self, conn: &Connection, layout: &Layout, condition: &str) -> Result<u64> {
+        let target = self.target(layout);
+        let deleted = quote(&self.table.system.deleted);
+        let synced = quote(&self.table.system.synced);
+        let now = literal(&self.synced_at.to_rfc3339_opts(SecondsFormat::Micros, false));
+        let marked = self.exec(
+            conn,
+            &format!(
+                "UPDATE {target} t SET {deleted} = true, {synced} = CAST({now} AS TIMESTAMP WITH TIME ZONE) \
+                 WHERE {deleted} IS DISTINCT FROM true AND {condition}"
+            ),
+        )?;
+        Ok(marked as u64)
     }
 
     fn exec(&self, conn: &Connection, sql: &str) -> Result<usize> {

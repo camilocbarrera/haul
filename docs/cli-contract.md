@@ -159,6 +159,13 @@ absent when the build filled the table from nothing, as the first one and
 `message` and a `fix` when haul would damage it. A sync fails that stream with
 the same error, and the table is not touched.
 
+`plan` says how rows deleted at the source are found: `deletes_every_seconds` is
+how often, 0 on every run and absent for never, and `lists_keys` whether the next
+run compares keys. In a sync's report each stream has `deletes_checked`,
+`rows_recovered` for rows found behind the cursor, and `warnings` for what went
+wrong without stopping it; the last two are absent when there are none. A warning
+does not change `ok` or the exit code. See `docs/sync-modes.md`.
+
 `diff` compares what each model's file returns with the table in the warehouse,
 or two tables, and writes nothing. It reports `{ ok, same, diffs: [...] }`, each
 with `before`, `after`, `status`, `rows_before`, `rows_after`, `added`,

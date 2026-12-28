@@ -25,7 +25,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use duckdb::{Config, Connection};
 use haul_core::destination::{
-    Destination, ExistingTable, Materialized, ModelLoad, ModelSpec, ModelTarget, Strategy, StreamTarget, StreamWriter,
+    Destination, ExistingTable, Landing, Materialized, ModelLoad, ModelSpec, ModelTarget, Strategy, StreamTarget,
+    StreamWriter,
 };
 use haul_core::error::{HaulError, Result};
 use haul_core::history::RunHistory;
@@ -649,6 +650,10 @@ impl Destination for DuckDbDestination {
             unique_key,
             written_by: self.catalog.writer_of(&conn, schema, name)?,
         }))
+    }
+
+    fn landings(&self) -> Result<Vec<Landing>> {
+        self.state.landings(|| self.history.landings())
     }
 
     fn begin(&self, target: &StreamTarget<'_>) -> Result<Box<dyn StreamWriter>> {

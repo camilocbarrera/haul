@@ -23,7 +23,8 @@ written, and where each one landed. All are implemented and covered by tests in
 
 Requirement 14 changed shape during the build: instead of an id-set compare
 mode, a periodic full read with `replace` soft-deletes whatever disappeared.
-It is one generic engine behavior that also works for Postgres cursor tables.
+It is one generic engine behavior that also works for Postgres cursor tables,
+which compare keys as well (`docs/sync-modes.md`).
 
 Two of these, ordered-walk incremental and map flattening, do not exist in
 Airbyte's manifest today.

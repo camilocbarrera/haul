@@ -41,6 +41,8 @@ minutes, models rebuilt as part of the run.
 
 **Moves data**
 - **Postgres**, any schema: parallel initial loads, then only what changed.
+- **Deleted rows** are noticed between full loads, with nothing to set up in the
+  database ([docs](docs/sync-modes.md#rows-deleted-at-the-source)).
 - **REST APIs from YAML manifests**, tested offline. Clerk, Autumn and PokéAPI
   ship inside the binary: `connector: clerk`, no file to copy
   ([docs](docs/manifest.md)).
