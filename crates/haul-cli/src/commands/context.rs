@@ -9,6 +9,7 @@ use haul_core::config::HaulConfig;
 use haul_core::context::{self, Review, Severity, TableContext, TableKind, WarehouseContext};
 use haul_core::destination::ContextSource;
 use haul_core::error::{HaulError, Result, exit};
+use haul_core::history::{RunFilter, RunRecord};
 use haul_engine::models::{self, Sources};
 use serde::Serialize;
 
@@ -117,6 +118,17 @@ struct PipelineStatus {
     last_synced_at: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     failing: Vec<StreamFailure>,
+    /// Why the last run failed before it read any stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed_to_start: Option<StartFailure>,
+}
+
+/// A pipeline whose last run never reached a stream: a missing or rejected
+/// credential, a source that does not answer.
+#[derive(Serialize)]
+struct StartFailure {
+    last_attempt_at: String,
+    error: String,
 }
 
 /// A stream whose last run did not land, and why.
@@ -144,9 +156,85 @@ struct ModelStatus {
 
 /// Everything a project's warehouse holds right now: what each pipeline landed
 /// and when, and the models built on top. One screen, one JSON document.
+/// How many failures `status` looks back through for pipelines that could not
+/// start. Only the newest of each pipeline counts.
+const RECENT_FAILURES: usize = 200;
+
+/// A pipeline's last run when it failed before reaching a stream. No stream
+/// state records that, so it comes from the run history, and it stands only
+/// until something of the pipeline runs again.
+fn start_failure(name: &str, failures: &[RunRecord], context: &WarehouseContext) -> Option<StartFailure> {
+    let failure = failures
+        .iter()
+        .find(|r| r.pipeline.as_deref() == Some(name) && r.stream.is_none())?;
+    let at = failure.started_at.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let ran_since = context
+        .runs
+        .iter()
+        .filter(|r| r.pipeline == name)
+        .filter_map(|r| r.last_attempt_at.as_ref())
+        .any(|attempt| *attempt > at);
+    (!ran_since).then(|| StartFailure {
+        last_attempt_at: at,
+        error: failure.error.clone().unwrap_or_default(),
+    })
+}
+
+/// `haul history`: what past runs did, newest first.
+pub(crate) fn history(output: &Output, config_path: &Path, target: &ContextTarget, filter: &RunFilter) -> Result<u8> {
+    let opened = open(config_path, target)?;
+    let runs = tokio::task::block_in_place(|| opened.source.runs(filter))?;
+    // Nothing found under a name haul.yaml does not have is a typo, not an
+    // empty history.
+    if runs.is_empty()
+        && let (Some(name), Some(config)) = (&filter.pipeline, &opened.config)
+    {
+        config.pipeline(name)?;
+    }
+    output.emit(&serde_json::json!({ "ok": true, "runs": &runs }), || {
+        if runs.is_empty() {
+            return "no runs recorded yet".to_string();
+        }
+        let count = |n: Option<u64>| n.map_or_else(|| "-".to_string(), |n| n.to_string());
+        let rows: Vec<Vec<String>> = runs
+            .iter()
+            .map(|r| {
+                vec![
+                    r.started_at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                    r.pipeline.clone().unwrap_or_else(|| "models".into()),
+                    match (&r.schema, &r.table) {
+                        (Some(schema), Some(name)) => format!("{schema}.{name}"),
+                        (None, Some(name)) => name.clone(),
+                        _ => "did not start".into(),
+                    },
+                    r.status.clone(),
+                    r.mode.clone().unwrap_or_else(|| "-".into()),
+                    count(r.rows_written),
+                    r.duration_ms.map_or_else(|| "-".into(), |ms| format!("{ms} ms")),
+                    r.error.as_deref().map(|e| shorten(e, 80)).unwrap_or_default(),
+                ]
+            })
+            .collect();
+        table(
+            &[
+                "started", "pipeline", "table", "status", "mode", "rows", "took", "error",
+            ],
+            &rows,
+        )
+    });
+    Ok(exit::OK)
+}
+
 pub(crate) fn status(output: &Output, config_path: &Path, target: &ContextTarget) -> Result<u8> {
     let opened = open(config_path, target)?;
     let context = load_context(&opened)?;
+    let failures = tokio::task::block_in_place(|| {
+        opened.source.runs(&RunFilter {
+            pipeline: None,
+            failed: true,
+            limit: RECENT_FAILURES,
+        })
+    })?;
 
     let mut pipelines: Vec<PipelineStatus> = Vec::new();
     let mut add = |name: &str, schedule: Option<String>| {
@@ -181,6 +269,7 @@ pub(crate) fn status(output: &Output, config_path: &Path, target: &ContextTarget
                     error: r.error.clone().unwrap_or_default(),
                 })
                 .collect(),
+            failed_to_start: start_failure(name, &failures, &context),
         });
     };
     match &opened.config {
@@ -234,6 +323,7 @@ pub(crate) fn status(output: &Output, config_path: &Path, target: &ContextTarget
                     p.tables.to_string(),
                     p.schedule.clone().unwrap_or_else(|| "-".into()),
                     match p.failing.len() {
+                        _ if p.failed_to_start.is_some() => "did not start".to_string(),
                         0 => "ok".to_string(),
                         n => format!("{n} failing"),
                     },
@@ -266,6 +356,12 @@ pub(crate) fn status(output: &Output, config_path: &Path, target: &ContextTarget
         }
         // What to do about it, last, where a reader stops.
         for pipeline in &pipelines {
+            if let Some(failure) = &pipeline.failed_to_start {
+                text.push_str(&format!(
+                    "\n\n{} did not start: {}\n  last tried {}\n  fix: haul doctor",
+                    pipeline.pipeline, failure.error, failure.last_attempt_at,
+                ));
+            }
             for failure in &pipeline.failing {
                 text.push_str(&format!(
                     "\n\n{} / {} failed: {}\n  last tried {}\n  fix: haul sync {}",

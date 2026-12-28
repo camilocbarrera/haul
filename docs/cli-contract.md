@@ -6,9 +6,11 @@ once a command ships.
 ## Output
 
 - JSON on stdout whenever stdout is not a terminal, or `--json` is passed. Every
-  JSON document has an `ok` boolean at the top. Two commands print something
-  other than a haul document, by design: `connector schema` prints the JSON
-  Schema itself, and `completions` prints a shell script.
+  JSON document has one `ok` boolean at the top, and it covers everything the
+  command did: a sync that landed while a model after it failed is `false`. Two
+  commands print something other than a haul document, by design: `connector
+  schema` prints the JSON Schema itself, and `completions` prints a shell
+  script.
 - Human output is for terminals only and may change. JSON shapes only gain
   fields, and `error.code` only gains values.
 - Logs go to stderr: `warn` by default, `-v` for info, `-vv` debug, `-vvv`
@@ -76,6 +78,7 @@ haul build [--select s ...] [--exclude s ...]
 haul models list [--select s ...] [--exclude s ...]
 haul models compile [--select s ...] [--exclude s ...]
 haul status [--destination d | --warehouse md:<db>|file]
+haul history [--pipeline p] [--failed] [--limit N] [--destination d | --warehouse md:<db>|file]
 haul search <words ...> [--limit N] [--destination d | --warehouse md:<db>|file]
 haul describe <table> [--destination d | --warehouse md:<db>|file]
 haul lineage [<table>] [--out <file.html|.md|.mmd|.json>] [--destination d | --warehouse md:<db>|file]
@@ -133,13 +136,15 @@ models built from a source. A selector that matches no model exits 3 with the
 names it could have meant. `models compile` prints the SQL with every `ref()`
 and `source()` resolved and opens no warehouse. See `docs/models.md`.
 
-`status`, `search`, `describe` and `check` open the warehouse read-only and
+`status`, `history`, `search`, `describe` and `check` open the warehouse read-only and
 write nothing, so a read-only token works; `--warehouse` needs no haul.yaml.
 `status` lists every pipeline that lands there with its last sync and the
 streams whose last run failed, and every model with its last build and whether
 a sync has landed since. A failed run records the reason in `_haul.state`
 without moving the cursor or the last sync, so `status` and `state get` can
-report it after the process is gone. `check` exits 1
+report it after the process is gone. A pipeline that failed before it read any
+stream carries `failed_to_start`. `history` prints what past runs did, newest
+first, from `_haul.runs`; previews are not in it. `check` exits 1
 when the query has an error finding. See `docs/context.md`.
 
 `lineage` opens the warehouse the same way and prints one graph: every source,

@@ -539,7 +539,7 @@ pub(crate) async fn run(
         None
     };
     let ok = report.ok && models.as_ref().is_none_or(|m| m.ok);
-    emit_run(output, &report, models.as_ref());
+    emit_run(output, report, models.as_ref());
     Ok(exit::status(ok))
 }
 
@@ -554,7 +554,16 @@ async fn sync(
 ) -> Result<(haul_engine::RunReport, Box<dyn Destination>)> {
     let pipeline = config.pipeline(pipeline_name)?;
     let destination = build_destination(config, &pipeline.destination)?;
-    let (plan, source) = load_plan(config, config_path, pipeline_name, destination.as_ref()).await?;
+    let (plan, source) = match load_plan(config, config_path, pipeline_name, destination.as_ref()).await {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            if !options.is_preview() {
+                let failure = haul_engine::history::not_started(pipeline_name, &error);
+                haul_engine::history::record(destination.as_ref(), &[failure]);
+            }
+            return Err(error);
+        }
+    };
     let files = state_store(config_path);
     let report = haul_engine::run(&plan, pipeline, source.as_ref(), destination.as_ref(), &files, options).await?;
     Ok((report, destination))
@@ -723,21 +732,20 @@ struct Outcome {
     error: Option<HaulError>,
 }
 
-pub(crate) fn emit_run(
-    output: &Output,
-    report: &haul_engine::RunReport,
-    models: Option<&haul_engine::models::ModelsReport>,
-) {
+/// Prints one pipeline's run, and the models rebuilt after it. The report's own
+/// `ok` becomes the document's, covering both: a second `ok` beside it would be
+/// the one parsers keep, and it would answer for the sync alone.
+fn emit_run(output: &Output, mut report: haul_engine::RunReport, models: Option<&haul_engine::models::ModelsReport>) {
     #[derive(Serialize)]
     struct Doc<'a> {
-        ok: bool,
         #[serde(flatten)]
         report: &'a haul_engine::RunReport,
         #[serde(skip_serializing_if = "Option::is_none")]
         models: Option<&'a haul_engine::models::ModelsReport>,
     }
-    let ok = report.ok && models.is_none_or(|m| m.ok);
-    output.emit(&Doc { ok, report, models }, || {
+    report.ok = report.ok && models.is_none_or(|m| m.ok);
+    let report = &report;
+    output.emit(&Doc { report, models }, || {
         let mut rows: Vec<Vec<String>> = Vec::new();
         for s in &report.streams {
             rows.push(vec![

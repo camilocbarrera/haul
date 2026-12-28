@@ -32,6 +32,8 @@ into a warehouse and builds SQL models on top.
   what a table means, where it comes from and whether a query reads it well,
   from any repo with a read-only token, as commands or as MCP tools
   (`haul mcp`).
+- **Run history**: `haul history` says what every run did, from a plain table in
+  your warehouse (`_haul.runs`).
 - **Lineage you can show**: `haul lineage` is one graph of sources, tables and
   models with what is failing or stale: JSON for an agent, a flowchart a pull
   request draws (`--out lineage.md`), or a page to open (`--out lineage.html`,

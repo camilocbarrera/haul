@@ -255,7 +255,7 @@ fn hash(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
 
-fn nullable(value: Option<&str>) -> String {
+pub(crate) fn nullable(value: Option<&str>) -> String {
     value.map(literal).unwrap_or_else(|| "NULL".to_string())
 }
 

@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Instant;
 
+use chrono::{DateTime, Utc};
 use haul_core::config::{HaulConfig, PipelineConfig};
 use haul_core::destination::{ModelSpec, ModelTarget};
 use haul_core::error::{HaulError, Result};
@@ -763,6 +764,8 @@ pub struct ModelResult {
     pub materialized: Materialization,
     /// `ok`, `failed`, or `skipped` when something it depends on failed.
     pub status: &'static str,
+    /// When its build started, UTC.
+    pub started_at: DateTime<Utc>,
     /// Rows in the built table. None for a view, or when the model did not build.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<u64>,
@@ -862,6 +865,7 @@ pub fn run(set: &ModelSet, target: &dyn ModelTarget, select: &[String]) -> Resul
             name: model.name.clone(),
             materialized: model.materialized,
             status: "ok",
+            started_at: Utc::now(),
             rows: None,
             duration_ms: 0,
             warnings: vec![],

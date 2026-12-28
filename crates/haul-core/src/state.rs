@@ -93,13 +93,9 @@ impl StreamState {
     /// when this one tried and why it did not land. The cursor stays where the
     /// last landed rows put it, so the next run picks up from there.
     pub fn failed(&self, at: DateTime<Utc>, error: &HaulError) -> Self {
-        let mut message: String = error.message.chars().take(ERROR_LIMIT).collect();
-        if error.message.chars().count() > ERROR_LIMIT {
-            message.push('…');
-        }
         Self {
             last_attempt_at: Some(at),
-            last_error: Some(message),
+            last_error: Some(short_message(error)),
             ..self.clone()
         }
     }
@@ -108,6 +104,15 @@ impl StreamState {
 /// How much of a failure's message the state keeps. Long enough to name what
 /// broke, short enough that a stuck stream cannot grow the state table.
 const ERROR_LIMIT: usize = 400;
+
+/// An error's message, cut to what is worth keeping in a warehouse table.
+pub(crate) fn short_message(error: &HaulError) -> String {
+    let mut message: String = error.message.chars().take(ERROR_LIMIT).collect();
+    if error.message.chars().count() > ERROR_LIMIT {
+        message.push('…');
+    }
+    message
+}
 
 /// Every stream's state for one pipeline.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -15,10 +15,12 @@ use haul_core::context::{
 };
 use haul_core::destination::ContextSource;
 use haul_core::error::{HaulError, Result};
+use haul_core::history::{RunFilter, RunRecord};
 use haul_core::state::StreamState;
 use serde_json::Value;
 
-use crate::{STAGING_SCHEMA, STATE_SCHEMA, motherduck_connection, quote};
+use crate::history::RUNS_TABLE;
+use crate::{STAGING_SCHEMA, STATE_SCHEMA, literal, motherduck_connection, quote};
 
 /// How haul writes a timestamp everywhere a person or an agent reads one.
 const TIMESTAMP: &str = "%Y-%m-%dT%H:%M:%SZ";
@@ -333,6 +335,61 @@ impl ContextSource for WarehouseReader {
             }
         }
         Ok(WarehouseContext::new(self.location.clone(), tables, relations.into_keys().collect()).with_runs(runs))
+    }
+
+    fn runs(&self, filter: &RunFilter) -> Result<Vec<RunRecord>> {
+        let conn = self.lock()?;
+        let fail = |e| self.fail(e);
+        // A warehouse written before haul kept history has no table yet.
+        let kept: bool = conn
+            .query_row(
+                "SELECT count(*) > 0 FROM duckdb_tables() WHERE database_name = ? AND schema_name = ? AND table_name = ?",
+                duckdb::params![&self.warehouse, STATE_SCHEMA, RUNS_TABLE],
+                |r| r.get(0),
+            )
+            .map_err(fail)?;
+        if !kept {
+            return Ok(vec![]);
+        }
+        let mut conditions = vec!["true".to_string()];
+        if let Some(pipeline) = &filter.pipeline {
+            conditions.push(format!("pipeline = {}", literal(pipeline)));
+        }
+        if filter.failed {
+            conditions.push("status <> 'ok'".to_string());
+        }
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT run_id, kind, pipeline, stream, schema_name, table_name, status, mode, epoch_us(started_at), \
+                 duration_ms, rows_read, rows_written, rows_soft_deleted, error_code, error FROM {} WHERE {} \
+                 ORDER BY started_at DESC, run_id DESC, schema_name, table_name LIMIT {}",
+                self.catalog_table(RUNS_TABLE),
+                conditions.join(" AND "),
+                filter.limit
+            ))
+            .map_err(fail)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(RunRecord {
+                    run_id: r.get(0)?,
+                    kind: r.get(1)?,
+                    pipeline: r.get(2)?,
+                    stream: r.get(3)?,
+                    schema: r.get(4)?,
+                    table: r.get(5)?,
+                    status: r.get(6)?,
+                    mode: r.get(7)?,
+                    started_at: DateTime::from_timestamp_micros(r.get(8)?).unwrap_or(DateTime::UNIX_EPOCH),
+                    duration_ms: r.get(9)?,
+                    rows_read: r.get(10)?,
+                    rows_written: r.get(11)?,
+                    rows_soft_deleted: r.get(12)?,
+                    error_code: r.get(13)?,
+                    error: r.get(14)?,
+                })
+            })
+            .map_err(fail)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(fail)
     }
 
     fn inspect(&self, sql: &str) -> Result<SqlInspection> {
