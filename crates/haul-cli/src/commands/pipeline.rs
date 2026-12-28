@@ -438,6 +438,7 @@ async fn load_plan(
         &state,
         source_config.default_naming(),
     )?;
+    tokio::task::block_in_place(|| plan.settle(source.as_ref(), destination, pipeline, &state))?;
     if let Some(description) = source_config.description() {
         plan.source_description = Some(description.to_string());
     }
@@ -529,6 +530,11 @@ fn emit_plan(output: &Output, plan: &haul_engine::Plan) {
             }
         }
         for s in &plan.streams {
+            if let Some(found) = &s.takes_over {
+                text.push_str(&take_over(s, found));
+            }
+        }
+        for s in &plan.streams {
             for w in &s.warnings {
                 text.push_str(&format!("\nwarning {}: {w}", s.stream));
             }
@@ -541,6 +547,40 @@ fn emit_plan(output: &Output, plan: &haul_engine::Plan) {
         }
         text
     });
+}
+
+/// What the first run does to a table that is already there.
+fn take_over(stream: &haul_engine::StreamPlan, found: &haul_engine::take_over::TakeOver) -> String {
+    let by = match &found.written_by {
+        Some(pipeline) => format!("pipeline {pipeline} wrote"),
+        None => "haul did not write".into(),
+    };
+    let rows = if found.rows == 1 { "row" } else { "rows" };
+    let mut lines = vec![format!(
+        "{} already holds {} {rows} {by}",
+        stream.destination, found.rows
+    )];
+    if let Some(refused) = &found.refused {
+        lines.push(format!("will not sync: {}", refused.message));
+        lines.push(format!("fix: {}", refused.fix));
+        return format!("\n\n{}", lines.join("\n  "));
+    }
+    lines.push(if found.marks_deleted {
+        "the first run reads every row and marks the ones the source no longer has as deleted".into()
+    } else {
+        "the first run reads every row and leaves the ones the source no longer has as they are".into()
+    });
+    for (label, columns) in [
+        ("adds", &found.columns_added),
+        ("changes type", &found.columns_widened),
+        ("keeps, though the source does not have them", &found.columns_kept),
+        ("empties in the rows it writes", &found.columns_emptied),
+    ] {
+        if !columns.is_empty() {
+            lines.push(format!("{label}: {}", columns.join(", ")));
+        }
+    }
+    format!("\n\n{}", lines.join("\n  "))
 }
 
 pub(crate) async fn run(

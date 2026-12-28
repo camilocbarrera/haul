@@ -53,8 +53,18 @@ A cursor stream decides per run:
 | Situation | Reads | Writes |
 |---|---|---|
 | no saved cursor | everything (initial load; Postgres splits it into block ranges) | the resolved write mode, or `replace` when the stream has `full_refresh_every` |
+| no saved cursor, Postgres, and the table already has rows | everything | `replace`, so rows gone at the source are soft-deleted |
 | `full_refresh_every` elapsed | everything | `replace`, so rows gone at the source are soft-deleted |
 | otherwise | past the saved cursor | the resolved write mode |
+
+The second row is a table another tool filled (`docs/moving-from-fivetran.md`), or
+one whose state was reset. It does not apply when another pipeline writes the
+same table, or when the stream sets `write: merge`. `haul plan` says what it
+finds there.
+
+A cursor belongs to the table it was saved for. A pipeline that starts landing
+somewhere else, because its `schema_prefix` or `naming` changed, has no saved
+cursor there and reads everything.
 
 An `append` stream stays `append` in every row: a full read adds rows and
 never soft-deletes. `haul plan` makes the same decision, so it shows a due
@@ -123,4 +133,5 @@ to instants, anything to text) and report it as `columns_added` and
 
 A stream chooses which columns land with `select`, `exclude` and `hash`; a
 column it leaves out is not a schema change, and one left out after it landed
-stays in the warehouse unfilled. See `docs/columns.md`.
+stays in the warehouse unfilled. See `docs/columns.md`. A column that a Postgres
+table no longer has keeps the values that landed.

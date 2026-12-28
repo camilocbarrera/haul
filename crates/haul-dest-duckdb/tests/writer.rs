@@ -148,6 +148,7 @@ fn events_table(name: &str, with_key: bool, sys: &SystemColumns) -> DestinationT
         system: sys.clone(),
         has_surrogate,
         arrow_schema: Arc::new(Schema::new(fields)),
+        keeps_all_but: None,
     }
 }
 
@@ -198,6 +199,7 @@ in_both_layouts!(
     models_read_the_warehouse_and_keep_their_docs,
     documentation_lands_as_comments_and_catalog_rows,
     context_reads_documentation_lineage_and_freshness,
+    columns_only_the_table_has_keep_their_values,
 );
 
 fn merge_upserts_by_primary_key(staging: Staging) {
@@ -429,6 +431,7 @@ fn stream_state(cursor: i64) -> StreamState {
         runs: 1,
         last_attempt_at: Some(Utc::now()),
         last_error: None,
+        landed_in: None,
     }
 }
 
@@ -908,4 +911,38 @@ fn a_failed_run_records_why_without_moving_freshness() {
     );
     assert!(failing[0].last_attempt_at.as_deref() > Some("2026-09-19T14:02:11Z"));
     let _ = std::fs::remove_file(&path);
+}
+
+fn columns_only_the_table_has_keep_their_values(staging: Staging) {
+    let mut f = Fixture::new("kept", true, staging);
+    duckdb::Connection::open(&f.path)
+        .unwrap()
+        .execute_batch(
+            "create schema platform_public;
+             create table platform_public.events(id bigint primary key, payload json, note varchar, clock time, tags varchar[], secret varchar);
+             insert into platform_public.events values (1, null, 'n1', '10:00:00', ['a', null], 's1'), (2, null, 'n2', '11:00:00', [], 's2');",
+        )
+        .unwrap();
+    let there = f.open().existing("platform_public", "events").unwrap().unwrap();
+    assert_eq!((there.rows, there.unique_key), (2, vec!["id".to_string()]));
+    assert!(there.written_by.is_none());
+    assert!(f.open().existing("platform_public", "nothing").unwrap().is_none());
+
+    f.table.keeps_all_but = Some(vec!["secret".into()]);
+    f.write(&f.open(), WriteMode::Merge, &[1, 3]);
+    let row = "select concat_ws('|', id, note, clock, tags::varchar, coalesce(secret, 'none')) from platform_public.events where id = ";
+    assert_eq!(
+        f.text(&format!("{row}1")),
+        "1|n1|10:00:00|[a, NULL]|none",
+        "excluded on purpose, so emptied"
+    );
+    assert_eq!(f.text(&format!("{row}2")), "2|n2|11:00:00|[]|s2");
+    assert_eq!(f.text(&format!("{row}3")), "3|none");
+    let there = f.open().existing("platform_public", "events").unwrap().unwrap();
+    assert_eq!(there.written_by.as_deref(), Some("p"));
+
+    // An API leaves a column out of a record to say it is empty.
+    f.table.keeps_all_but = None;
+    f.write(&f.open(), WriteMode::Merge, &[2]);
+    assert_eq!(f.text(&format!("{row}2")), "2|none");
 }

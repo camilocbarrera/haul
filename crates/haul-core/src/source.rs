@@ -102,6 +102,13 @@ pub trait Source: Send + Sync {
     /// sync mode. Every batch names the root or one of `request.children`, and
     /// a cursor read with no saved cursor reads the whole table.
     async fn read(&self, request: ReadRequest) -> Result<BatchStream>;
+
+    /// Whether a read with no cursor returns every row a table has, and every
+    /// column in every row. Then a row it does not return is gone, and so is a
+    /// column. An API that lists only recent records cannot say so.
+    fn reads_whole_tables(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

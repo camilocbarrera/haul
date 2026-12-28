@@ -16,12 +16,14 @@ use haul_core::metadata::ColumnMeta;
 use haul_core::naming::{NamingStyle, destination_table_name, normalize};
 use haul_core::schema::{Catalog, Column, TableKind, TableSchema};
 use haul_core::selection::ColumnSelection;
-use haul_core::state::{CursorValue, PipelineState};
+use haul_core::state::{CursorValue, PipelineState, StreamState};
 use haul_core::sync::{self, Resolution, ResolvedSyncMode, SyncMode, WriteMode};
 use haul_core::system_columns::SystemColumns;
 use haul_core::types::{self, CanonicalType};
 use indexmap::IndexMap;
 use serde::Serialize;
+
+use crate::take_over::TakeOver;
 
 /// One table the run writes: a root table or one of its children.
 #[derive(Debug, Clone, Serialize)]
@@ -124,6 +126,13 @@ pub struct StreamPlan {
     /// read in one scan.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// The saved position is for another table, so the run ignores it and
+    /// reads from the beginning.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub starts_over: bool,
+    /// What the first run does to a table that is already there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub takes_over: Option<TakeOver>,
     /// The resolved modes each run decides from.
     #[serde(skip)]
     pub resolution: Resolution,
@@ -274,7 +283,6 @@ fn plan_stream(
     selection.apply(&mut table, exact)?;
 
     let resolution = sync::resolve(&stream_config.mode, &stream_config.overrides()?, &table)?;
-    let stream_state = state.stream(&table.qualified_name());
 
     let mut children = Vec::new();
     for child in catalog.children_of(&table.qualified_name()) {
@@ -295,25 +303,25 @@ fn plan_stream(
         }
     }
 
+    let root = table_plan(ctx, &table, selection, &discovered, &stream_config.allow_pii)?;
+    let mut stream_state = state.stream(&table.qualified_name());
+    let starts_over = stream_state.is_for_another(&root.destination);
+    if starts_over {
+        stream_state = StreamState::default();
+    }
+
     // The decision a run made now would take, so the plan shows the same read:
     // a first run or a due periodic refresh reads the whole table, from no
     // cursor. Full reads of heap tables are split into block ranges; the count
     // only depends on size, so sources without size estimates read in one piece.
     let decision = sync::decide_run(&resolution, &stream_state, Utc::now(), false);
-    let partitions = match table.estimated_bytes {
-        Some(bytes) if decision.full_read && table.kind == TableKind::Table => {
-            let blocks = haul_source_postgres::partition::blocks_for_bytes(bytes);
-            haul_source_postgres::partition::ranges(blocks, ctx.pipeline.read.partitions).len()
-        }
-        _ => 1,
-    };
+    let partitions = partitions(&table, ctx.pipeline, decision.full_read);
 
     let mut warnings = resolution.warnings.clone();
     if table.kind == TableKind::View {
         warnings.push("views are read with a single scan and have no primary key".into());
     }
 
-    let root = table_plan(ctx, &table, selection, &discovered, &stream_config.allow_pii)?;
     Ok(StreamPlan {
         stream: table.qualified_name(),
         description: root.description.clone(),
@@ -333,9 +341,22 @@ fn plan_stream(
         personal_data: root.personal_data.clone(),
         children,
         warnings,
+        starts_over,
+        takes_over: None,
         resolution,
         root,
     })
+}
+
+/// How many block ranges a read of the table is split into.
+pub(crate) fn partitions(table: &TableSchema, pipeline: &PipelineConfig, full_read: bool) -> usize {
+    match table.estimated_bytes {
+        Some(bytes) if full_read && table.kind == TableKind::Table => {
+            let blocks = haul_source_postgres::partition::blocks_for_bytes(bytes);
+            haul_source_postgres::partition::ranges(blocks, pipeline.read.partitions).len()
+        }
+        _ => 1,
+    }
 }
 
 /// The first stream entry that names a child table, with its pattern. A child
@@ -530,6 +551,7 @@ fn destination_table(
         system: ctx.system.clone(),
         has_surrogate,
         arrow_schema: Arc::new(Schema::new(fields)),
+        keeps_all_but: None,
     })
 }
 
@@ -623,7 +645,7 @@ mod tests {
             let mut state = PipelineState::default();
             state.streams.insert(
                 "public.requests".into(),
-                haul_core::state::StreamState {
+                StreamState {
                     cursor: Some(CursorValue::Integer(42)),
                     last_full_refresh_at: Some(last_full),
                     ..Default::default()

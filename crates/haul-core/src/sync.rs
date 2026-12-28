@@ -112,6 +112,10 @@ pub struct Resolution {
     /// caught without log-based CDC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_refresh_every_seconds: Option<u64>,
+    /// The first read finds rows already in the table and returns every row the
+    /// source has, so the ones it does not return are marked as deleted.
+    #[serde(skip)]
+    pub replaces_on_load: bool,
     /// What the plan should flag, such as a cursor column without an index.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
@@ -135,6 +139,7 @@ pub fn resolve(mode: &SyncMode, overrides: &Overrides, table: &TableSchema) -> R
             write: WriteMode::Replace,
             reason: "configured full_refresh".into(),
             full_refresh_every_seconds: None,
+            replaces_on_load: false,
             warnings: vec![],
         },
         SyncMode::Incremental {
@@ -198,6 +203,7 @@ fn choose_auto(table: &TableSchema) -> Resolution {
             write: hinted_write.unwrap_or(WriteMode::Replace),
             reason: "no primary key, so rows are keyed by a surrogate hash".into(),
             full_refresh_every_seconds: None,
+            replaces_on_load: false,
             warnings: vec!["a surrogate id column will be added".into()],
         };
     }
@@ -236,6 +242,7 @@ fn choose_auto(table: &TableSchema) -> Resolution {
                 write: hinted_write.unwrap_or(WriteMode::Merge),
                 reason,
                 full_refresh_every_seconds: full_every,
+                replaces_on_load: false,
                 warnings,
             }
         }
@@ -247,6 +254,7 @@ fn choose_auto(table: &TableSchema) -> Resolution {
             },
             reason: "auto: no cursor candidate, so the table is re-read every run".into(),
             full_refresh_every_seconds: None,
+            replaces_on_load: false,
             warnings: vec![],
         },
     }
@@ -288,6 +296,7 @@ fn cursor_resolution(
         write,
         reason: reason.into(),
         full_refresh_every_seconds: table.hints.full_refresh_every_seconds,
+        replaces_on_load: false,
         warnings,
     })
 }
@@ -336,7 +345,11 @@ pub fn decide_run(resolution: &Resolution, state: &StreamState, now: DateTime<Ut
             if state.cursor.is_none() {
                 RunDecision {
                     full_read: true,
-                    write: guard(if due { full_write } else { resolution.write }),
+                    write: guard(if due || resolution.replaces_on_load {
+                        full_write
+                    } else {
+                        resolution.write
+                    }),
                     reason: "initial load",
                 }
             } else if due {
@@ -490,6 +503,7 @@ mod tests {
             write: WriteMode::Merge,
             reason: String::new(),
             full_refresh_every_seconds: seconds,
+            replaces_on_load: false,
             warnings: vec![],
         }
     }

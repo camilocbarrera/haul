@@ -63,6 +63,22 @@ pub(crate) struct WarehouseCatalog {
 }
 
 impl WarehouseCatalog {
+    /// The pipeline that last wrote a table. None for one haul never wrote.
+    pub(crate) fn writer_of(&self, conn: &Connection, schema: &str, table: &str) -> Result<Option<String>> {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT pipeline FROM {} WHERE schema_name = ? AND table_name = ? AND pipeline IS NOT NULL",
+                self.tables
+            ))
+            .map_err(|e| catalog_error("cannot read who writes a table", e))?;
+        let mut rows = stmt
+            .query_map([schema, table], |r| r.get(0))
+            .map_err(|e| catalog_error("cannot read who writes a table", e))?;
+        rows.next()
+            .transpose()
+            .map_err(|e| catalog_error("cannot read who writes a table", e))
+    }
+
     /// Creates the catalog tables when missing and reads their fingerprints.
     pub(crate) fn create(conn: &Connection, warehouse: &str) -> Result<Self> {
         let name = |table: &str| format!("{}.{}.{}", quote(warehouse), quote(STATE_SCHEMA), quote(table));

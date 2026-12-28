@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use duckdb::{Config, Connection};
 use haul_core::destination::{
-    Destination, Materialized, ModelLoad, ModelSpec, ModelTarget, Strategy, StreamTarget, StreamWriter,
+    Destination, ExistingTable, Materialized, ModelLoad, ModelSpec, ModelTarget, Strategy, StreamTarget, StreamWriter,
 };
 use haul_core::error::{HaulError, Result};
 use haul_core::history::RunHistory;
@@ -615,6 +615,40 @@ impl Destination for DuckDbDestination {
 
     fn model_target(&self) -> Option<&dyn ModelTarget> {
         Some(self)
+    }
+
+    fn existing(&self, schema: &str, name: &str) -> Result<Option<ExistingTable>> {
+        let conn = self.warehouse_connection()?;
+        let fail =
+            |e: duckdb::Error| HaulError::load(format!("cannot read what {schema}.{name} holds: {e}")).with_source(e);
+        let warehouse = &self.layout.warehouse;
+        let Some(relation) = existing_relation(&conn, warehouse, schema, name).map_err(fail)? else {
+            return Ok(None);
+        };
+        let rows = conn
+            .query_row(
+                &format!("SELECT count(*) FROM {}", Layout::name(warehouse, schema, name)),
+                [],
+                |r| r.get(0),
+            )
+            .map_err(fail)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT unnest(constraint_column_names) FROM (SELECT constraint_column_names FROM duckdb_constraints() \
+                 WHERE database_name = ? AND schema_name = ? AND table_name = ? \
+                 AND constraint_type IN ('PRIMARY KEY', 'UNIQUE') ORDER BY constraint_type LIMIT 1)",
+            )
+            .map_err(fail)?;
+        let unique_key = stmt
+            .query_map([warehouse.as_str(), schema, name], |r| r.get(0))
+            .and_then(Iterator::collect)
+            .map_err(fail)?;
+        Ok(Some(ExistingTable {
+            rows,
+            columns: relation.canonical_columns(),
+            unique_key,
+            written_by: self.catalog.writer_of(&conn, schema, name)?,
+        }))
     }
 
     fn begin(&self, target: &StreamTarget<'_>) -> Result<Box<dyn StreamWriter>> {

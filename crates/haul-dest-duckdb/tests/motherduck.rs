@@ -49,6 +49,7 @@ fn table(sys: &SystemColumns) -> DestinationTable {
         system: sys.clone(),
         has_surrogate: false,
         arrow_schema: Arc::new(Schema::new(fields)),
+        keeps_all_but: None,
     }
 }
 
@@ -137,6 +138,7 @@ fn motherduck_round_trip() {
         runs: 1,
         last_attempt_at: Some(Utc::now()),
         last_error: None,
+        landed_in: None,
     };
     let summary = writer
         .commit(Some(StateUpdate {

@@ -69,7 +69,8 @@ haul writes only to schemas it owns: one per source (`platform_public`,
 state, run history and the catalog (`state`, `runs`, `sources`, `tables`,
 `columns`; see `docs/metadata.md`). Other schemas and tables in the database are left alone,
 so an existing DuckDB file or MotherDuck database works as a destination. An existing table
-with a synced table's name is evolved, never dropped.
+with a synced table's name is evolved, never dropped, and `haul plan` says what the
+first run does to it. See `docs/moving-from-fivetran.md`.
 
 For MotherDuck, an existing database is attached as is, so a token that can
 write to it but not create databases is enough. A missing database is created.

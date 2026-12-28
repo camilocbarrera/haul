@@ -290,7 +290,12 @@ impl Run<'_> {
     /// Runs one stream, again when its source drops. A stream that fails is a
     /// result; only state that cannot be saved to files is an error.
     async fn stream(&self, stream: &StreamPlan) -> Result<StreamResult> {
-        let previous = self.state().stream(&stream.stream);
+        let saved = self.state().stream(&stream.stream);
+        let previous = if stream.starts_over {
+            StreamState::default()
+        } else {
+            saved.clone()
+        };
         let decision = decide_run(
             &stream.resolution,
             &previous,
@@ -320,7 +325,8 @@ impl Run<'_> {
             retries: 0,
             error: None,
         };
-        if self.options.dry_run {
+        let refused = stream.takes_over.as_ref().and_then(|t| t.refused.as_ref());
+        if self.options.dry_run && refused.is_none() {
             return Ok(StreamResult {
                 status: "planned".into(),
                 ..fresh()
@@ -351,7 +357,7 @@ impl Run<'_> {
         match outcome {
             Ok(saved) => self.save(stream, saved)?,
             Err(error) => {
-                self.record_failure(stream, &previous, &error);
+                self.record_failure(stream, &saved, &error);
                 result.status = "failed".into();
                 result.error = Some(error);
             }
@@ -444,6 +450,9 @@ struct StreamRun<'a> {
 
 impl StreamRun<'_> {
     async fn execute(&self, previous: &StreamState, result: &mut StreamResult) -> Result<StreamState> {
+        if let Some(refused) = self.stream.takes_over.as_ref().and_then(|t| t.refused.as_ref()) {
+            return Err(refused.into());
+        }
         let mut sinks: Vec<TableSink> = Vec::with_capacity(1 + self.stream.children.len());
         for table_plan in std::iter::once(&self.stream.root).chain(self.stream.children.iter()) {
             sinks.push(TableSink {
@@ -541,6 +550,7 @@ impl StreamRun<'_> {
             runs: previous.runs + 1,
             last_attempt_at: Some(self.run.started_at),
             last_error: None,
+            landed_in: Some(self.stream.destination.clone()),
         };
 
         // Previews never move the cursor. Destinations that keep state commit
