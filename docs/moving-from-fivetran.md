@@ -81,9 +81,10 @@ the table alone:
 
 ## What is different afterwards
 
-- Deletes are found by reading the whole table, not from the database's log. Set
-  `full_refresh_every: 24h` on a stream to look for them daily. Without it, haul
-  does not notice rows deleted after the first run.
+- Deletes are found by comparing keys, not from the database's log: on every run
+  for tables up to 100,000 rows, once a day for larger ones. `detect_deletes: 1h`
+  on a stream changes that (`docs/sync-modes.md`). A row added and deleted between
+  two runs is never seen.
 - haul runs when you run it: see `docs/schedules.md`.
 
 ## Going back

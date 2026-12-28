@@ -3,18 +3,20 @@
 //! plan says it before anything runs, and a table haul could only damage stops
 //! the stream.
 
+use std::collections::HashMap;
+
 use haul_core::config::PipelineConfig;
 use haul_core::destination::{Destination, DestinationTable, ExistingTable};
 use haul_core::error::{HaulError, Result};
 use haul_core::naming::normalize;
 use haul_core::source::Source;
-use haul_core::state::PipelineState;
+use haul_core::state::{PipelineState, StreamState};
 use haul_core::sync::WriteMode;
 use haul_core::system_columns::{Preset, SystemColumns};
 use serde::Serialize;
 
 use crate::models::quote;
-use crate::plan::{Plan, StreamPlan, partitions};
+use crate::plan::{Plan, StreamPlan};
 
 /// The column Fivetran's history mode adds, where a row has many versions.
 const HISTORY_MARK: &str = "_fivetran_active";
@@ -63,9 +65,9 @@ impl From<&Refusal> for HaulError {
 }
 
 impl Plan {
-    /// Settles each stream on the warehouse it lands in: finds the tables
-    /// that are already there, for streams that never landed, and decides
-    /// what the first run may do to them.
+    /// Settles each stream on the warehouse it lands in: whether it may take
+    /// rows its source does not have for deleted, and, for streams that never
+    /// landed, what the first run may do to a table that is already there.
     pub fn settle(
         &mut self,
         source: &dyn Source,
@@ -74,71 +76,118 @@ impl Plan {
         state: &PipelineState,
     ) -> Result<()> {
         let whole = source.reads_whole_tables();
+        let landings = destination.landings()?;
+        let mut targets: HashMap<String, usize> = HashMap::new();
+        for stream in &self.streams {
+            *targets.entry(stream.destination.clone()).or_default() += 1;
+        }
         for stream in &mut self.streams {
             let excluded: Vec<String> = stream.excluded.iter().map(|c| normalize(c, self.naming)).collect();
             if whole {
                 stream.root.destination_table.keeps_all_but = Some(excluded);
             }
+            let mut sharing = landings
+                .iter()
+                .find(|l| l.table == stream.destination && l.pipeline != self.pipeline)
+                .map(|l| Sharing::Pipeline(l.pipeline.clone()));
+            if targets.get(&stream.destination).is_some_and(|streams| *streams > 1) {
+                sharing = Some(Sharing::Stream);
+            }
             let saved = state.stream(&stream.stream);
             let landed = saved.last_run_at.is_some();
-            if landed && saved.landed_in.is_some() && !stream.starts_over {
-                continue;
-            }
-            let table = &stream.root.destination_table;
-            let existing = destination.existing(&table.namespace, &table.name)?;
-            if landed && !stream.starts_over {
-                // Saved before haul kept which table a position is for. The
-                // catalog knows whether haul ever wrote this one.
-                if existing.as_ref().is_some_and(|t| t.written_by.is_some()) {
-                    continue;
+            // Saved before haul kept which table a position is for, when
+            // `landed_in` is not there. The catalog knows whether haul ever
+            // wrote this one.
+            if !landed || saved.landed_in.is_none() || stream.starts_over {
+                let table = &stream.root.destination_table;
+                let existing = destination.existing(&table.namespace, &table.name)?;
+                let written = existing.as_ref().is_some_and(|t| t.written_by.is_some());
+                stream.starts_over |= landed && !written;
+                if stream.starts_over {
+                    let other = saved.landed_in.as_deref().unwrap_or("another table");
+                    stream.warnings.push(format!(
+                        "its saved position is for {other} and not {}, so the next run reads from the beginning",
+                        stream.destination
+                    ));
                 }
-                stream.starts_over = true;
-                stream.cursor_from = None;
-                stream.partitions = partitions(&stream.root.table, pipeline, true);
+                if let Some(existing) = existing
+                    && (!landed || stream.starts_over)
+                    && (existing.rows > 0 || !existing.unique_key.is_empty())
+                {
+                    // Its state may be gone, and the catalog still tells.
+                    let last = existing.written_by.clone().filter(|by| *by != self.pipeline);
+                    sharing = sharing.or(last.map(Sharing::Pipeline));
+                    take_over(stream, &existing, whole && sharing.is_none());
+                }
             }
-            if stream.starts_over {
-                let other = saved.landed_in.as_deref().unwrap_or("another table");
-                stream.warnings.push(format!(
-                    "its saved position is for {other} and not {}, so the next run reads from the beginning",
-                    stream.destination
-                ));
+            if let Some(sharing) = sharing {
+                share(stream, &sharing, whole);
             }
-            let Some(existing) = existing else { continue };
-            if existing.rows == 0 && existing.unique_key.is_empty() {
-                continue;
-            }
-            let chosen = pipeline
-                .streams
-                .get(&stream.matched_by)
-                .is_some_and(|config| config.write.is_some());
-            take_over(&self.pipeline, stream, &existing, whole && !chosen);
+            let position = if stream.starts_over {
+                StreamState::default()
+            } else {
+                saved
+            };
+            stream.decide(pipeline, &position);
         }
         Ok(())
     }
 }
 
-/// `whole` is true when a row the first read does not return is gone.
-fn take_over(pipeline: &str, stream: &mut StreamPlan, existing: &ExistingTable, whole: bool) {
-    let table = &stream.root.destination_table;
-    let shared = existing.written_by.as_deref().filter(|by| *by != pipeline);
+/// Who else writes a stream's table.
+enum Sharing {
+    /// Another pipeline.
+    Pipeline(String),
+    /// Another stream of this pipeline.
+    Stream,
+}
+
+/// A stream that shares its table does not have every row in it, so a row its
+/// source does not have may be the other's.
+fn share(stream: &mut StreamPlan, sharing: &Sharing, whole: bool) {
+    let at = stream.destination.clone();
     let resolution = &mut stream.resolution;
-    if whole && shared.is_none() && resolution.write == WriteMode::Merge {
+    let first_load = whole && resolution.write == WriteMode::Merge && resolution.sync.cursor_column().is_some();
+    if !resolution.marks_deleted || (resolution.deletes_every_seconds().is_none() && !first_load) {
+        return;
+    }
+    resolution.list_keys_every_seconds = None;
+    let (other, theirs, over) = match sharing {
+        Sharing::Pipeline(name) => (
+            format!("pipeline {name}"),
+            format!("the rows of {name}"),
+            format!(
+                ". If it no longer does, forget it with: DELETE FROM _haul.state WHERE pipeline = '{}'",
+                name.replace('\'', "''")
+            ),
+        ),
+        Sharing::Stream => (
+            "another stream".to_string(),
+            "the rows of the other".to_string(),
+            String::new(),
+        ),
+    };
+    stream.warnings.push(if resolution.deletes_every_seconds().is_some() {
+        format!("{other} writes {at} too: reading everything marks what this source does not have as deleted, {theirs} included")
+    } else {
+        format!("{other} writes {at} too, so rows deleted at this source are not looked for{over}")
+    });
+}
+
+/// `whole` is true when a row the first read does not return is gone.
+fn take_over(stream: &mut StreamPlan, existing: &ExistingTable, whole: bool) {
+    let table = &stream.root.destination_table;
+    let resolution = &mut stream.resolution;
+    let cursor = resolution.sync.cursor_column().is_some();
+    if whole && cursor && resolution.marks_deleted && resolution.write == WriteMode::Merge {
         resolution.replaces_on_load = true;
     }
     // A periodic full refresh is due on the first run, and replaces too.
     let marks_deleted = resolution.replaces_on_load
         || resolution.write == WriteMode::Replace
-        || (resolution.write == WriteMode::Merge && resolution.full_refresh_every_seconds.is_some());
-    if let Some(other) = shared {
-        let effect = if marks_deleted {
-            format!("reading everything marks what this source does not have as deleted, the rows of {other} included")
-        } else {
-            "rows gone from this source are not marked as deleted by its first run".into()
-        };
-        stream
-            .warnings
-            .push(format!("pipeline {other} writes {} too: {effect}", stream.destination));
-    }
+        || (resolution.write == WriteMode::Merge
+            && resolution.marks_deleted
+            && resolution.full_refresh_every_seconds.is_some());
 
     let mut found = TakeOver {
         rows: existing.rows,

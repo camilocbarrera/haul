@@ -73,6 +73,17 @@ pub struct ExistingTable {
     pub written_by: Option<String>,
 }
 
+/// A stream that lands in a table, as its saved state tells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Landing {
+    /// Pipeline name in haul.yaml.
+    pub pipeline: String,
+    /// Qualified source name of the stream's root table.
+    pub stream: String,
+    /// The table it lands in, as `schema.name`.
+    pub table: String,
+}
+
 impl DestinationTable {
     /// The columns a run writes with their types: the source's, then haul's.
     pub fn planned_columns(&self) -> Vec<(String, CanonicalType)> {
@@ -121,7 +132,7 @@ impl DestinationTable {
 pub struct WriteSummary {
     /// Rows inserted. A merged row counts once, whether it was new or replaced one.
     pub rows_written: u64,
-    /// Rows marked deleted because a `replace` run no longer saw them.
+    /// Rows marked deleted because the source no longer has them.
     pub rows_soft_deleted: u64,
     /// Columns added to the destination during this run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -173,6 +184,20 @@ pub trait StreamWriter: Send {
     /// Stages a batch for the table at `table`, an index into the tables the
     /// writer was opened with.
     fn write(&mut self, table: usize, batch: &RecordBatch) -> Result<()>;
+
+    /// Stages keys the source has, for the stream's root table: its primary
+    /// key columns, in destination names.
+    fn write_keys(&mut self, batch: &RecordBatch) -> Result<()>;
+
+    /// Says the list of keys is whole, after every row and key is staged, and
+    /// compares it with the table. `commit` then marks each row whose key is
+    /// not in it as deleted; without this call it marks none. Returns how many
+    /// keys belong to rows that neither the table nor this run has.
+    fn compare_keys(&mut self) -> Result<u64>;
+
+    /// The next of those keys, at most `limit`, in the primary key's order.
+    /// None after the last.
+    fn next_missing_keys(&mut self, limit: usize) -> Result<Option<RecordBatch>>;
 
     /// Applies every staged table under the write mode, plus `state` when
     /// given, in one transaction. Returns one summary per table, in order.
@@ -330,6 +355,10 @@ pub trait Destination: Send + Sync {
 
     /// The table that is already at `schema.name`, if there is one.
     fn existing(&self, schema: &str, name: &str) -> Result<Option<ExistingTable>>;
+
+    /// Every stream of every pipeline that has landed here. Two that land in
+    /// one table cannot tell each other's rows from deleted ones.
+    fn landings(&self) -> Result<Vec<Landing>>;
 
     /// Prepares the tables of one stream (creating or evolving them, and
     /// their documentation) and returns a writer for them.

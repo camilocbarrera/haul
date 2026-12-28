@@ -29,6 +29,11 @@ pub struct SourceBatch {
 /// The batches of one read, in arrival order. An error item fails the stream.
 pub type BatchStream = Pin<Box<dyn Stream<Item = Result<SourceBatch>> + Send>>;
 
+/// The key of every row a table has, in batches of its primary key columns.
+/// The last batch has no rows, which says the list is whole: one that stops
+/// without it was cut short, and says nothing about the rows it leaves out.
+pub type KeyStream = Pin<Box<dyn Stream<Item = Result<RecordBatch>> + Send>>;
+
 /// Runs a reader task to its end, with a panic in it as an error. A reader that
 /// died without a word would only close its channel, which looks like the end of
 /// the rows: the run would commit half a table and take the rest for deleted.
@@ -103,12 +108,32 @@ pub trait Source: Send + Sync {
     /// a cursor read with no saved cursor reads the whole table.
     async fn read(&self, request: ReadRequest) -> Result<BatchStream>;
 
+    /// As `read`, then the key of every row the root table has. Both are of one
+    /// moment: every row read is in the list. Only for tables discovery marked
+    /// with `lists_keys`.
+    async fn read_with_keys(&self, request: ReadRequest) -> Result<(BatchStream, KeyStream)> {
+        Err(cannot_list_keys(self.kind(), &request.table))
+    }
+
+    /// Reads the rows with these keys, as they are now. `keys` has the primary
+    /// key's columns in its order. A row that is gone by now is left out.
+    async fn read_rows(&self, table: &TableSchema, _keys: RecordBatch, _options: &ReadOptions) -> Result<BatchStream> {
+        Err(cannot_list_keys(self.kind(), table))
+    }
+
     /// Whether a read with no cursor returns every row a table has, and every
     /// column in every row. Then a row it does not return is gone, and so is a
     /// column. An API that lists only recent records cannot say so.
     fn reads_whole_tables(&self) -> bool {
         false
     }
+}
+
+fn cannot_list_keys(kind: &str, table: &TableSchema) -> HaulError {
+    HaulError::internal(format!(
+        "a {kind} source cannot list the keys of {}",
+        table.qualified_name()
+    ))
 }
 
 #[cfg(test)]

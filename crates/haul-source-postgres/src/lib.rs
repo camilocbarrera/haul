@@ -3,7 +3,8 @@
 //! Discovery reads `pg_catalog` so any database works without configuration:
 //! tables, columns, primary keys, leading index columns and size estimates.
 //! Full refreshes are split into `ctid` block ranges read over several
-//! connections. Incremental reads bind the saved cursor as a typed parameter.
+//! connections, all of one snapshot. Incremental reads bind the saved cursor as
+//! a typed parameter, and can list the key of every row in the same snapshot.
 //! Works against any Postgres on the wire protocol, including PlanetScale,
 //! Neon, RDS and a local server; log-based CDC is a later addition.
 
@@ -15,11 +16,12 @@ pub mod types;
 
 use std::sync::{Arc, OnceLock};
 
+use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
-use haul_core::config::TlsVerification;
+use haul_core::config::{ReadOptions, TlsVerification};
 use haul_core::error::{HaulError, Result};
-use haul_core::schema::Catalog;
-use haul_core::source::{BatchStream, CheckReport, ReadRequest, Source};
+use haul_core::schema::{Catalog, TableSchema};
+use haul_core::source::{BatchStream, CheckReport, KeyStream, ReadRequest, Source};
 use tokio::sync::Semaphore;
 
 /// A configured Postgres connection. Cheap to clone; every read opens its own
@@ -139,5 +141,13 @@ impl Source for PostgresSource {
 
     async fn read(&self, request: ReadRequest) -> Result<BatchStream> {
         extract::read(self.clone(), request).await
+    }
+
+    async fn read_with_keys(&self, request: ReadRequest) -> Result<(BatchStream, KeyStream)> {
+        extract::read_with_keys(self.clone(), request).await
+    }
+
+    async fn read_rows(&self, table: &TableSchema, keys: RecordBatch, options: &ReadOptions) -> Result<BatchStream> {
+        extract::read_rows(self.clone(), table, &keys, options).await
     }
 }

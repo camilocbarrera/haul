@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use duckdb::{Connection, params};
-use haul_core::destination::StateUpdate;
+use haul_core::destination::{Landing, StateUpdate};
 use haul_core::error::{HaulError, Result};
 use haul_core::state::{PipelineState, StateBackend, StreamState};
 
@@ -51,6 +51,57 @@ impl DuckDbState {
 
     pub(crate) fn table(&self) -> &str {
         &self.table
+    }
+
+    /// Every stream that has landed, with the table when its state says which.
+    /// haul 0.0.9 and earlier did not keep it.
+    pub(crate) fn landed(&self) -> Result<Vec<(String, String, Option<String>)>> {
+        let conn = self.lock()?;
+        let fail = |e| state_error("cannot read state", e);
+        let mut statement = conn
+            .prepare(&format!("SELECT pipeline, stream, state FROM {}", self.table))
+            .map_err(fail)?;
+        let rows = statement
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })
+            .map_err(fail)?;
+        let mut landed = Vec::new();
+        for row in rows {
+            let (pipeline, stream, body) = row.map_err(fail)?;
+            // One that cannot be read is told about by the pipeline it is of.
+            if let Ok(state) = serde_json::from_str::<StreamState>(&body)
+                && state.last_run_at.is_some()
+            {
+                landed.push((pipeline, stream, state.landed_in));
+            }
+        }
+        Ok(landed)
+    }
+
+    /// `landings`, for a warehouse whose state older versions wrote too.
+    pub(crate) fn landings(&self, history: impl FnOnce() -> Result<Vec<Landing>>) -> Result<Vec<Landing>> {
+        let landed = self.landed()?;
+        let past = if landed.iter().any(|(_, _, table)| table.is_none()) {
+            history()?
+        } else {
+            vec![]
+        };
+        Ok(landed
+            .into_iter()
+            .flat_map(|(pipeline, stream, table)| match table {
+                Some(table) => vec![Landing {
+                    pipeline,
+                    stream,
+                    table,
+                }],
+                None => past
+                    .iter()
+                    .filter(|l| l.pipeline == pipeline && l.stream == stream)
+                    .cloned()
+                    .collect(),
+            })
+            .collect())
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {

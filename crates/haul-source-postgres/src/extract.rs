@@ -11,11 +11,13 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use arrow::record_batch::RecordBatch;
+use arrow::util::display::{ArrayFormatter, FormatOptions};
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 use futures::{TryStreamExt, pin_mut};
+use haul_core::config::ReadOptions;
 use haul_core::error::{HaulError, Result};
 use haul_core::schema::{Column, TableKind, TableSchema};
-use haul_core::source::{BatchStream, ReadRequest, SourceBatch, guarded};
+use haul_core::source::{BatchStream, KeyStream, ReadRequest, SourceBatch, guarded};
 use haul_core::state::CursorValue;
 use haul_core::sync::ResolvedSyncMode;
 use tokio::sync::{Semaphore, SemaphorePermit, mpsc, watch};
@@ -29,12 +31,170 @@ use crate::types::{Decode, map_type};
 
 /// Entry point used by `Source::read`.
 pub(crate) async fn read(source: PostgresSource, request: ReadRequest) -> Result<BatchStream> {
-    let table = request.table.clone();
-    let table_name = table.qualified_name();
-    let schema = table.arrow_schema();
-    let select = select_list(&table);
+    let jobs = jobs(&request)?;
+    Ok(start(source, &request.table, &request.options, jobs))
+}
+
+/// Entry point used by `Source::read_with_keys`: the rows, then the keys, over
+/// one connection and as of one moment.
+pub(crate) async fn read_with_keys(source: PostgresSource, request: ReadRequest) -> Result<(BatchStream, KeyStream)> {
+    let list = {
+        let table = key_table(&request.table)?;
+        let from = qualified(&table.namespace, &table.name);
+        (build_sql(&select_list(&table), &from, None, None), table.arrow_schema())
+    };
+    let reading = Reading::new(source, &request.table, &request.options, jobs(&request)?);
+    let (rows, rows_out) = mpsc::channel::<Result<SourceBatch>>(2);
+    let (keys, keys_out) = mpsc::channel::<Result<RecordBatch>>(2);
+    tokio::spawn(async move {
+        let mut open = None;
+        let read = guarded(async {
+            let Some(permit) = reading.turn(&rows).await? else {
+                return Ok(());
+            };
+            let client = reading.source.client().await?;
+            reading.begin(&client).await?;
+            reading.take_jobs(&client, &rows).await?;
+            open = Some((permit, client));
+            Ok(())
+        })
+        .await;
+        if let Err(e) = read {
+            let _ = rows.send(Err(e)).await;
+            return;
+        }
+        // The rows end here, and land whatever becomes of the keys.
+        drop(rows);
+        let Some((_permit, client)) = open else {
+            return;
+        };
+        let listed = guarded(async {
+            let (sql, schema) = list;
+            let job = Job { sql, params: vec![] };
+            stream_rows(
+                &client,
+                &job,
+                &reading.table,
+                schema.clone(),
+                reading.batch_rows,
+                &keys,
+                |keys| keys,
+            )
+            .await?;
+            let _ = keys.send(Ok(RecordBatch::new_empty(schema))).await;
+            commit(&client).await;
+            Ok(())
+        })
+        .await;
+        if let Err(e) = listed {
+            let _ = keys.send(Err(e)).await;
+        }
+    });
+    Ok((
+        Box::pin(ReceiverStream::new(rows_out)),
+        Box::pin(ReceiverStream::new(keys_out)),
+    ))
+}
+
+/// Entry point used by `Source::read_rows`.
+pub(crate) async fn read_rows(
+    source: PostgresSource,
+    table: &TableSchema,
+    keys: &RecordBatch,
+    options: &ReadOptions,
+) -> Result<BatchStream> {
+    let (predicate, params) = keys_predicate(&key_table(table)?, keys)?;
     let from = qualified(&table.namespace, &table.name);
-    let batch_rows = request.options.batch_rows;
+    let job = Job {
+        sql: build_sql(&select_list(table), &from, Some(&predicate), None),
+        params,
+    };
+    Ok(start(source, table, options, vec![job]))
+}
+
+/// The table with only its primary key columns, in the key's order.
+fn key_table(table: &TableSchema) -> Result<TableSchema> {
+    let columns = table
+        .primary_key
+        .iter()
+        .map(|name| table.column(name).cloned())
+        .collect::<Option<Vec<Column>>>()
+        .filter(|columns| !columns.is_empty())
+        .ok_or_else(|| HaulError::internal(format!("{} has no key to list", table.qualified_name())))?;
+    Ok(TableSchema {
+        columns,
+        ..table.clone()
+    })
+}
+
+/// Rows whose key is one of `keys`, which come as text and are cast to the
+/// column's own type, so the primary key's index finds them.
+fn keys_predicate(table: &TableSchema, keys: &RecordBatch) -> Result<(String, Vec<Param>)> {
+    if keys.num_columns() != table.columns.len() {
+        return Err(HaulError::internal(format!(
+            "{} keys of {} columns for a key of {}",
+            table.qualified_name(),
+            keys.num_columns(),
+            table.columns.len()
+        )));
+    }
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let mut arrays = Vec::new();
+    let mut params = Vec::new();
+    for (i, (column, values)) in table.columns.iter().zip(keys.columns()).enumerate() {
+        let (expression, own_type) = match decode_of(column) {
+            Decode::Native | Decode::CastText => (quote(&column.name), column.source_type.as_str()),
+            // What was read is not the value itself, so the same is made of
+            // the column. No index helps, and no key is looked up wrongly.
+            Decode::IntervalSeconds => (select_expression(column), "float8"),
+            Decode::ToJsonText | Decode::MoneyText => (select_expression(column), "text"),
+        };
+        left.push(expression);
+        right.push(format!("k{i}::{own_type}"));
+        arrays.push(format!("${}::text[]", i + 1));
+        params.push(Param::Texts(as_text(values)?));
+    }
+    let names: Vec<String> = (0..params.len()).map(|i| format!("k{i}")).collect();
+    Ok((
+        format!(
+            "({}) IN (SELECT {} FROM unnest({}) AS keys({}))",
+            left.join(", "),
+            right.join(", "),
+            arrays.join(", "),
+            names.join(", ")
+        ),
+        params,
+    ))
+}
+
+/// Values the way Postgres reads them back.
+fn as_text(values: &ArrayRef) -> Result<Vec<Option<String>>> {
+    let formatter = ArrayFormatter::try_new(values.as_ref(), &FormatOptions::default())?;
+    let prefix = if matches!(values.data_type(), DataType::Binary) {
+        "\\x"
+    } else {
+        ""
+    };
+    Ok((0..values.len())
+        .map(|i| (!values.is_null(i)).then(|| format!("{prefix}{}", formatter.value(i))))
+        .collect())
+}
+
+/// Reads the jobs over as many connections as there are jobs, at most.
+fn start(source: PostgresSource, table: &TableSchema, options: &ReadOptions, jobs: Vec<Job>) -> BatchStream {
+    let (tx, rx) = mpsc::channel::<Result<SourceBatch>>(jobs.len().max(1) * 2);
+    let helpers = jobs.len().saturating_sub(1);
+    let reading = Arc::new(Reading::new(source, table, options, jobs));
+    spawn(reading.lead(helpers, tx.clone()), tx);
+    Box::pin(ReceiverStream::new(rx))
+}
+
+/// What a read asks the database, one query per part of the table.
+fn jobs(request: &ReadRequest) -> Result<Vec<Job>> {
+    let table = &request.table;
+    let select = select_list(table);
+    let from = qualified(&table.namespace, &table.name);
 
     // A cursor stream with no saved cursor is an initial load: read it like a
     // full refresh, partitioned, and let the engine record the cursor.
@@ -43,7 +203,7 @@ pub(crate) async fn read(source: PostgresSource, request: ReadRequest) -> Result
         ResolvedSyncMode::Cursor { .. } => request.state.cursor.is_none(),
     };
 
-    let jobs: Vec<Job> = if whole_table {
+    if whole_table {
         let blocks = blocks_for_bytes(table.estimated_bytes.unwrap_or(0));
         let partitions = if table.kind == TableKind::Table {
             ranges(blocks, request.options.partitions)
@@ -51,7 +211,7 @@ pub(crate) async fn read(source: PostgresSource, request: ReadRequest) -> Result
             ranges(0, 1)
         };
         let per_partition_limit = request.row_limit.map(|n| n.div_ceil(partitions.len()));
-        partitions
+        Ok(partitions
             .into_iter()
             .map(|range| {
                 let predicate = if partitions_are_trivial(&range) {
@@ -61,10 +221,10 @@ pub(crate) async fn read(source: PostgresSource, request: ReadRequest) -> Result
                 };
                 Job {
                     sql: build_sql(&select, &from, predicate.as_deref(), per_partition_limit),
-                    param: None,
+                    params: vec![],
                 }
             })
-            .collect()
+            .collect())
     } else {
         let ResolvedSyncMode::Cursor {
             column,
@@ -87,25 +247,11 @@ pub(crate) async fn read(source: PostgresSource, request: ReadRequest) -> Result
             .map(|c| cursor_param(c, column_def, *lookback_seconds))
             .transpose()?;
         let predicate = param.as_ref().map(|_| format!("{} > $1", quote(column)));
-        vec![Job {
+        Ok(vec![Job {
             sql: build_sql(&select, &from, predicate.as_deref(), request.row_limit),
-            param,
-        }]
-    };
-
-    let (tx, rx) = mpsc::channel::<Result<SourceBatch>>(jobs.len().max(1) * 2);
-    let helpers = jobs.len().saturating_sub(1);
-    let reading = Arc::new(Reading {
-        permits: source.permits(request.options.connections()),
-        source,
-        table: table_name,
-        schema,
-        batch_rows,
-        left: Mutex::new(jobs.into()),
-        finished: watch::Sender::new(false),
-    });
-    spawn(reading.lead(helpers, tx.clone()), tx);
-    Ok(Box::pin(ReceiverStream::new(rx)))
+            params: param.into_iter().collect(),
+        }])
+    }
 }
 
 /// Runs one connection's share of a read; what goes wrong in it fails the stream.
@@ -140,6 +286,25 @@ struct Reading {
 }
 
 impl Reading {
+    fn new(source: PostgresSource, table: &TableSchema, options: &ReadOptions, jobs: Vec<Job>) -> Self {
+        Self {
+            permits: source.permits(options.connections()),
+            source,
+            table: table.qualified_name(),
+            schema: table.arrow_schema(),
+            batch_rows: options.batch_rows,
+            left: Mutex::new(jobs.into()),
+            finished: watch::Sender::new(false),
+        }
+    }
+
+    async fn begin(&self, client: &Client) -> Result<()> {
+        client
+            .batch_execute(ONE_MOMENT)
+            .await
+            .map_err(|e| query_error(&self.table, e))
+    }
+
     /// The first connection. It decides the moment, tells it to the others,
     /// and reads whatever they do not get to.
     async fn lead(self: Arc<Self>, helpers: usize, tx: mpsc::Sender<Result<SourceBatch>>) -> Result<()> {
@@ -154,7 +319,11 @@ impl Reading {
                 spawn(self.clone().help(moment.clone(), tx.clone()), tx.clone());
             }
         }
-        self.take_jobs(&client, &tx).await
+        self.take_jobs(&client, &tx).await?;
+        if helpers > 0 {
+            commit(&client).await;
+        }
+        Ok(())
     }
 
     /// Another connection. One that cannot join leaves its share to the first.
@@ -163,7 +332,11 @@ impl Reading {
             return Ok(());
         };
         match self.join(&moment).await {
-            Ok(client) => self.take_jobs(&client, &tx).await,
+            Ok(client) => {
+                self.take_jobs(&client, &tx).await?;
+                commit(&client).await;
+                Ok(())
+            }
             Err(e) => {
                 tracing::debug!(table = %self.table, error = %e, "one connection fewer for this read");
                 Ok(())
@@ -190,7 +363,7 @@ impl Reading {
     /// connection reads everything itself, slower and just as exact.
     async fn share_moment(&self, client: &Client) -> Result<Option<String>> {
         let failed = |e| query_error(&self.table, e);
-        client.batch_execute(ONE_MOMENT).await.map_err(failed)?;
+        self.begin(client).await?;
         match client.query_one("SELECT pg_export_snapshot()", &[]).await {
             Ok(row) => Ok(Some(row.get(0))),
             Err(e) if crate::connect::is_transient(&e) => Err(failed(e)),
@@ -221,7 +394,20 @@ impl Reading {
                 self.finished.send_replace(true);
                 break;
             };
-            stream_rows(client, &job, &self.table, self.schema.clone(), self.batch_rows, tx).await?;
+            let rows = |batch| SourceBatch {
+                table: self.table.clone(),
+                batch,
+            };
+            stream_rows(
+                client,
+                &job,
+                &self.table,
+                self.schema.clone(),
+                self.batch_rows,
+                tx,
+                rows,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -239,10 +425,10 @@ fn partitions_are_trivial(range: &crate::partition::CtidRange) -> bool {
 
 struct Job {
     sql: String,
-    param: Option<Param>,
+    params: Vec<Param>,
 }
 
-/// A typed cursor parameter. The variant follows the source column type so the
+/// A typed query parameter. The variant follows the source column type so the
 /// server-side type inference of `col > $1` always binds.
 #[derive(Debug, Clone)]
 enum Param {
@@ -253,6 +439,8 @@ enum Param {
     Timestamp(NaiveDateTime),
     Instant(DateTime<Utc>),
     Text(String),
+    /// One key column of the rows to look up.
+    Texts(Vec<Option<String>>),
 }
 
 impl Param {
@@ -265,6 +453,7 @@ impl Param {
             Param::Timestamp(v) => Box::new(*v),
             Param::Instant(v) => Box::new(*v),
             Param::Text(v) => Box::new(v.clone()),
+            Param::Texts(v) => Box::new(v.clone()),
         }
     }
 }
@@ -303,38 +492,40 @@ fn cursor_overflow(column: &Column) -> HaulError {
     .with_fix("Reset the stream state and run again.")
 }
 
+/// How a column has to be selected. Discovery already mapped the type; mapping
+/// it again gives the decode strategy, a pure function of the type's name.
+fn decode_of(column: &Column) -> Decode {
+    let mapped = map_type(&column.source_type, "b", "S", None);
+    if mapped.canonical == column.canonical {
+        return mapped.decode;
+    }
+    // Enums, domains and user types were mapped with catalog context that is
+    // gone by now; text is always safe for strings, jsonb for json.
+    match column.canonical {
+        haul_core::types::CanonicalType::Json => Decode::ToJsonText,
+        _ => Decode::CastText,
+    }
+}
+
+fn select_expression(column: &Column) -> String {
+    let q = quote(&column.name);
+    match decode_of(column) {
+        Decode::Native => q,
+        Decode::CastText => format!("{q}::text"),
+        Decode::ToJsonText => format!("to_jsonb({q})::text"),
+        Decode::IntervalSeconds => format!("extract(epoch from {q})::float8"),
+        Decode::MoneyText => format!("{q}::numeric::text"),
+    }
+}
+
 /// Column expressions in table order, aliased back to the source names.
 fn select_list(table: &TableSchema) -> String {
-    table
+    let columns: Vec<String> = table
         .columns
         .iter()
-        .map(|c| {
-            // Discovery already mapped the type; re-map here only to get the
-            // decode strategy, which is a pure function of the type name.
-            let mapped = map_type(&c.source_type, "b", "S", None);
-            let decode = if mapped.canonical == c.canonical {
-                mapped.decode
-            } else {
-                // Enums, domains and user types were mapped with catalog
-                // context we no longer have; text is always safe for strings,
-                // jsonb for json.
-                match c.canonical {
-                    haul_core::types::CanonicalType::Json => Decode::ToJsonText,
-                    _ => Decode::CastText,
-                }
-            };
-            let q = quote(&c.name);
-            let expr = match decode {
-                Decode::Native => q.clone(),
-                Decode::CastText => format!("{q}::text"),
-                Decode::ToJsonText => format!("to_jsonb({q})::text"),
-                Decode::IntervalSeconds => format!("extract(epoch from {q})::float8"),
-                Decode::MoneyText => format!("{q}::numeric::text"),
-            };
-            format!("{expr} AS {q}")
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+        .map(|c| format!("{} AS {}", select_expression(c), quote(&c.name)))
+        .collect();
+    columns.join(", ")
 }
 
 fn build_sql(select: &str, from: &str, predicate: Option<&str>, limit: Option<usize>) -> String {
@@ -387,15 +578,18 @@ fn query_error(table: &str, error: tokio_postgres::Error) -> HaulError {
         .with_source(error)
 }
 
-async fn stream_rows(
+/// Runs one query and sends its rows in batches, each made into what the
+/// channel carries. Stops quietly when nobody receives them any more.
+async fn stream_rows<T>(
     client: &Client,
     job: &Job,
     table_name: &str,
     schema: SchemaRef,
     batch_rows: usize,
-    tx: &mpsc::Sender<Result<SourceBatch>>,
+    tx: &mpsc::Sender<Result<T>>,
+    item: impl Fn(RecordBatch) -> T,
 ) -> Result<()> {
-    let boxed: Vec<Box<dyn ToSql + Sync + Send>> = job.param.iter().map(Param::to_sql).collect();
+    let boxed: Vec<Box<dyn ToSql + Sync + Send>> = job.params.iter().map(Param::to_sql).collect();
     let params: Vec<&(dyn ToSql + Sync)> = boxed.iter().map(|b| &**b as &(dyn ToSql + Sync)).collect();
 
     let rows = client
@@ -407,25 +601,12 @@ async fn stream_rows(
     let mut builder = BatchBuilder::new(schema.clone(), batch_rows);
     while let Some(row) = rows.try_next().await.map_err(|e| query_error(table_name, e))? {
         builder.append(&row)?;
-        if builder.len() >= batch_rows {
-            let batch = builder.finish()?;
-            let item = SourceBatch {
-                table: table_name.to_string(),
-                batch,
-            };
-            if tx.send(Ok(item)).await.is_err() {
-                return Ok(());
-            }
+        if builder.len() >= batch_rows && tx.send(Ok(item(builder.finish()?))).await.is_err() {
+            return Ok(());
         }
     }
     if builder.len() > 0 {
-        let batch = builder.finish()?;
-        let _ = tx
-            .send(Ok(SourceBatch {
-                table: table_name.to_string(),
-                batch,
-            }))
-            .await;
+        let _ = tx.send(Ok(item(builder.finish()?))).await;
     }
     Ok(())
 }
@@ -582,6 +763,7 @@ fn micros_since_midnight(time: NaiveTime) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow::array::{BinaryArray, Date32Array, StringArray};
     use haul_core::types::CanonicalType;
 
     #[test]
@@ -621,6 +803,35 @@ mod tests {
         );
         let sql = build_sql(&select, &qualified("public", "t"), Some("\"n\" > $1"), Some(10));
         assert!(sql.ends_with(r#"FROM "public"."t" WHERE "n" > $1 LIMIT 10"#));
+    }
+
+    #[test]
+    fn rows_are_looked_up_by_the_key_in_its_own_type() {
+        let mut table = TableSchema::new("public", "t");
+        for (name, source_type, canonical) in [
+            ("body", "text", CanonicalType::String),
+            ("day", "date", CanonicalType::LocalDate),
+            ("ref", "uuid", CanonicalType::String),
+        ] {
+            let mut column = Column::inferred(name, canonical, 1);
+            column.source_type = source_type.into();
+            table.columns.push(column);
+        }
+        table.primary_key = vec!["ref".into(), "day".into()];
+        let keys = key_table(&table).unwrap();
+        let batch = RecordBatch::try_from_iter([
+            ("ref", Arc::new(StringArray::from(vec!["a1"])) as ArrayRef),
+            ("day", Arc::new(Date32Array::from(vec![1]))),
+        ])
+        .unwrap();
+        let (predicate, params) = keys_predicate(&keys, &batch).unwrap();
+        assert_eq!(
+            predicate,
+            r#"("ref", "day") IN (SELECT k0::uuid, k1::date FROM unnest($1::text[], $2::text[]) AS keys(k0, k1))"#
+        );
+        assert!(matches!(&params[1], Param::Texts(days) if days[0].as_deref() == Some("1970-01-02")));
+        let bytes: ArrayRef = Arc::new(BinaryArray::from(vec![Some(&b"\x01\xff"[..]), None]));
+        assert_eq!(as_text(&bytes).unwrap(), [Some("\\x01ff".to_string()), None]);
     }
 
     #[test]

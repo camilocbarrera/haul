@@ -17,16 +17,28 @@ never break.
 - **Moving from Fivetran.** haul carries on in the tables it filled. `haul plan`
   says what the first run does to a table that is already there, and a table haul
   would damage is refused with a fix. See `docs/moving-from-fivetran.md`.
+- **Rows deleted in Postgres are found between full reads.** An incremental stream
+  also compares the primary keys of both sides: on every run up to 100,000 rows,
+  once a day above that. It lands rows the cursor passed by as well, such as those
+  of a transaction that took long to commit. `detect_deletes` on a stream takes
+  `always`, `never` or a duration. See `docs/sync-modes.md`.
 
 ### Changed
 
+- **The first sync of an incremental Postgres stream marks every row deleted at the
+  source since its first load.** Until now they stayed, and counted, unless the
+  stream had `full_refresh_every`. `haul plan` shows it under `deletes`;
+  `detect_deletes: never` keeps the old behavior.
 - **A first load from Postgres over rows that are already there marks the ones the
   source no longer has as deleted**, after `haul state reset` too. They stayed
-  before, and counted. `write: merge` on the stream keeps the old behavior.
+  before, and counted. `detect_deletes: never` on the stream keeps the old behavior.
 - **A changed `schema_prefix` or `naming` starts over in the new tables.** The saved
   cursor was used next to them, so they got only the rows that changed since, and
-  nothing said so. If you changed either on a running pipeline, run
+  nothing said so. If you changed either on a running pipeline, the next sync lands
+  the missing rows of incremental Postgres streams. For an API, run
   `haul state reset <pipeline> --confirm` once and sync.
+- A `full_refresh_every` that is due within a twentieth of its length runs now. A
+  daily run that started a few seconds early waited another day.
 - A column that a Postgres table no longer has keeps its value when haul rewrites
   the row. It was emptied. One you `exclude` still is.
 

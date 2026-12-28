@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use duckdb::Connection;
+use haul_core::destination::Landing;
 use haul_core::error::{HaulError, Result};
 use haul_core::history::{RunHistory, RunRecord};
 
@@ -57,6 +58,31 @@ impl DuckDbHistory {
              ALTER TABLE {table} ADD COLUMN IF NOT EXISTS failures BIGINT;",
             table = self.table
         )
+    }
+
+    /// The tables each stream wrote, over every run on record.
+    pub(crate) fn landings(&self) -> Result<Vec<Landing>> {
+        let fail = |e: duckdb::Error| HaulError::load(format!("cannot read the run history: {e}")).with_source(e);
+        let conn = self.lock()?;
+        conn.execute_batch(&self.prepare()).map_err(fail)?;
+        let mut statement = conn
+            .prepare(&format!(
+                "SELECT DISTINCT pipeline, stream, schema_name || '.' || table_name FROM {} \
+                 WHERE kind = 'sync' AND status = 'ok' AND pipeline IS NOT NULL AND stream IS NOT NULL \
+                 AND schema_name IS NOT NULL AND table_name IS NOT NULL",
+                self.table
+            ))
+            .map_err(fail)?;
+        statement
+            .query_map([], |r| {
+                Ok(Landing {
+                    pipeline: r.get(0)?,
+                    stream: r.get(1)?,
+                    table: r.get(2)?,
+                })
+            })
+            .and_then(Iterator::collect)
+            .map_err(fail)
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {

@@ -73,6 +73,10 @@ pub struct StreamState {
     /// When the stream last read its whole table, initial load included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_full_refresh_at: Option<DateTime<Utc>>,
+    /// When every key the source has was last compared with the table, by a
+    /// run that listed them or one that read everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletes_checked_at: Option<DateTime<Utc>>,
     /// Root table rows read, summed over every run that saved state.
     #[serde(default)]
     pub rows_moved_total: u64,
@@ -285,6 +289,7 @@ mod tests {
             cursor: Some(CursorValue::Integer(42)),
             last_run_at: Some(Utc::now()),
             last_full_refresh_at: None,
+            deletes_checked_at: None,
             rows_moved_total: 10,
             runs: 1,
             last_attempt_at: Some(Utc::now()),

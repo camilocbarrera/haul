@@ -128,6 +128,10 @@ pub struct TableSchema {
     /// Approximate row count from source statistics, when the source keeps any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_rows: Option<i64>,
+    /// Whether the source can list the key of every row the table has, as of
+    /// the moment it reads new ones (`Source::read_with_keys`).
+    #[serde(skip)]
+    pub lists_keys: bool,
     /// Bytes of the main data fork, used to size partitions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_bytes: Option<i64>,
@@ -163,6 +167,7 @@ impl TableSchema {
             columns: Vec::new(),
             primary_key: Vec::new(),
             estimated_rows: None,
+            lists_keys: false,
             estimated_bytes: None,
             cursor_candidates: Vec::new(),
             hints: SyncHints::default(),

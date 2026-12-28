@@ -480,6 +480,7 @@ fn emit_plan(output: &Output, plan: &haul_engine::Plan) {
                     .map(|c| c.display())
                     .unwrap_or_else(|| "-".into()),
                 s.partitions.to_string(),
+                deletes_label(s.deletes_every_seconds),
                 s.reason.clone(),
             ]);
             for child in &s.children {
@@ -487,6 +488,7 @@ fn emit_plan(output: &Output, plan: &haul_engine::Plan) {
                     format!("  + {}", child.source),
                     child.destination.clone(),
                     "with parent".into(),
+                    String::new(),
                     String::new(),
                     String::new(),
                     String::new(),
@@ -509,6 +511,7 @@ fn emit_plan(output: &Output, plan: &haul_engine::Plan) {
                     "write",
                     "cursor from",
                     "parts",
+                    "deletes",
                     "reason"
                 ],
                 &rows
@@ -550,6 +553,15 @@ fn emit_plan(output: &Output, plan: &haul_engine::Plan) {
 }
 
 /// What the first run does to a table that is already there.
+/// How often rows gone at the source are looked for, for a table cell.
+fn deletes_label(every_seconds: Option<u64>) -> String {
+    match every_seconds {
+        None => "never".into(),
+        Some(0) => "every run".into(),
+        Some(seconds) => format!("every {}", haul_core::duration::text(seconds)),
+    }
+}
+
 fn take_over(stream: &haul_engine::StreamPlan, found: &haul_engine::take_over::TakeOver) -> String {
     let by = match &found.written_by {
         Some(pipeline) => format!("pipeline {pipeline} wrote"),
@@ -931,6 +943,15 @@ fn emit_run(output: &Output, mut report: haul_engine::RunReport, models: Option<
                 for c in &t.columns_widened {
                     text.push_str(&format!("\n{}: widened {c}", t.destination));
                 }
+            }
+            if s.rows_recovered > 0 {
+                text.push_str(&format!(
+                    "\n{}: rows found behind the cursor and read too: {}",
+                    s.destination, s.rows_recovered
+                ));
+            }
+            for w in &s.warnings {
+                text.push_str(&format!("\nwarning {}: {w}", s.stream));
             }
             if let Some(e) = &s.error {
                 text.push_str(&format!("\n\n{}: {}", s.stream, e.message));

@@ -517,6 +517,52 @@ fn a_strict_pipeline_stops_at_the_plan_when_personal_data_is_undecided() {
 }
 
 #[test]
+fn detect_deletes_is_refused_where_it_cannot_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = |settings: &str| {
+        project_with_files(dir.path());
+        let path = dir.path().join("haul.yaml");
+        let config = std::fs::read_to_string(&path).unwrap();
+        let streams = format!("    destination: local\n    streams: {{ trainers: {{ {settings} }} }}\n");
+        let changed = config.replacen("    destination: local\n", &streams, 1);
+        assert_ne!(config, changed, "{config}");
+        std::fs::write(&path, changed).unwrap();
+    };
+    let plan = |code: i32| json(haul(dir.path()).args(["plan", "files_to_local"]), code);
+
+    project("detect_deletes: sometimes");
+    let doc = plan(3);
+    let message = doc["error"]["message"].as_str().unwrap();
+    assert!(message.contains("always, never or a duration"), "{message}");
+
+    // A file cannot list its keys, and saying nothing would be trusted.
+    project("mode: incremental, cursor: joined_on, primary_key: [trainer], detect_deletes: 24h");
+    let doc = plan(3);
+    assert_eq!(doc["error"]["code"], "validation");
+    assert!(
+        doc["error"]["fix"]
+            .as_str()
+            .unwrap()
+            .contains("full_refresh_every: 24h"),
+        "{doc}"
+    );
+
+    project("mode: incremental, cursor: joined_on, primary_key: [trainer]");
+    let stream = plan(0)["streams"][0].clone();
+    assert_eq!(stream["lists_keys"], false);
+    assert!(stream.get("deletes_every_seconds").is_none(), "{stream}");
+
+    project("mode: full_refresh");
+    assert_eq!(
+        plan(0)["streams"][0]["deletes_every_seconds"],
+        0,
+        "each full read finds them"
+    );
+    let run = json(haul(dir.path()).args(["sync", "files_to_local"]), 0);
+    assert_eq!(run["streams"][0]["deletes_checked"], true, "{run}");
+}
+
+#[test]
 fn a_csv_path_that_holds_no_files_says_what_a_path_can_be() {
     let dir = tempfile::tempdir().unwrap();
     project_with_files(dir.path());

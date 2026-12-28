@@ -55,12 +55,13 @@ A cursor stream decides per run:
 | no saved cursor | everything (initial load; Postgres splits it into block ranges) | the resolved write mode, or `replace` when the stream has `full_refresh_every` |
 | no saved cursor, Postgres, and the table already has rows | everything | `replace`, so rows gone at the source are soft-deleted |
 | `full_refresh_every` elapsed | everything | `replace`, so rows gone at the source are soft-deleted |
+| a check for deleted rows is due, Postgres | past the saved cursor, then the key of every row | the resolved write mode; rows whose key is gone are soft-deleted |
 | otherwise | past the saved cursor | the resolved write mode |
 
 The second row is a table another tool filled (`docs/moving-from-fivetran.md`), or
 one whose state was reset. It does not apply when another pipeline writes the
-same table, or when the stream sets `write: merge`. `haul plan` says what it
-finds there.
+same table, or when the stream sets `detect_deletes: never`. `haul plan` says what
+it finds there.
 
 A cursor belongs to the table it was saved for. A pipeline that starts landing
 somewhere else, because its `schema_prefix` or `naming` changed, has no saved
@@ -77,6 +78,59 @@ Previews (`--limit`, `--dry-run`) never save state and never soft-delete.
 
 A stream's cursor is committed in the same transaction as its tables, in the
 warehouse's `_haul.state` table, so it never moves past rows that did not land.
+
+## Rows deleted at the source
+
+A cursor finds new and changed rows. A row that is gone changes nothing, so haul
+also compares keys: after the new rows, Postgres sends the primary key of every
+row, and what the table holds beyond those is marked as deleted
+(`_haul_deleted`). Nothing has to be set up in the database.
+
+```yaml
+streams:
+  public.orders: { detect_deletes: 1h }
+```
+
+| `detect_deletes` | Keys are compared |
+|---|---|
+| not set | on every run up to 100,000 rows, once a day above that, never for a view |
+| `always` | on every run |
+| a duration, `24h` | when that long has passed |
+| `never` | never, and no row is ever marked as deleted, by a full read either |
+
+The plan shows it under `deletes`. Durations count from the last check or full
+read, and a run up to a twentieth early counts, so a daily run that starts a few
+seconds sooner is not put off by a day. `full_refresh_every` does the same.
+
+- **Rows and keys are read as of one moment**, in one transaction on one
+  connection. A row deleted or added meanwhile is neither lost nor marked by
+  mistake.
+- **A list that is not whole marks nothing.** If the source refuses it or a
+  timeout cuts it short, the new rows land, the report carries a warning, and the
+  next run tries again.
+- **Rows the cursor passed by are read too.** A transaction that took long to
+  commit, or a restored backup, saves rows with a cursor value the stream is
+  already past, and some rows have none. Their keys are at the source and not in the table, so haul reads
+  them. The report counts them in `rows_recovered`.
+- **A late *change* to a row that already landed is not found**, because its key is
+  in both places. Use `lookback`, or `full_refresh_every`.
+- A stream that hashes its key finds deleted rows, and warns about the ones it
+  cannot look up.
+
+Listing keys reads one index or the table once. A table of 3 million rows with
+uuid keys took about a second on a laptop.
+
+A table that two pipelines write, or two streams, is not compared: what one
+source does not have may be the other's. The plan says so. If the other pipeline
+no longer exists, forget its position in the warehouse:
+
+```sql
+DELETE FROM _haul.state WHERE pipeline = 'the_old_one';
+```
+
+An API or a CSV file cannot list its keys, so `detect_deletes` with a duration is
+an error there. `full_refresh_every: 24h` finds deleted rows by reading
+everything.
 
 ## Streams side by side
 

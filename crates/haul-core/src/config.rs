@@ -14,7 +14,7 @@ use crate::error::{HaulError, Result};
 use crate::metadata::{ColumnMeta, SourceDocs, TableDocs};
 use crate::naming::NamingStyle;
 use crate::selection::ColumnSelection;
-use crate::sync::{Overrides, SyncMode, WriteMode};
+use crate::sync::{DetectDeletes, Overrides, SyncMode, WriteMode};
 use crate::system_columns::Preset;
 
 /// A `haul.yaml`: sources, destinations, pipelines and models. Placeholders
@@ -435,6 +435,10 @@ pub struct StreamConfig {
     /// at the source are soft-deleted. Only meaningful for cursor streams.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_refresh_every: Option<String>,
+    /// How often rows deleted at the source are looked for: `always`, `never`
+    /// or a duration. Left out, haul chooses by the size of the table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detect_deletes: Option<DetectDeletes>,
     /// What the tables this pattern selects hold. Wins over the source's docs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -460,7 +464,7 @@ pub struct StreamConfig {
 }
 
 /// Every key a stream entry takes. The mode's own keys come first.
-const STREAM_KEYS: [&str; 13] = [
+const STREAM_KEYS: [&str; 14] = [
     "mode",
     "cursor",
     "lookback_seconds",
@@ -468,6 +472,7 @@ const STREAM_KEYS: [&str; 13] = [
     "enabled",
     "primary_key",
     "full_refresh_every",
+    "detect_deletes",
     "description",
     "columns",
     "select",
@@ -532,6 +537,7 @@ impl StreamConfig {
         Ok(Overrides {
             write: self.write,
             full_refresh_every_seconds,
+            detect_deletes: self.detect_deletes,
         })
     }
 }
@@ -545,6 +551,7 @@ impl Default for StreamConfig {
             enabled: Self::default_enabled(),
             primary_key: None,
             full_refresh_every: None,
+            detect_deletes: None,
             description: None,
             columns: IndexMap::new(),
             select: None,
@@ -1013,6 +1020,21 @@ pipelines:
 
         let bad = SAMPLE.replace("full_refresh_every: 24h", "full_refresh_every: soon");
         assert_eq!(HaulConfig::parse(&bad).unwrap_err().code, crate::ErrorCode::Config);
+    }
+
+    #[test]
+    fn detect_deletes_is_always_never_or_a_duration() {
+        let with = |value: &str| {
+            let text = format!("full_refresh_every: 24h\n        detect_deletes: {value}");
+            HaulConfig::parse(&SAMPLE.replace("full_refresh_every: 24h", &text))
+        };
+        for value in ["always", "never", "6h"] {
+            assert!(with(value).is_ok(), "{value}");
+        }
+        for value in ["false", "sometimes", "24"] {
+            let error = with(value).unwrap_err();
+            assert!(error.message.contains("always, never or a duration"), "{error:?}");
+        }
     }
 }
 

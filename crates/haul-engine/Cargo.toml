@@ -28,6 +28,7 @@ tracing = { workspace = true }
 
 
 [dev-dependencies]
+tokio-postgres = { workspace = true }
 tempfile = { workspace = true }
 async-trait = { workspace = true }
 duckdb = { workspace = true }

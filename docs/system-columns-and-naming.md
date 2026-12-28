@@ -7,7 +7,7 @@ Both are presets applied at plan time. Neither is hardcoded anywhere else.
 | Role | `haul` (default) | `fivetran` | Type | Set when |
 |---|---|---|---|---|
 | synced | `_haul_synced` | `_fivetran_synced` | timestamp with time zone (UTC) | every row, every write, a soft delete included |
-| deleted | `_haul_deleted` | `_fivetran_deleted` | boolean | deletes are captured (CDC, replace mode, id-set compare) |
+| deleted | `_haul_deleted` | `_fivetran_deleted` | boolean | a full read or a comparison of keys finds the row gone at the source |
 | surrogate id | `_haul_id` | `_fivetran_id` | string, SHA-256 of the non-system values | only on tables without a primary key |
 | index | `_haul_index` | `_fivetran_index` | integer | reserved for ordering updates on tables without a primary key once CDC lands; not written yet |
 
