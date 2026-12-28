@@ -65,6 +65,10 @@ source that does not answer. Its last run then reads **did not start**, with
 the reason, until a run gets further. The JSON carries it as
 `failed_to_start`.
 
+A stream can land its rows while its check for deleted rows fails. The last run
+then reads **ok, deletes not checked**, with the reason, until a check works. The
+JSON carries it as `deletes_failing`.
+
 `status` runs nothing and writes nothing, so it is safe to put on a dashboard
 or in an agent's first step. The JSON carries `pipelines` (each with
 `last_synced_at`, `tables`, `schedule` and any `failing` streams with their
@@ -73,14 +77,16 @@ error) and `models` (each with `built_at`, `stale` and `data_as_of`).
 ## history
 
 `status` says how things are now; `history` says how they got there. One row
-per table a sync wrote, per model a build covered and per data test run, newest first, with its
-status, rows, time and error.
+per table a sync wrote, per model a build covered and per data test run, newest
+first, with its status, rows, time and error. A check for deleted rows has a row
+only when it failed.
 
 ```
 haul history                          # the last 20
 haul history --failed                 # what went wrong, and when
 haul history --pipeline app_to_local --limit 100
 haul history --kind test              # data tests, the ones that passed too
+haul history --kind deletes           # checks for deleted rows that failed
 ```
 
 Data tests that passed are kept and left out of the list unless `--kind test`
@@ -98,7 +104,7 @@ group by day order by day;
 | Column | Holds |
 |---|---|
 | `run_id` | shared by everything one run did |
-| `kind` | `sync`, `model` or `test` |
+| `kind` | `sync`, `model`, `test` or `deletes` |
 | `pipeline`, `stream` | what ran; both null for a model or a test, `stream` null when the pipeline did not start |
 | `schema_name`, `table_name` | the table or model, as in `_haul.tables`; both null when a pipeline did not start, or when no model or no test could run |
 | `status` | `ok`, `failed`, `skipped`, or `warned` for a test that only warns |

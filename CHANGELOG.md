@@ -22,6 +22,9 @@ never break.
   once a day above that. It lands rows the cursor passed by as well, such as those
   of a transaction that took long to commit. `detect_deletes` on a stream takes
   `always`, `never` or a duration. See `docs/sync-modes.md`.
+- **A check for deleted rows that fails is told.** An alert says so once, and once
+  more when a check works again. `haul status` shows it under `deletes_failing`, and
+  `haul history --kind deletes` lists the ones that failed.
 
 ### Changed
 

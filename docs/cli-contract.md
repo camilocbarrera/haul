@@ -185,7 +185,8 @@ streams whose last run failed, and every model with its last build and whether
 a sync has landed since. A failed run records the reason in `_haul.state`
 without moving the cursor or the last sync, so `status` and `state get` can
 report it after the process is gone. A pipeline that failed before it read any
-stream carries `failed_to_start`. `history` prints what past runs did, newest
+stream carries `failed_to_start`, and streams that landed while their check for
+deleted rows failed are in `deletes_failing`. `history` prints what past runs did, newest
 first, from `_haul.runs`; previews are not in it. `check` exits 1
 when the query has an error finding. See `docs/context.md`.
 

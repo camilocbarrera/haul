@@ -191,7 +191,7 @@ enum Command {
         /// Only what failed, was skipped, or warned.
         #[arg(long)]
         failed: bool,
-        /// Only syncs, models or data tests.
+        /// Only syncs, models, data tests, or checks for deleted rows that failed.
         #[arg(long)]
         kind: Option<RunKind>,
         /// How many rows to return.
@@ -452,6 +452,7 @@ pub(crate) enum RunKind {
     Sync,
     Model,
     Test,
+    Deletes,
 }
 
 impl RunKind {
@@ -461,6 +462,7 @@ impl RunKind {
             RunKind::Sync => "sync",
             RunKind::Model => "model",
             RunKind::Test => "test",
+            RunKind::Deletes => "deletes",
         }
     }
 }
@@ -627,6 +629,7 @@ async fn dispatch(cli: Cli, output: Output) -> haul_core::Result<u8> {
                 pipeline,
                 failed,
                 kind: kind.map(|k| k.name().to_string()),
+                standing: false,
                 limit,
             };
             commands::context::history(&output, &cli.config, &target, &filter)

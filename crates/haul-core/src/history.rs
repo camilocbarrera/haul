@@ -9,14 +9,14 @@ use serde::Serialize;
 use crate::error::{HaulError, Result};
 use crate::state::short_message;
 
-/// One table synced, one model built, one data test run, or one pipeline that
-/// could not start.
+/// One table synced, one model built, one data test run, one check for deleted
+/// rows that failed, or one pipeline that could not start.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RunRecord {
     /// The run it belongs to; everything one run did shares it.
     pub run_id: String,
-    /// `sync`, `model` or `test`. Text rather than an enum, so an older haul can read
-    /// back what a newer one recorded.
+    /// `sync`, `model`, `test` or `deletes`. Text rather than an enum, so an older
+    /// haul can read back what a newer one recorded.
     pub kind: String,
     /// Pipeline name in haul.yaml. None for a model.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,9 +108,13 @@ pub struct RunFilter {
     pub pipeline: Option<String>,
     /// Only what did not end `ok`.
     pub failed: bool,
-    /// Only `sync`, `model` or `test`. Without one, tests that passed are left
+    /// Only `sync`, `model`, `test` or `deletes`. Without one, tests that passed are left
     /// out: a run of the tests would push the syncs off the page.
     pub kind: Option<String>,
+    /// Leave out what a stream did before it last landed. A failed check for
+    /// deleted rows is tried again by every run, so one that is older than the
+    /// last landing is over.
+    pub standing: bool,
     /// At most this many, newest first.
     pub limit: usize,
 }
@@ -122,7 +126,8 @@ pub trait RunHistory: Send + Sync {
 
     /// The last record of each stream, model, test and pipeline that could not
     /// start, among those older than `before`. What was skipped is passed over:
-    /// it did not run, so the record before it still stands.
+    /// it did not run, so the record before it still stands. A check for deleted
+    /// rows that failed is left out once its stream landed after it.
     fn latest(&self, before: DateTime<Utc>) -> Result<Vec<RunRecord>>;
 }
 

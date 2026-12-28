@@ -1281,6 +1281,50 @@ fn an_alert_says_what_broke_once_and_when_it_works_again() {
 }
 
 #[test]
+fn a_failed_check_for_deleted_rows_shows_until_one_works() {
+    let dir = tempfile::tempdir().unwrap();
+    project_with_files(dir.path());
+    add_alerts(dir.path(), "");
+    let webhook = Webhook::open();
+    let sync = || {
+        json(
+            haul(dir.path())
+                .args(["sync", "files_to_local"])
+                .env("HAUL_ALERTS_URL", &webhook.url),
+            0,
+        );
+        webhook.messages()
+    };
+    let status = || json(haul(dir.path()).arg("status"), 0)["pipelines"][0].clone();
+    assert_eq!(sync(), [""; 0]);
+    assert!(status().get("deletes_failing").is_none(), "{}", status());
+
+    // As a run writes it when the source refuses to list its keys.
+    duckdb::Connection::open(dir.path().join("haul.duckdb"))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO _haul.runs (run_id, kind, pipeline, stream, schema_name, table_name, status, started_at, error) \
+             SELECT run_id, 'deletes', pipeline, stream, schema_name, table_name, 'failed', started_at, 'statement timeout' \
+             FROM _haul.runs WHERE kind = 'sync' AND stream = 'trainers'",
+        )
+        .unwrap();
+    let failing = status();
+    assert_eq!(failing["deletes_failing"][0]["stream"], "trainers", "{failing}");
+    assert_eq!(failing["deletes_failing"][0]["error"], "statement timeout");
+    assert!(failing.get("failing").is_none(), "the rows landed: {failing}");
+    let listed = json(haul(dir.path()).args(["history", "--kind", "deletes"]), 0);
+    assert_eq!(listed["runs"].as_array().unwrap().len(), 1, "{listed}");
+
+    let fixed = sync();
+    assert!(
+        fixed.len() == 1 && fixed[0].contains("Fixed:\n- files_to_local / trainers, deletes"),
+        "{fixed:?}"
+    );
+    assert!(status().get("deletes_failing").is_none(), "{}", status());
+    assert_eq!(sync(), [""; 0], "told once");
+}
+
+#[test]
 fn every_failing_run_is_told_when_asked() {
     let dir = tempfile::tempdir().unwrap();
     project_with_files(dir.path());

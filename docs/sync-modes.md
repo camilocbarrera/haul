@@ -107,7 +107,9 @@ seconds sooner is not put off by a day. `full_refresh_every` does the same.
   mistake.
 - **A list that is not whole marks nothing.** If the source refuses it or a
   timeout cuts it short, the new rows land, the report carries a warning, and the
-  next run tries again.
+  next run tries again. `haul status` shows it and an [alert](alerts.md) says so
+  once. If a timeout stops it every time, give haul's database user a longer one:
+  `ALTER ROLE haul SET statement_timeout = '10min'`.
 - **Rows the cursor passed by are read too.** A transaction that took long to
   commit, or a restored backup, saves rows with a cursor value the stream is
   already past, and some rows have none. Their keys are at the source and not in the table, so haul reads

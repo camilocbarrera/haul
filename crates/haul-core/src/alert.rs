@@ -36,7 +36,7 @@ pub struct News<'a> {
 /// when it is about the whole of them, as a pipeline that could not start is.
 fn item(record: &RunRecord) -> Option<(Option<&str>, Option<&str>, Option<&str>)> {
     match record.kind.as_str() {
-        "sync" => record.stream.as_deref().map(|stream| (Some(stream), None, None)),
+        "sync" | "deletes" => record.stream.as_deref().map(|stream| (Some(stream), None, None)),
         "test" => record
             .test
             .as_deref()
@@ -198,6 +198,10 @@ fn name(record: &RunRecord, fixed: bool) -> String {
             None if fixed => format!("{pipeline} starts again"),
             None => format!("{pipeline} did not start"),
         },
+        "deletes" => format!(
+            "{pipeline} / {}, deletes",
+            record.stream.as_deref().unwrap_or("a stream")
+        ),
         "test" => match &record.test {
             Some(test) => format!("test {test}"),
             None if fixed => "the data tests run again".into(),
@@ -290,6 +294,37 @@ mod tests {
         let started_since = [sync(None, "failed", 1), sync(Some("users"), "ok", 2)];
         assert_eq!(sizes(&started_since, &[sync(None, "failed", 3)]), [1, 0, 0]);
         assert_eq!(sizes(&started_since, &[sync(Some("users"), "ok", 3)]), [0, 0, 0]);
+    }
+
+    #[test]
+    fn a_check_for_deleted_rows_is_news_apart_from_its_stream() {
+        let check = |status: &str, minute: i64| RunRecord {
+            kind: "deletes".into(),
+            ..sync(Some("users"), status, minute)
+        };
+        let landed = |minute: i64| sync(Some("users"), "ok", minute);
+        let failed = [landed(1), check("failed", 1)];
+        assert_eq!(sizes(&[landed(0)], &failed), [1, 0, 0]);
+        assert_eq!(sizes(&failed, &[landed(2), check("failed", 2)]), [0, 1, 0]);
+        assert_eq!(sizes(&failed, &[landed(2), check("ok", 2)]), [0, 0, 1]);
+        // It was not looked for, or the rows did not land: nobody knows more.
+        assert_eq!(sizes(&failed, &[landed(2)]), [0, 0, 0]);
+        assert_eq!(sizes(&failed, &[sync(Some("users"), "failed", 2)]), [1, 0, 0]);
+        // The rows land again and the check does not work yet: one of each.
+        let down = [sync(Some("users"), "failed", 1)];
+        assert_eq!(sizes(&down, &[landed(2), check("failed", 2)]), [1, 0, 1]);
+
+        assert!(
+            News::new(&[], &failed)
+                .text()
+                .contains("Broke:\n- app / users, deletes: permission denied for table users")
+        );
+        let now = [landed(2), check("ok", 2)];
+        assert!(
+            News::new(&failed, &now)
+                .text()
+                .contains("Fixed:\n- app / users, deletes")
+        );
     }
 
     #[test]

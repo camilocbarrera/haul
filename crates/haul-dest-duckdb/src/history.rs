@@ -92,6 +92,17 @@ impl DuckDbHistory {
     }
 }
 
+/// Keeps what a stream did in its last landing and since. Compares with one
+/// moment per stream, so a long history costs one more pass and not a search
+/// per row. What is not about a stream is kept.
+pub(crate) fn standing(table: &str) -> String {
+    format!(
+        "started_at >= coalesce((SELECT max(landed.started_at) FROM {table} AS landed \
+         WHERE landed.kind = 'sync' AND landed.status = 'ok' \
+         AND landed.pipeline = runs.pipeline AND landed.stream = runs.stream), started_at)"
+    )
+}
+
 /// The columns [`run_record`] reads, in its order. The two last are for data
 /// tests, which a table from an older haul does not have.
 pub(crate) const RUN_COLUMNS: &str = "run_id, kind, pipeline, stream, schema_name, table_name, status, mode, \
@@ -174,15 +185,17 @@ impl RunHistory for DuckDbHistory {
         let conn = self.lock()?;
         conn.execute_batch(&self.prepare()).map_err(fail)?;
         // A stream lands several tables and fails as one, so for a sync the
-        // stream is what a record is about.
+        // stream is what a record is about, and for its check for deleted rows.
         let sql = format!(
-            "SELECT {RUN_COLUMNS}, test, failures FROM {} \
-             WHERE status <> 'skipped' AND started_at < CAST({} AS TIMESTAMP WITH TIME ZONE) \
+            "SELECT {RUN_COLUMNS}, test, failures FROM {table} AS runs \
+             WHERE status <> 'skipped' AND started_at < CAST({before} AS TIMESTAMP WITH TIME ZONE) \
+             AND (kind <> 'deletes' OR {standing}) \
              QUALIFY row_number() OVER (PARTITION BY kind, pipeline, stream, test, \
-             CASE WHEN kind <> 'sync' THEN schema_name END, CASE WHEN kind <> 'sync' THEN table_name END \
+             CASE WHEN stream IS NULL THEN schema_name END, CASE WHEN stream IS NULL THEN table_name END \
              ORDER BY started_at DESC, run_id DESC) = 1",
-            self.table,
-            literal(&before.to_rfc3339_opts(SecondsFormat::Micros, false)),
+            table = self.table,
+            before = literal(&before.to_rfc3339_opts(SecondsFormat::Micros, false)),
+            standing = standing(&self.table),
         );
         let mut stmt = conn.prepare(&sql).map_err(fail)?;
         let rows = stmt.query_map([], run_record).map_err(fail)?;

@@ -130,6 +130,10 @@ pub struct StreamResult {
     /// rows the source refused.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Why the check for deleted rows did not finish, for the run history. The
+    /// report says it in `warnings`.
+    #[serde(skip)]
+    pub deletes_error: Option<HaulError>,
     /// Why the stream failed, with a fix. None unless `status` is `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<HaulError>,
@@ -342,6 +346,7 @@ impl Run<'_> {
             duration_ms: 0,
             retries: 0,
             warnings: vec![],
+            deletes_error: None,
             error: None,
         };
         let refused = stream.takes_over.as_ref().and_then(|t| t.refused.as_ref());
@@ -554,7 +559,8 @@ impl StreamRun<'_> {
                 Ok(()) => true,
                 Err(e) => {
                     tracing::warn!(stream = %self.stream.stream, error = %e, "the check for deleted rows did not finish");
-                    result.warnings.push(e.message);
+                    result.warnings.push(e.message.clone());
+                    result.deletes_error = Some(e);
                     false
                 }
             },
@@ -671,10 +677,10 @@ impl StreamRun<'_> {
         result: &mut StreamResult,
     ) -> Result<()> {
         let unfinished = |what: &str, e: HaulError| {
-            let again = "The next run tries again.";
+            let again = "The rows read landed, and the next run tries again.";
             HaulError::extract(format!("{what}: {}. {again}", e.message.trim_end_matches('.')))
         };
-        let not_looked = |e| unfinished("deleted rows were not looked for, and the rows read landed", e);
+        let not_looked = |e| unfinished("deleted rows were not looked for", e);
         let mut whole = false;
         while let Some(batch) = keys.next().await {
             let batch = batch.map_err(not_looked)?;
