@@ -20,6 +20,7 @@ use crate::source::CheckReport;
 use crate::state::{StateBackend, StreamState};
 use crate::sync::WriteMode;
 use crate::system_columns::SystemColumns;
+use crate::types::CanonicalType;
 
 /// A table as the plan expects it at the destination: destination names,
 /// canonical types, key, and the system columns in use. Writers treat it as
@@ -50,9 +51,54 @@ pub struct DestinationTable {
     /// Arrow schema of the planned batches: source columns in destination
     /// names, then system columns.
     pub arrow_schema: SchemaRef,
+    /// For a source that always returns every column: the columns it is told
+    /// to leave out. Any other column the table has and the source does not
+    /// keeps its value when a row is rewritten. None when a missing column is
+    /// an empty value, as in an API's records.
+    pub keeps_all_but: Option<Vec<String>>,
+}
+
+/// A table that is already where a stream lands.
+#[derive(Debug, Clone, Default)]
+pub struct ExistingTable {
+    /// Rows it holds.
+    pub rows: u64,
+    /// Its columns, in table order.
+    pub columns: IndexMap<String, CanonicalType>,
+    /// Columns the warehouse itself keeps unique, together. haul never asks
+    /// for it; other tools do.
+    pub unique_key: Vec<String>,
+    /// The pipeline that writes it, from haul's catalog. None for a table haul
+    /// never wrote.
+    pub written_by: Option<String>,
 }
 
 impl DestinationTable {
+    /// The columns a run writes with their types: the source's, then haul's.
+    pub fn planned_columns(&self) -> Vec<(String, CanonicalType)> {
+        self.arrow_schema
+            .fields()
+            .iter()
+            .map(|f| {
+                let canonical = self
+                    .columns
+                    .iter()
+                    .find(|c| &c.name == f.name())
+                    .map(|c| c.canonical.clone())
+                    .unwrap_or_else(|| crate::types::canonical_of(f));
+                (f.name().clone(), canonical)
+            })
+            .collect()
+    }
+
+    /// Whether a column the table has keeps its value when a row is rewritten.
+    pub fn keeps(&self, column: &str) -> bool {
+        self.keeps_all_but
+            .as_ref()
+            .is_some_and(|left_out| !left_out.iter().any(|c| c == column))
+            && self.arrow_schema.field_with_name(column).is_err()
+    }
+
     /// `namespace.name`, the name SQL, models and reports use.
     pub fn qualified_name(&self) -> String {
         format!("{}.{}", self.namespace, self.name)
@@ -281,6 +327,9 @@ pub trait Destination: Send + Sync {
     fn model_target(&self) -> Option<&dyn ModelTarget> {
         None
     }
+
+    /// The table that is already at `schema.name`, if there is one.
+    fn existing(&self, schema: &str, name: &str) -> Result<Option<ExistingTable>>;
 
     /// Prepares the tables of one stream (creating or evolving them, and
     /// their documentation) and returns a writer for them.

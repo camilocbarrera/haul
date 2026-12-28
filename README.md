@@ -81,9 +81,9 @@ minutes, models rebuilt as part of the run.
 
 **Lets you leave**
 - Your data, history and sync positions are plain tables in your own warehouse,
-  readable without haul. Coming from Fivetran, the `fivetran` preset keeps the
-  `_fivetran_synced` and `_fivetran_deleted` column names
-  ([docs](docs/system-columns-and-naming.md)).
+  readable without haul.
+- Coming from Fivetran, haul carries on in the tables it filled, under the same
+  names ([docs](docs/moving-from-fivetran.md)).
 
 ## Install
 

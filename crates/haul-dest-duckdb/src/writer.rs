@@ -233,26 +233,6 @@ impl TableStage {
         Layout::name(&layout.warehouse, STAGING_SCHEMA, &self.stage)
     }
 
-    /// Planned columns with their canonical types: declared columns first,
-    /// then whatever else the planned Arrow schema carries (system columns).
-    fn planned_columns(&self) -> Vec<(String, CanonicalType)> {
-        self.table
-            .arrow_schema
-            .fields()
-            .iter()
-            .map(|f| {
-                let canonical = self
-                    .table
-                    .columns
-                    .iter()
-                    .find(|c| &c.name == f.name())
-                    .map(|c| c.canonical.clone())
-                    .unwrap_or_else(|| types::canonical_of(f));
-                (f.name().clone(), canonical)
-            })
-            .collect()
-    }
-
     fn prepare_target(&mut self, conn: &Connection, layout: &Layout) -> Result<()> {
         self.exec_batch(
             conn,
@@ -262,7 +242,7 @@ impl TableStage {
                 quote(&self.table.namespace)
             ),
         )?;
-        let planned = self.planned_columns();
+        let planned = self.table.planned_columns();
         let existing = crate::existing_relation(conn, &layout.warehouse, &self.table.namespace, &self.table.name)
             .map_err(|e| self.load_error("cannot read existing columns", e))?;
         if let Some(relation) = &existing {
@@ -571,6 +551,23 @@ impl TableStage {
         let merges = matches!(self.mode, WriteMode::Merge | WriteMode::Replace) && !key.is_empty();
         let mut rows_soft_deleted = 0;
         let rows_written = if merges {
+            // A row is deleted and inserted again, so what only the table
+            // knows about it has to come along.
+            let kept: Vec<String> = self
+                .columns
+                .keys()
+                .filter(|c| self.table.keeps(c))
+                .map(|c| format!("{c} = t.{c}", c = quote(c)))
+                .collect();
+            if !kept.is_empty() {
+                self.exec(
+                    conn,
+                    &format!(
+                        "UPDATE {stage} s SET {} FROM {target} t WHERE {key_match}",
+                        kept.join(", ")
+                    ),
+                )?;
+            }
             self.exec(
                 conn,
                 &format!("DELETE FROM {target} t WHERE EXISTS (SELECT 1 FROM {stage} s WHERE {key_match})"),

@@ -86,9 +86,18 @@ pub struct StreamState {
     /// a value here means the stream is failing now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// The table the cursor describes, as `schema.name`. Next to any other
+    /// table it means nothing. None in state older versions saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed_in: Option<String>,
 }
 
 impl StreamState {
+    /// Whether the position was saved for another table than this one.
+    pub fn is_for_another(&self, table: &str) -> bool {
+        self.landed_in.as_deref().is_some_and(|landed| landed != table)
+    }
+
     /// What to save when a run fails: everything the last good run left, plus
     /// when this one tried and why it did not land. The cursor stays where the
     /// last landed rows put it, so the next run picks up from there.
@@ -280,6 +289,7 @@ mod tests {
             runs: 1,
             last_attempt_at: Some(Utc::now()),
             last_error: None,
+            landed_in: None,
         };
         state.set_stream("public.requests", landed.clone());
         store.save("p", &state).unwrap();

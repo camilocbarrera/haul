@@ -133,6 +133,10 @@ impl Source for PostgresSource {
         discover::discover(&client).await
     }
 
+    fn reads_whole_tables(&self) -> bool {
+        true
+    }
+
     async fn read(&self, request: ReadRequest) -> Result<BatchStream> {
         extract::read(self.clone(), request).await
     }

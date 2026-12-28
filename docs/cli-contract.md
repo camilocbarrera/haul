@@ -153,6 +153,12 @@ absent when the build filled the table from nothing, as the first one and
 `--full-refresh` do. `models compile` prints both queries, as `sql` and
 `incremental_sql`.
 
+`plan` describes a table that is already where a stream first lands in
+`takes_over`: `rows`, `written_by`, `marks_deleted`, `columns_added`,
+`columns_widened`, `columns_kept`, `columns_emptied`, and `refused` with a
+`message` and a `fix` when haul would damage it. A sync fails that stream with
+the same error, and the table is not touched.
+
 `diff` compares what each model's file returns with the table in the warehouse,
 or two tables, and writes nothing. It reports `{ ok, same, diffs: [...] }`, each
 with `before`, `after`, `status`, `rows_before`, `rows_after`, `added`,

@@ -37,7 +37,7 @@ crates/
                          completions and man pages, signal handling; tests/cli.rs runs the binary against the contract
 web/lineage/             the page `haul lineage --out lineage.html` writes: React, built into crates/haul-cli/assets/lineage.html, which is committed
 connectors/              REST manifests (clerk.yaml, autumn.yaml, pokeapi.yaml), their docs (clerk.docs.yaml, from OpenAPI) and tests/cassettes, tests/snapshots
-docs/                    manifest reference, files, sync modes, data tests, diff, alerts, columns (selection, hashing, personal data), destinations, metadata, context, lineage, mcp, schedules, install, system columns and naming, CLI contract, manifest requirements
+docs/                    manifest reference, files, sync modes, data tests, diff, alerts, moving from Fivetran, columns (selection, hashing, personal data), destinations, metadata, context, lineage, mcp, schedules, install, system columns and naming, CLI contract, manifest requirements
 examples/                a project that runs with no credentials: PokéAPI and CSV files, with models over both
 .github/assets/          the banner, social preview and screenshots; src/banner.html draws the first two and src/render.sh writes them
 scripts/                 check.sh (the gate, run locally before every push), fetch-libduckdb.sh (checksum-pinned), install.sh (from a release), seed-test-db.sql

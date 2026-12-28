@@ -12,6 +12,7 @@ pub mod properties;
 pub mod registry;
 pub mod retry;
 pub mod run;
+pub mod take_over;
 mod template;
 
 pub use plan::{Plan, StreamPlan, TablePlan, mapper_for, plan};

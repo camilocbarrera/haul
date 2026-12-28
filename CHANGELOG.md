@@ -14,6 +14,21 @@ never break.
   and everything downstream. `haul diff <before> <after>` compares two tables,
   such as what another tool landed and what haul did. It writes nothing. See
   `docs/diff.md`.
+- **Moving from Fivetran.** haul carries on in the tables it filled. `haul plan`
+  says what the first run does to a table that is already there, and a table haul
+  would damage is refused with a fix. See `docs/moving-from-fivetran.md`.
+
+### Changed
+
+- **A first load from Postgres over rows that are already there marks the ones the
+  source no longer has as deleted**, after `haul state reset` too. They stayed
+  before, and counted. `write: merge` on the stream keeps the old behavior.
+- **A changed `schema_prefix` or `naming` starts over in the new tables.** The saved
+  cursor was used next to them, so they got only the rows that changed since, and
+  nothing said so. If you changed either on a running pipeline, run
+  `haul state reset <pipeline> --confirm` once and sync.
+- A column that a Postgres table no longer has keeps its value when haul rewrites
+  the row. It was emptied. One you `exclude` still is.
 
 ## [0.0.10] - 2026-12-28
 
