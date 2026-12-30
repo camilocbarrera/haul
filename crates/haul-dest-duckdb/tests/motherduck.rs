@@ -10,19 +10,20 @@ use std::sync::Arc;
 use arrow::array::{Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use haul_core::ErrorCode;
 use haul_core::batch::stamp_system_columns;
 use haul_core::destination::{
-    Destination, DestinationTable, Incremental, ModelLoad, ModelSpec, OnSchemaChange, StateUpdate, Strategy,
-    StreamTarget, StreamWriter,
+    ContextSource, Destination, DestinationTable, Incremental, ModelLoad, ModelSpec, OnSchemaChange, StateUpdate,
+    Strategy, StreamTarget, StreamWriter,
 };
+use haul_core::history::{RunFilter, RunRecord};
 use haul_core::schema::Column;
 use haul_core::state::{CursorValue, StreamState};
 use haul_core::sync::WriteMode;
 use haul_core::system_columns::SystemColumns;
 use haul_core::types::CanonicalType;
-use haul_dest_duckdb::DuckDbDestination;
+use haul_dest_duckdb::{DuckDbDestination, WarehouseReader};
 
 fn token() -> Option<String> {
     std::env::var("MOTHERDUCK_TOKEN").ok().filter(|t| !t.is_empty())
@@ -252,6 +253,35 @@ fn motherduck_round_trip() {
     );
     let contacts = described.iter().find(|t| t.namespace == "crm").unwrap();
     assert_eq!(contacts.rows, 1, "tables haul does not own are left alone");
+
+    // A check for deleted rows that failed stands until its stream lands again,
+    // for alerts and for `haul status`.
+    let ran = |kind: &str, status: &str, minute: i64| RunRecord {
+        pipeline: Some("app_to_md".into()),
+        stream: Some("public.accounts".into()),
+        schema: Some("app_public".into()),
+        table: Some("accounts".into()),
+        ..RunRecord::new("run", kind, status, DateTime::UNIX_EPOCH + TimeDelta::minutes(minute))
+    };
+    let standing = RunFilter {
+        kind: Some("deletes".into()),
+        failed: true,
+        standing: true,
+        limit: 10,
+        ..Default::default()
+    };
+    let history = dest.history().unwrap();
+    for (landed, failing) in [
+        (vec![ran("sync", "ok", 1), ran("deletes", "failed", 1)], 1),
+        (vec![ran("sync", "ok", 2)], 0),
+    ] {
+        history.record(&landed).unwrap();
+        let last = history.latest(Utc::now()).unwrap();
+        assert_eq!(last.iter().filter(|r| r.kind == "deletes").count(), failing);
+        let reader = WarehouseReader::motherduck(&database, &token).unwrap();
+        assert_eq!(reader.runs(&standing).unwrap().len(), failing);
+        assert_eq!(reader.context().unwrap().runs.len(), 1);
+    }
     drop(dest);
 
     // Reopening attaches the same database and finds the state it left.
