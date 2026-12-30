@@ -7,7 +7,7 @@ never break.
 
 ## [Unreleased]
 
-## [0.0.11] - 2026-12-28
+## [0.0.11] - 2026-12-30
 
 A warehouse 0.0.10 wrote is used as it is, and 0.0.10 can read it again afterwards.
 

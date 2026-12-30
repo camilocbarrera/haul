@@ -11,7 +11,7 @@ discovery found.
 | `full_refresh` | the whole table; Postgres splits it into `ctid` block ranges across connections | none | nothing |
 | `incremental` | rows past the saved cursor, optional lookback | max cursor seen | a cursor column, ideally indexed |
 | `append` | same as incremental, written with append semantics | max cursor seen | a cursor column |
-| `cdc` | pgoutput logical replication, DBLog snapshot | LSN | logical replication (week 3) |
+| `cdc` | pgoutput logical replication, DBLog snapshot | LSN | not available yet |
 | `xmin` | rows with `xmin` newer than the last snapshot | xmin ceiling | later |
 
 `lookback` in `haul.yaml` applies to Postgres and CSV cursors. A REST stream

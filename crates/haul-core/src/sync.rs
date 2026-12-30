@@ -239,7 +239,7 @@ pub fn resolve(mode: &SyncMode, overrides: &Overrides, table: &TableSchema) -> R
         SyncMode::Cdc => {
             return Err(
                 HaulError::unsupported(format!("cdc is not available yet for {}", table.qualified_name()))
-                    .with_fix("Use `mode: incremental` with a cursor, or `mode: auto`. Log-based CDC lands in week 3."),
+                    .with_fix("Use `mode: incremental` with a cursor, or `mode: auto`."),
             );
         }
         SyncMode::Xmin => {
